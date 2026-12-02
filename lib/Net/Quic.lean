@@ -405,6 +405,11 @@ def Conn.packet (c : Conn) (level : Nat) (frames : ByteArray) : Conn × ByteArra
     let header := if level == 2 then shortHeader c.theirs s.next c.turn else longHeader level c.theirs c.ours c.token s.next payload.size
     ({ c with spaces := c.spaces.set level { s with next := s.next + 1 } }, protect s.send header s.next payload)
 
+/-- The most handshake bytes a level may carry, as quinn buffers: a validator's whole handshake is a few
+hundred. Past it the connection is closed (RFC 9000 §7.5, CRYPTO_BUFFER_EXCEEDED); without it the bytes
+a peer sent, and the transcript TLS keeps of them, would grow as long as it kept sending. -/
+def cryptoMost : UInt64 := 16384
+
 /-- The handshake bytes of `level` from `from_` on, as a frame. -/
 def cryptoFrame (bytes : ByteArray) (from_ : Nat) : ByteArray :=
   putVar (putVar (ByteArray.empty.push 6) from_.toUInt64) (bytes.size - from_).toUInt64 ++ bytes.extract from_ bytes.size
@@ -534,6 +539,9 @@ def Conn.frames (c0 : Conn) (level : Nat) (h : level < 3) (payload : ByteArray) 
       let (offset, a) := varAt payload o
       let (size, b) := varAt payload a
       o := endOf payload b size
+      if offset > cryptoMost || size > cryptoMost - offset then
+        c := c.close s!"more than {cryptoMost} handshake bytes at one level"
+        continue
       if o <= payload.size then
         c := { c with spaces := c.spaces.set level (c.spaces[level].arrived offset.toNat (payload.extract b o)) }
     else if kind == 7 then
