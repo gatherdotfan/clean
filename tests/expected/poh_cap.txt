@@ -1,0 +1,9 @@
+the cap: 4000000 hashes
+0 hashes, no transactions: 1bc0d0dc83d15599 (as by hand: true)
+1 hashes, no transactions: 41d8f437fbacbf8e (as by hand: true)
+2 hashes, no transactions: 5a76d2013ca105ff (as by hand: true)
+1000 hashes, no transactions: 3935cf14db64f903 (as by hand: true)
+3 hashes, mixing in transactions: 851a686afab9bd15 (as by hand: true)
+4000001 hashes: refused, matching no entry: true
+9223372036854775808 hashes: refused, matching no entry: true
+18446744073709551615 hashes: refused, matching no entry: true

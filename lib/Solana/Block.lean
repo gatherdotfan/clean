@@ -153,6 +153,8 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
   let mut firstCount : UInt64 := 0
   let mut firstMixin := ByteArray.empty
   let mut firstHash := ByteArray.empty
+  -- (the hashes the block's entries stand for, all of them, counted before any is recomputed)
+  let mut counted : UInt64 := 0
   for batch in batches shreds do
     bytes := bytes + batch.size.toUInt64
     if batch.size >= 13 && Wire.u64 batch 0 == 0 then
@@ -177,6 +179,9 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
      | none => return failed s!"the entries after entry {entries} do not parse"
      | some parsed =>
        for e in parsed do
+         if e.numHashes > Entry.maxHashes - counted then
+           return failed s!"entry {entries} takes the block past the {Entry.maxHashes} hashes a slot may stand for"
+         counted := counted + e.numHashes
          let mut sigs : Array ByteArray := Array.emptyWithCapacity (e.count * 2)
          let mut o := e.start
          for _ in [0:e.count] do
