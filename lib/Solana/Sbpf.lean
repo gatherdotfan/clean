@@ -641,30 +641,37 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
                 status := accessViolation
             | _, _ => status := accessViolation
           else if id == sysSha256 || id == sysKeccak || id == sysBlake3 || id == sysSha512 then
-            -- hashes a list of byte ranges: a1 points at (address, length) pairs, a2 counts them
+            -- hashes a list of byte ranges: a1 points at (address, length) pairs, a2 counts them. In Agave's
+            -- order: the count's limit, the base cost, the result and the list made out, then each range made
+            -- out and paid for before its bytes are taken, so the work stops where the budget does (a range
+            -- the budget cannot pay for is never copied, and nothing after it is looked at)
             units := units + 85
             if a2 > 20000 then
               status := accessViolation
-            else
-              let mut message := ByteArray.empty
-              for i in [0:a2.toNat] do
-                match readBytes p mem input (a1 + 16 * i.toUInt64) 16 with
-                | none => status := accessViolation
-                | some pair =>
-                  let len := Wire.u64 pair 8
-                  units := units + (if len / 2 > 10 then len / 2 else 10)
-                  match readBytes p mem input (Wire.u64 pair 0) len with
-                  | none => status := accessViolation
-                  | some part => message := message ++ part
+            else if units <= budget then
               let size := if id == sysSha512 then 64 else 32
               let dest := writable p input a3 size.toUInt64
               stackHigh := max stackHigh (stackReach dest (size.toUInt64).toNat)
-              if status == finished && Wire.ok dest then
-                let digest := if id == sysKeccak then Keccak.hash message else if id == sysBlake3 then Blake3.hash message
-                  else if id == sysSha512 then Sha512.hash message else Sha256.hash message
-                mem := digest.copySlice 0 mem dest size
-              else
-                status := accessViolation
+              match (if Wire.ok dest then readBytes p mem input a1 (16 * a2) else none) with
+              | none => status := accessViolation
+              | some pairs =>
+                let mut message := ByteArray.empty
+                for i in [0:a2.toNat] do
+                  if status == finished && units <= budget then
+                    let addr := Wire.u64 pairs (16 * i)
+                    let len := Wire.u64 pairs (16 * i + 8)
+                    if len != 0 && (len > 0x10000000 || !(Wire.ok (locate p input addr len.toNat false))) then
+                      status := accessViolation
+                    else
+                      units := units + (if len / 2 > 10 then len / 2 else 10)
+                      if units <= budget then
+                        match readBytes p mem input addr len with
+                        | none => status := accessViolation
+                        | some part => message := message ++ part
+                if status == finished && units <= budget then
+                  let digest := if id == sysKeccak then Keccak.hash message else if id == sysBlake3 then Blake3.hash message
+                    else if id == sysSha512 then Sha512.hash message else Sha256.hash message
+                  mem := digest.copySlice 0 mem dest size
           else if id == sysCurveDecompress || id == sysCurvePairing || ((id == sysCurveValidate || id == sysCurveOp) && BlsCalls.group a1 != 0) then
             -- BLS12-381 (`Solana.BlsCalls` says what a call costs, reads and makes); a curve id or an operation
             -- that Agave refuses ends the program
