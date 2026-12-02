@@ -1,0 +1,8 @@
+first piece: 100 bytes in order (as sent: true), 0 waiting
+two pieces early: 100 bytes in order (as sent: true), 2 waiting
+the gap filled: 400 bytes in order (as sent: true), 0 waiting
+overlapping and repeated: 500 bytes in order (as sent: true), 0 waiting
+31 single bytes, last first: 0 bytes in order (as sent: true), 31 waiting
+and then the first: 32 bytes in order (as sent: true), 0 waiting
+100 early pieces (at most 32 kept): 0 bytes in order (as sent: true), 32 waiting
+a piece past the reach kept: 0; one ending at it: 1; at the largest offset: 0
