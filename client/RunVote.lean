@@ -728,7 +728,7 @@ def main : IO Unit := do
         let (c0, answers) := l.conn.receive d
         send udp l answers
         let mut lk : Link := { l with conn := c0, heard := now }
-        if c0.established && !l.out && l.node.size == 0 then
+        if c0.established && c0.tls.stage == 2 && c0.tls.proven && !l.out && l.node.size == 0 then
           -- who has connected: one of the validators, with no more than one other connection
           let who := c0.tls.peer
           let mut theirs : UInt64 := 0

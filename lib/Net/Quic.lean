@@ -501,6 +501,11 @@ def Conn.frames (c0 : Conn) (level : Nat) (h : level < 3) (payload : ByteArray) 
   while o < payload.size && !c.closed do
     let kind := byteAt payload o
     o := o + 1
+    -- (at the initial and handshake levels only padding, pings, acknowledgements, handshake bytes and a
+    -- close may come: RFC 9000, 12.4; anything else there is the other side breaking the protocol)
+    if level < 2 && !(kind <= 3 || kind == 6 || kind == 0x1c) then
+      c := c.close s!"a frame of kind {kind} before the handshake is complete"
+      continue
     if kind == 0 then
       continue
     if kind == 2 || kind == 3 then
@@ -554,7 +559,11 @@ def Conn.frames (c0 : Conn) (level : Nat) (h : level < 3) (payload : ByteArray) 
     else if kind == 0x1b then
       o := o + 8
     else if kind == 0x1e then
-      c := { c with established := true }
+      -- (only a server says the handshake is done: RFC 9000, 19.20; a server is done when its handshake is)
+      if c.server then
+        c := c.close "a client may not say the handshake is done"
+      else
+        c := { c with established := true }
     else if kind == 0x30 then
       c := { c with received := c.received.push (payload.extract o payload.size) }
       o := payload.size
@@ -617,6 +626,9 @@ def Conn.handshake (c0 : Conn) (level : Nat) (h : level < 3) : Conn := Id.run do
     let size := 4 + Tls.number s.inbound (s.taken + 1) 3
     if s.taken + size > s.inbound.size then
       return c
+    -- (the hellos come at the initial level, and all that follows them at the handshake's: RFC 9001, 4.1.4)
+    if (level == 0) != (c.tls.stage == 0) then
+      return c.close "a handshake message at the wrong level"
     let stage := c.tls.stage
     let (tls, early, late) := c.tls.take (s.inbound.extract s.taken (s.taken + size)) c.seed c.identity
     c := { c with tls := tls, spaces := c.spaces.set level { s with taken := s.taken + size } }
