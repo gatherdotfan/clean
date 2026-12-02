@@ -316,12 +316,16 @@ def main : IO Unit := do
   -- ------------------------------------------------------- identity & socket
   let mut seed ← IO.getRandomBytes 32
   if identityFile != "" then
-    let saved ← Sys.readFile identityFile 64
-    if saved.size == 32 then
+    -- a new key is made only when there is no file: one that is there and cannot be read (its
+    -- permissions, too many open files, ...) is the node's key all the same, and is never replaced
+    let (why, saved) ← Sys.readFileOrWhy identityFile 64
+    if why == 0 then
+      if saved.size != 32 then
+        die s!"{identityFile} is not an identity file (expected 32 bytes, found {saved.size})"
       seed := saved
-    else if saved.size != 0 then
-      die s!"{identityFile} is not an identity file (expected 32 bytes, found {saved.size})"
-    else if !(← Sys.writeFileMode identityFile seed 0x180) then
+    else if why != 2 then
+      die s!"cannot read identity file {identityFile} (errno {why}); it is left as it is"
+    else if !(← Sys.createFileNew identityFile seed 0x180) then
       -- 0600: the file is the node's secret key
       die s!"cannot create identity file {identityFile}"
   let pubkey := Ed25519.publicKey seed

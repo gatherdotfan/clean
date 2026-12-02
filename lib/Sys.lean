@@ -71,6 +71,51 @@ def readFile (path : String) (max : Nat) : IO ByteArray := do
   close fd
   return data
 
+/-- Reads a whole (small) file that should be there, telling apart why it could not be: `(0, bytes)`
+when read (up to `max` bytes), `(2, empty)` when there is no such file (ENOENT), and `(errno, empty)`
+when there is one that cannot be opened or read. -/
+def readFileOrWhy (path : String) (max : Nat) : IO (UInt64 × ByteArray) := do
+  let cpath := path.toUTF8.push 0
+  let fd ← syscall 2 (Unsafe.addr cpath + 24) 0 0 0 0 0
+  if isErr fd then
+    return (errno fd, ByteArray.empty)
+  let buf := scratch max
+  let r ← syscall 0 fd (Unsafe.addr buf + 24) max.toUInt64 0 0 0
+  close fd
+  if isErr r then
+    return (errno r, ByteArray.empty)
+  return (0, ← setSize buf r)
+
+/-- Puts `data` at `path` only if nothing is there, never replacing what is: the bytes go to a new
+`path.tmp` (opened with O_EXCL and O_NOFOLLOW, so with `mode` and not through a link; one left over
+from an earlier attempt is removed first), are synced to the disk, and are then linked in at `path`,
+which fails if a file has appeared there meanwhile. False if anything fails, with `path` untouched. -/
+def createFileNew (path : String) (data : ByteArray) (mode : UInt64) : IO Bool := do
+  let tmp := (path ++ ".tmp").toUTF8.push 0
+  let tp := Unsafe.addr tmp + 24
+  let _ ← syscall 87 tp 0 0 0 0 0
+  -- O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
+  let fd ← syscall 2 tp 0x200c1 mode 0 0 0
+  if isErr fd then
+    return false
+  let p := Unsafe.addr data
+  let total := data.size.toUInt64
+  let mut off : UInt64 := 0
+  let mut ok := true
+  while ok && off < total do
+    let r ← syscall 1 fd (p + 24 + off) (total - off) 0 0 0
+    if isErr r || r == 0 then
+      ok := false
+    else
+      off := off + r
+  ok := ok && !(isErr (← syscall 74 fd 0 0 0 0 0))
+  close fd
+  let dst := path.toUTF8.push 0
+  -- link, not rename: it fails if `path` exists
+  ok := ok && !(isErr (← syscall 86 tp (Unsafe.addr dst + 24) 0 0 0 0))
+  let _ ← syscall 87 tp 0 0 0 0 0
+  return ok
+
 /-- Replaces the file at `path` with `data`, atomically: the bytes go to a
 temporary file next to it, which is then renamed over the target. Readers
 see either the old contents or the new, never a partial write. -/
