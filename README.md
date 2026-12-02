@@ -593,6 +593,7 @@ The decisions the vote service makes are proven in [`proofs/`](proofs/), about t
 
 What is not proven:
 
+- **That these are Alpenglow's rules.** The theorems are properties of this implementation: that it never casts contradictory votes, that it votes by its deadlines, that it bounds what peers can make it do. No theorem says the implementation refines a specification of Alpenglow's voting rules, so an implementation could satisfy all of them and still vote otherwise than the protocol says; what holds it to the protocol is the differential harness against Agave's event handler (above), which is testing. Nor do the theorems say anything about other clients, which share no code with this one.
 - **The compiler.** The theorems are about the source as the official Lean toolchain reads it; the binary is made by `leanc`, whose agreement with Lean is tested (above), not proven.
 - **From a vote decided to a vote sent.** `tick_live` says the slot is voted in in the validator's state. The vote still may not leave: in a slot before the record after a restart, outside the epoch's validators, or when 250 messages wait already. That a window becomes ready at all is up to the network.
 - **Beneath.** The sockets, QUIC, TLS and BLS are tested against the validators' own libraries, not proven; every datagram is decrypted before any budget is spent on it. The record's bytes on disk are tested to read back as written across restarts.
@@ -1359,10 +1360,10 @@ Not in building or running anything here: `make` uses the checked-in `leanc` bin
 No. `make` never touches them. The official toolchain is used only as an independent checker (`make lean-check`), and is optional.
 
 **Are there proofs?**
-Not yet. The code is ordinary Lean that the official toolchain type-checks, which is what makes proofs *possible*: statements about, say, the wire parsers never reading out of bounds could be proved in the same files and would be erased by `leanc`. Today the assurance comes from differential testing, not theorems.
+Some, of two kinds. Every array index in the client carries a proof that Lean's kernel checks (see [The Lean you can write](#the-lean-you-can-write)), and the vote service's decisions have theorems about safety, liveness and how much a peer can make it do (see [What is proven about it](#what-is-proven-about-it)). Both are about the source as the official toolchain reads it, not about the binary `leanc` makes, and the vote theorems are properties of this implementation, not a proof that it refines Alpenglow's specification. Everything else (the wire formats, the executor, the virtual machine, the cryptography) is held to Agave and to mainnet by differential testing, not by theorems.
 
 **Is it safe to run?**
-It opens one UDP socket, makes outbound connections to public Solana nodes, and writes nothing to disk. Your address becomes visible to the gossip network, as it does for any node.
+Run as in [Quick start](#quick-start), it opens one UDP socket, makes outbound connections to public Solana nodes, and writes nothing to disk. Other modes do write: `--identity` keeps the node's key in a file, `--spool` saves blocks, `snapshot` and `replay` keep the chain's state, and `vote` keeps its record of votes. Your address becomes visible to the gossip network, as it does for any node.
 
 ## Funding
 
