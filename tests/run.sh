@@ -14,7 +14,7 @@ ORACLE=0
 [ "${1:-}" = "--oracle" ] && ORACLE=1
 # Tests that use raw syscalls only exist as machine code: the official
 # interpreter has no implementation of the leanc_* intrinsics.
-NATIVE_ONLY="ipc panic inplace store"
+NATIVE_ONLY="ipc panic inplace store send_deadline"
 # Code in which leanc must prove every runtime check away (the compile fails otherwise).
 PROVEN="--proven Voter. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
 mkdir -p build/tests

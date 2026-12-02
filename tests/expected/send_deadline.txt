@@ -1,0 +1,3 @@
+a few bytes, the deadline a second away: sent true
+the deadline already past: sent false
+16 MiB, never read, the deadline half a second away: sent false; given up within a second: true
