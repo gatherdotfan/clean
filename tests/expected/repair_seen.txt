@@ -1,0 +1,5 @@
+two keys, one noted twice: 2 entries; times 300 and 200; an unknown key: 0
+8 noted at 1000 to 1700, then one more with 1300 as the cut: 6 entries; the oldest kept: true; the new one: 2000
+with none older than the cut: 5 entries; the older half gone: true; the new one: 2000
+1,000 new keys into 256: 232 entries, the last one in: true
+those from 900 on: 100

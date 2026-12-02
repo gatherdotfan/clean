@@ -79,4 +79,52 @@ def global (ip : UInt32) : Bool :=
   !(a == 0 || a == 10 || a == 127 || a >= 224 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168)
     || (a == 169 && b == 254) || (a == 100 && b >= 64 && b < 128))
 
+/-! ## A server's tables of pings
+
+A server answers only those who answered its ping (`Seen`), and keeps the pings it sent until their
+time is up. Both are bounded, and neither is ever emptied all at once: a stream of requests from new
+keys (which cost nothing to make) would otherwise wipe out everyone's place, and with it every ping
+still waiting for its answer. -/
+
+/-- Keys (a sender's key and its address) with a time for each, oldest first. -/
+structure Seen where
+  keys : Array ByteArray
+  times : Array UInt64
+  deriving Inhabited
+
+def Seen.empty : Seen := ⟨Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024⟩
+
+/-- The time noted for `key`, 0 if none is. -/
+def Seen.time (t : Seen) (key : ByteArray) : UInt64 := Id.run do
+  let mut at_ : UInt64 := 0
+  for h : i in [0:t.keys.size] do
+    if t.keys[i] == key then
+      at_ := if h2 : i < t.times.size then t.times[i] else 0
+  return at_
+
+/-- Only the entries whose time is `from_` or later, oldest first. -/
+def Seen.since (t : Seen) (from_ : UInt64) : Seen := Id.run do
+  let mut out := Seen.empty
+  for h : i in [0:t.keys.size] do
+    let at_ := if h2 : i < t.times.size then t.times[i] else 0
+    if at_ >= from_ then
+      out := ⟨out.keys.push t.keys[i], out.times.push at_⟩
+  return out
+
+/-- `key` noted at `now`, its old entry (if any) given up; a table of `most` lets go first of entries
+older than `from_` and then, if still full, of its older half. -/
+def Seen.note (t : Seen) (key : ByteArray) (now from_ : UInt64) (most : Nat) : Seen := Id.run do
+  let mut out := Seen.empty
+  for h : i in [0:t.keys.size] do
+    if t.keys[i] != key then
+      out := ⟨out.keys.push t.keys[i], out.times.push (if h2 : i < t.times.size then t.times[i] else 0)⟩
+  if out.keys.size >= most then
+    out := out.since from_
+  if out.keys.size >= most then
+    let mut newer := Seen.empty
+    for h : i in [out.keys.size / 2:out.keys.size] do
+      newer := ⟨newer.keys.push out.keys[i], newer.times.push (if h2 : i < out.times.size then out.times[i] else 0)⟩
+    out := newer
+  return ⟨out.keys.push key, out.times.push now⟩
+
 end Repair
