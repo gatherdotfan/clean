@@ -1155,6 +1155,24 @@ static Expr *apply_builtin(Builtin *b, Expr *first, Node **args, int nargs, Type
       Type *from = (Type *)b->sig;
       ONE(from);
       check_type(one, from, at);
+      if (b->conv_to == ty_char && ty_bits(from) > 8) {
+        // Lean: a number that is a surrogate (0xD800-0xDFFF) or past 0x10FFFF gives the character 0
+        if (one->kind == E_INT) {
+          u64 n = one->num;
+          return mk_int(n < 0xD800 || (n > 0xDFFF && n < 0x110000) ? n : 0, ty_char, at);
+        }
+        Var *v = new_var(NULL, one->type, false);
+        Expr *past = mke(E_IF, ty_char, at); // v >= 0xE000
+        past->a = mk_op(OP_LT, ty_bool, at, 2, mk_local(v, at), mk_int(0x110000, one->type, at), NULL);
+        past->b = conv(mk_local(v, at), ty_char, at), past->c = mk_int(0, ty_char, at);
+        Expr *mid = mke(E_IF, ty_char, at); // v >= 0xD800
+        mid->a = mk_op(OP_LT, ty_bool, at, 2, mk_local(v, at), mk_int(0xE000, one->type, at), NULL);
+        mid->b = mk_int(0, ty_char, at), mid->c = past;
+        Expr *sel = mke(E_IF, ty_char, at);
+        sel->a = mk_op(OP_LT, ty_bool, at, 2, mk_local(v, at), mk_int(0xD800, one->type, at), NULL);
+        sel->b = conv(mk_local(v, at), ty_char, at), sel->c = mid;
+        return mk_let(v, one, sel, at);
+      }
       return conv(one, b->conv_to, at);
     }
     case SP_ARRAY_STATIC:
