@@ -1,0 +1,30 @@
+[] true
+[41] true
+[c3 a9] true
+[c0 80] false
+[c1 bf] false
+[c2 80] true
+[df bf] true
+[e0 80 80] false
+[e0 9f bf] false
+[e0 a0 80] true
+[ed 9f bf] true
+[ed a0 80] false
+[ed bf bf] false
+[ee 80 80] true
+[ef bf bf] true
+[f0 80 80 80] false
+[f0 8f bf bf] false
+[f0 90 80 80] true
+[f3 bf bf bf] true
+[f4 8f bf bf] true
+[f4 90 80 80] false
+[f5 80 80 80] false
+[ff] false
+[80] false
+[c3] false
+[e2 82] false
+[f0 9f 98] false
+[41 c3 a9 e2 82 ac f0 9f 98 80] true
+[c3 a9 80] false
+[e2 82 ac c3] false
