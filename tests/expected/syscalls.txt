@@ -1,0 +1,94 @@
+blockhash CmpNeggWJ4JaWJeJ8YKN1Zypmk7uvQq3PECGUCAEMbky
+logs a message: success, fee 5000, 107 units
+  signature 5KDEQrQsWudAZYzBxeLA81uzsPriwvS6QFA28KaWn9mBsyRyJ6J8VamY5JCVDAkDUGidcxsRT3j64vHzaBxMEf19
+  log: syscall probe
+  payer 9999995000, alice 2000000000
+logs bytes that are not UTF-8: success, fee 5000, 211 units
+  signature Paz21qA9ap8KtRjg1XogCJKEhKKserh2UqMHjR8km9smiCDUYe2pJB4Pj2H9J7zJZfMBwhwS1s2gWpyHXHPDum2
+  log: ??A
+  log: after
+  payer 9999990000, alice 2000000000
+logs UTF-8 of two and three bytes: success, fee 5000, 109 units
+  signature GaaUtenvDHMj3HjKqmJvy7qX4MuDRg4WTEkvfiBbSGhwmNNQtvvvWW24swWk7dsULUu89Kak5nwt5L3yT5h7nFN
+  log: ?????
+  payer 9999985000, alice 2000000000
+derives an address from 16 seeds: success, fee 5000, 1653 units
+  signature 3CK2ZtAJ53NBLfgJYZhoQ6kqMgyfhXWHub717wxFdJoH9TzvnHhbLzrvyZdmhX4oP7mzfKspB45K5vtJD352ywRp
+  log: 0x1, 0x0, 0x0, 0x0, 0x0
+  payer 9999980000, alice 2000000000
+derives an address from 17 seeds: success, fee 5000, 1656 units
+  signature 54ofLhSHvGanekPVWA6dNSu9Szzp22eGx8WDqUVvXYHQnPH7xhr6WoboXiViQfNgMp61ceNsaZrJWRbticrG6F7P
+  log: 0x1, 0x0, 0x0, 0x0, 0x0
+  payer 9999975000, alice 2000000000
+derives an address from a seed of 33 bytes: success, fee 5000, 1625 units
+  signature 1sVQe1jKWPahVHFxJvBdN2VzAPvfEihNfqKZPUqoDN387mVgb8zKxYdviQurGNtKAEnaSgSnw2PfcA3V4vqzyQh
+  log: 0x1, 0x0, 0x0, 0x0, 0x0
+  payer 9999970000, alice 2000000000
+finds an address from 17 seeds: InstructionError(0, ComputationalBudgetExceeded), fee 5000, 200000 units
+  signature 2NSqVfqMeyxCafCxBwtBxP2L2x1zfxpUd8m92Yx1vC8L2jgasHA4sK2u4Vd8pAbZqEcA2E71AXNZS2e3sR7R4ddP
+  payer 9999965000, alice 2000000000
+logs 64 fields of data: success, fee 5000, 6811 units
+  signature HRfkP94sHu94cQJMKpi5WdY2gaPnGL1KNnoLML6YAB635ZSk2YS9Cm35Wb6Z98AxTkJ4MXVeZC25BdDYer9i9Rw
+  log: data: eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA==
+  log: after
+  payer 9999960000, alice 2000000000
+logs 65 fields of data: InstructionError(0, ProgramFailedToComplete), fee 5000, 6745 units
+  signature sLcoMxHJQn3SHNDFQwSxNaYSE4tgqQAGHBuj7me2eZtUaHN5bek9JHAXfEjfH6eUDCSUkghauVtQ7sKyi6xguN7
+  payer 9999955000, alice 2000000000
+copies 8 bytes onto themselves shifted by one: success, fee 5000, 132 units
+  signature EHo6bAme2VyoQfSm4FBGcTJjputXrC4y8TYwXUNLeFYgX3wCgMKRrNKLsxwnUnJSsBjjHFF8AXP3Q3xFXTnDk3H
+  log: after
+  payer 9999950000, alice 2000000000
+copies 8 bytes to just after themselves: success, fee 5000, 133 units
+  signature 27btCEon7MaTSbMXjo7e3WGqp99pJwnXnGPfUSo2LPqsYrt4zNJ42j4aHH6Vpfnjk1XunScnn9jEq5X9UQyHf33X
+  log: after
+  payer 9999945000, alice 2000000000
+moves 8 bytes onto themselves shifted by one: success, fee 5000, 134 units
+  signature 5FJm3vtJs8Kcr8Hb2zZyXWvUT6e3fjQsToNuwEkjDGdgWaaDWy3H68EMhvuZRxhohhN3ssgwDP5tdHgmDhzkKdbW
+  log: after
+  payer 9999940000, alice 2000000000
+gets return data into a buffer that overlaps the program id: success, fee 5000, 331 units
+  signature 46ap7Rady5CVGuZah3SKUAxinuFPocn3RBYYJZBpwCzhjiyi3qa4cpCPqm6Sp9ng2WdcfKnjsvdyPjZ6teXKaeTj
+  log: 0x8, 0x0, 0x0, 0x0, 0x0
+  payer 9999935000, alice 2000000000
+finds an address, with the bump inside the address: success, fee 5000, 9135 units
+  signature 3YnTLY7rjXWuaZzjN12bAoPXnvb3kgak57sA15CkUv6qA4N3gMU2fBg48NEimdHkP7VzNhJnfXnXoKFjDtmJ4ZN4
+  log: 0x0, 0x0, 0x0, 0x0, 0x0
+  payer 9999930000, alice 2000000000
+finds an address from one seed: success, fee 5000, 9136 units
+  signature 2KvmA7zVE1e9MpM81XiVmvNGfqxBBhvGBPQz1W71MwGXLy9aiE9b6sdfzfoVtKq12pHt1adZPRdhBvNNjkPTbeVA
+  log: 0x0, 0x0, 0x0, 0x0, 0x0
+  payer 9999925000, alice 2000000000
+gets the clock to an address that is not aligned: success, fee 5000, 268 units
+  signature 5ADqRXH9yEwRAkcVLQuCN7vED71xfMiFEYEp7JapVqMxhsqTPfL5ZbZHviJRA8s5NCNTwPx2KWuJbDgC5a9wNtXp
+  log: 0x0, 0x0, 0x0, 0x0, 0x0
+  payer 9999920000, alice 2000000000
+derives an address, with the seeds at an address that is not aligned: success, fee 5000, 1636 units
+  signature 46sVwc6hL4X1YCXCHR88Vn8aSUaKSDp1zpjDkuRVzyUTsqYCXZJ6RTLMGVv3bdVLkL4qJcVH34os7BRFXKhRuUU4
+  log: 0x1, 0x0, 0x0, 0x0, 0x0
+  payer 9999915000, alice 2000000000
+reads the first byte of the read-only region: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+  signature 435C82wiuXUig8tDyY85uxDSDGcNxDAdade57HouVKZxpzjEPbhbne4kgaNWoUaDDSiwU68vYGFMo55BM6kz1UM9
+  payer 9999910000, alice 2000000000
+reads a byte between the code and the constants: success, fee 5000, 130 units
+  signature xAge1tZvayW3er9y623QkTvmBGYhcSWKmqVXaot6qfqGfswrP3st8NmWzXykvrLdLARMFKy5uPf6JKj5JayRKQr
+  log: 0x73, 0x0, 0x0, 0x0, 0x0
+  payer 9999905000, alice 2000000000
+reads the byte after the constants: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+  signature vpAPnGkC5ev7yuxoNNWUHy8ssvrCzQfPmtonG3aTbuKjMck8c1W5DQcW7VK1zyzixZn86zGvYwNmVdMvssD1wQz
+  payer 9999900000, alice 2000000000
+calls the upgradeable loader to write a buffer: InstructionError(0, MissingAccount), fee 5000, 982 units
+  signature 3vrWUcgop2av9P8KDGZHfGRigWb2tiUFFjw1X6SZFC6ezyocQiDWEDQ7EwMw27R7q9ACTcqvN7aEU6drsmCjT4vJ
+  payer 9999895000, alice 2000000000
+calls the upgradeable loader to upgrade: InstructionError(0, MissingAccount), fee 5000, 983 units
+  signature 5fPTUcP6UreXFNZioi4J6Z2zZoLB55ZDAKfoRURGtXQYvBGWZDibexzBrkY7eqHkVZYTyPfSYt9K11YHkjfuG7B
+  payer 9999890000, alice 2000000000
+calls the first BPF loader: InstructionError(0, MissingAccount), fee 5000, 984 units
+  signature YKjbed5CUNKdxmv3sdgNEYug1NxysJwXUekPfVWBNWTqLYVCQiH7LxxREyXKRLgo7S6BRbXn28shUxR3YZAcWEv
+  payer 9999885000, alice 2000000000
+calls the system program with 10,240 bytes of data: InstructionError(0, MissingAccount), fee 5000, 1025 units
+  signature 29QfwZXY8jWg3ezPYMWb2VNUSdteu4JSHZcCSJHE5uboG3BEM2Lbon53SP5Pa765XYZ5nQBWdYfKRurGxSb9249Z
+  payer 9999880000, alice 2000000000
+calls the system program with 10,241 bytes of data: InstructionError(0, MissingAccount), fee 5000, 1026 units
+  signature KNDyxw59waiMCQcY2nB25eJPY7FSLndZ1a2Y5MAkf5XboSuz2criBnR6sztEbVB3HFQx7gfcSr7Scbf96CLXHHn
+  payer 9999875000, alice 2000000000

@@ -81,6 +81,22 @@ platform-tools v1.52; version 3 needs a newer compiler and uses
 `--tools-version v1.57`. `tests/versions.lean` and `tests/anchor.lean` run
 them, and `tests/oracle-next` runs them on Agave 4.3.
 
+## A system call probe, assembled here
+
+`syscall_probe.so`, written by [`syscall-probe/`](syscall-probe/src/main.rs)
+
+An sBPF v0 program assembled instruction by instruction by a small Rust
+program in this repository (MIT, no dependencies), which also lays out the
+ELF file the way Solana's linker does. No compiler is involved, so the
+program can do what compiled code never does: log bytes that are not UTF-8,
+pass 17 seeds, hand a system call buffers that overlap or pointers that are
+not aligned, read the memory below and between its read-only sections, and
+call the loaders. Each byte of instruction data selects one of these.
+`tests/syscalls.lean` runs every one, and `oracle syscalls` runs the same
+transactions on Agave. Rebuild it, byte for byte, with:
+
+    cargo run --release --manifest-path tests/programs/syscall-probe/Cargo.toml -- tests/programs/syscall_probe.so
+
 ## What the tests do with them
 
 `tests/sbpf.lean` runs the four self-contained programs. `tests/cpi.lean`
