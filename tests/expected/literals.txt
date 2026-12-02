@@ -1,0 +1,3 @@
+largest: hex 18446744073709551615, binary 18446744073709551615, decimal 18446744073709551615, all equal: true
+leading zeros: 1, 2
+the top bit: 9223372036854775808, true
