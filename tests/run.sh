@@ -29,12 +29,14 @@ for src in tests/*.lean; do
   fi
   "$bin" > build/tests/$name.out 2> build/tests/$name.stderr
   code=$?
-  if [ "$name" = panic ]; then
-    if [ $code -eq 101 ] && grep -q "index out of bounds (line 7)" build/tests/$name.stderr &&
-       [ "$(cat build/tests/$name.out)" = "before" ]; then
-      echo "ok    $name (aborted with a bounds panic, as it must)"; pass=$((pass + 1))
+  # A test with tests/expected/NAME.panic must stop with that panic (exit 101), having printed NAME.txt.
+  if [ -f tests/expected/$name.panic ]; then
+    want=$(cat tests/expected/$name.panic)
+    if [ $code -eq 101 ] && grep -qF "$want" build/tests/$name.stderr &&
+       cmp -s build/tests/$name.out tests/expected/$name.txt; then
+      echo "ok    $name (stopped with a panic, as it must)"; pass=$((pass + 1))
     else
-      echo "FAIL  $name (expected exit 101 and a bounds panic, got exit $code)"; fail=$((fail + 1))
+      echo "FAIL  $name (expected exit 101 and \"$want\", got exit $code)"; fail=$((fail + 1))
     fi
     continue
   fi

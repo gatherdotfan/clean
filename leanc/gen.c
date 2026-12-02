@@ -501,8 +501,10 @@ static void gen_arith(Expr *e) {
   switch (op) {
   case OP_ADD: case OP_AND: case OP_OR: case OP_XOR: {
     int alu = op == OP_ADD ? ALU_ADD : op == OP_AND ? ALU_AND : op == OP_OR ? ALU_OR : ALU_XOR;
-    // (x >>> c) ||| (x <<< (w - c))  is a single rotate instruction
-    if ((op == OP_OR || op == OP_XOR) && (bits == 32 || bits == 64) && a->kind == E_OP && b->kind == E_OP) {
+    // (x >>> c) ||| (x <<< (w - c))  is a single rotate instruction: on a fixed-width type, where the bits
+    // shifted out at the top are gone; not on Nat, where they are not, and where a shift that does not fit
+    // must stop the program like any other Nat operation that does not
+    if (!nat && (op == OP_OR || op == OP_XOR) && (bits == 32 || bits == 64) && a->kind == E_OP && b->kind == E_OP) {
       Expr *r = a->num == OP_SHR ? a : b, *l = a->num == OP_SHR ? b : a;
       if (r->num == OP_SHR && l->num == OP_SHL && r->args[1]->kind == E_INT && l->args[1]->kind == E_INT &&
           r->args[0]->kind == E_LOCAL && l->args[0]->kind == E_LOCAL && r->args[0]->var == l->args[0]->var &&
