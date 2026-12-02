@@ -1,0 +1,4 @@
+64 of 64 rows taken: full true
+after letting go of the stale and those ahead: 30 rows, 30 found with their own address, just those heard from in time: true
+then a new node: 31 of 64 rows, and it is found: true
+none in time: 0 rows; all in time: 60 rows, 60 found: true

@@ -18,6 +18,11 @@ whose signature checked out.
 /-- Records remembered before the store is flushed and refilled. -/
 def storeCap : Nat := 400000
 
+/-- How long a node keeps its row in the table without a newer contact info (ms), and how far ahead of
+this node's clock its wallclock may be. -/
+def pruneAfterMs : UInt64 := 900000
+def aheadMs : UInt64 := 60000
+
 /-- Everything the node has learned. A plain immutable value: `ingest`
 takes the old state and returns the new one, updating in place because the
 tile holds the only reference. -/
@@ -221,6 +226,7 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
   let mut rng := Wire.u64 rnd 0 ||| 1
   let mut lastPull := 0
   let mut lastStats := 0
+  let mut lastPrune := 0
   let n := sh.toGossip.size
   repeat
     let mut busy := false
@@ -244,6 +250,17 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
     if now - lastStats >= 500 then
       lastStats := now
       publish st sh
+    if now - lastPrune >= 60000 then
+      -- Once three quarters full, the node table lets go of the nodes not heard from in 15 minutes and of
+      -- those that claim a time more than a minute ahead: otherwise a row, once taken, is taken for good,
+      -- and keys cost nothing to make (a running validator signs its contact info anew far more often).
+      lastPrune := now
+      if st.nodes.count >= st.nodes.capacity - st.nodes.capacity / 4 then
+        let wall ← Sys.nowMs
+        let nodes := st.nodes.prune (wall - pruneAfterMs) (wall + aheadMs)
+        if nodes.count < st.nodes.count then
+          IO.eprintln s!"leansol: gossip: {st.nodes.count - nodes.count} of {st.nodes.count} nodes not heard from lately let go"
+        st := { st with nodes := nodes }
     if !busy then
       -- nothing queued: sleep on the futex until a verify tile publishes
       let seq ← sh.gossipWaiter.prepare

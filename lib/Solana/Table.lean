@@ -129,4 +129,21 @@ def append (n : Nodes) (b : ByteArray) (o : Nat) : Nodes := Id.run do
     i := i + 1
   return ⟨index, keys, info, count⟩
 
+/-- The table with only the rows whose wallclock lies in `[from_, to]`, in a new index of the same
+capacity (rows are numbered afresh: a row's number holds only within one copy of the table). A row is
+otherwise kept for good, and a full table takes no new node: rows nobody has refreshed lately, or that
+claim a time still to come, give way. -/
+def prune (n : Nodes) (from_ to : UInt64) : Nodes := Id.run do
+  -- (an empty table as large as this one)
+  let mut out : Nodes := ⟨Array.replicate n.index.size 0, ByteArray.emptyWithCapacity n.keys.size, Array.emptyWithCapacity n.info.size, 0⟩
+  -- (a table has far fewer than 2^24 rows: the gossip tile's has 32,768)
+  for row in [0:min n.count 0x1000000] do
+    if row < 0x1000000 && 32 * row + 32 <= n.keys.size && n.get row fWallclock >= from_ && n.get row fWallclock <= to then
+      let at_ := out.count
+      out := out.append n.keys (32 * row)
+      if out.count > at_ then
+        for f in [0:fields] do
+          out := out.set at_ f (n.get row f)
+  return out
+
 end Nodes
