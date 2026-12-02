@@ -1,0 +1,9 @@
+handshake done: false after the hello, true at the end
+three from other addresses, one from a new address: at 3
+eight from one address, the sixth without its handshake; a ninth: at 5; from another address: at 8
+eight from one address, all with their handshake; a ninth: not taken
+1024 taken, three without their handshake (opened at 40, 30, 50); a new one: at 700
+1024 taken, all with their handshake; a new one: not taken
+without its handshake, kept 1999 ms after it opened: true; 2000 ms after: false
+with its handshake, kept 29999 ms after last heard: true; 30000 ms after: false
+closed: false
