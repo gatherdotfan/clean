@@ -1149,7 +1149,7 @@ static bool run(Expr *e, Lin *out) {
     if (run(e->a, &x) && e->block == top) leave(x);
     return false;
   case E_BLOCK: {
-    int a0 = asp;
+    int a0 = asp, f0 = nfacts;
     Loop *l = loop;
     loop = NULL;
     Var **vars = scan_start(e);
@@ -1160,6 +1160,9 @@ static bool run(Expr *e, Lin *out) {
     if (e == top) {
       if (ok) leave(*out);
     } else if (returns) { // left from several places: nothing is known of what it changed or of its value
+      // nor anything learned on the way to its end: a `return` before it left with less known (after
+      // `if n >= 256 then return 0`, the end knows n < 256, but what follows the block does not)
+      pop(f0);
       for (int i = 0; i < nv; i++) cur[vars[i]->id] = latom(fresh(vars[i]->type));
       *out = latom(fresh(e->type));
     }
