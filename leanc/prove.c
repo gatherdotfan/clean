@@ -765,7 +765,15 @@ static Lin arith(Expr *e, int op, Lin a, Lin b) {
     bool fits = ua != INF && (op == OP_MUL ? ub != INF && !mulov(ua, ub, &u) : ub < 62 && !mulov(ua, 1ll << ub, &u)) && u <= max;
     if (nat) mark(e, fits);
     int x = op_term(op, t, atom_of(a), atom_of(b), 0, 2);
-    if (fits && created) terms[x].ub = u;
+    // x is shared by every path the same product is met on, but ua and ub may rest on the facts of this
+    // one (bound() asks them): such a bound is a fact of this path, popped with it; only one that rests
+    // on the operands' own bounds, true wherever they are, is kept on the term
+    if (fits) {
+      if (lub(&a) == ua && lub(&b) == ub) {
+        if (created) terms[x].ub = u;
+      } else
+        fact_le(latom(x), lconst(u), 0);
+    }
     return latom(x);
   } else if (op == OP_SUB) {
     if (!b.n && !b.c) return a;
