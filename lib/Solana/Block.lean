@@ -277,6 +277,23 @@ def contents (shreds : Array ByteArray) : Contents := Id.run do
 /-- The Merkle root of the set a shred belongs to. -/
 def rootOf (shred : ByteArray) : ByteArray := Shred.merkleRoot shred (Shred.parse shred)
 
+/-- Whether a shred that came by repair is `leader`'s: the root of the set it belongs to is signed by
+the leader, as one from turbine must be. A signature is checked once for each root: `signed` holds the
+roots already found signed, and comes back with this one's if it was. With no leader known (`leader`
+not 32 bytes) every shred is taken, to be checked whole with the block. -/
+def fromLeader (leader : ByteArray) (signed : Array ByteArray) (shred : ByteArray) : Bool × Array ByteArray := Id.run do
+  if leader.size != 32 then
+    return (true, signed)
+  let root := rootOf shred
+  if root.size != 32 || shred.size < 64 then
+    return (false, signed)
+  for r in signed do
+    if r == root then
+      return (true, signed)
+  if Ed25519.verify leader (shred.extract 0 64) root then
+    return (true, signed.push root)
+  return (false, signed)
+
 /-- The tree of a block's id (`id`), every level, the root last: what proofs of its parts are made from. -/
 def idTree (shreds : Array ByteArray) (parent : UInt64) (parentId : ByteArray) : Array ByteArray := Id.run do
   let sets := (shreds.size + 31) / 32

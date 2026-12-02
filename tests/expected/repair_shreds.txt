@@ -1,0 +1,6 @@
+the block's 320 shreds, its leader known: 320 taken, 10 signatures checked (one for each set)
+the same shreds as another's: 0 taken
+with no leader known: 320 taken, to be checked with the block
+a shred with a byte of its data changed: taken false; after the right ones of its set: false
+a shred carrying the signature of another set: taken false
+too short to hold a signature: taken false; empty: taken false

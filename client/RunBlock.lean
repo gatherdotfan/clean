@@ -154,9 +154,12 @@ slot's highest shred, to learn where it ends, then asks for each shred it
 lacks, one validator per shred, and asks again only for those still missing
 after a while. With `tail` non-zero only the last `tail` shreds are fetched
 (enough to read how a block ends). On return `have_ == wanted` if everything
-asked for arrived. -/
+asked for arrived. With the slot's `leader` known (32 bytes), a shred is taken
+only if the root of its set is signed by the leader (`Block.fromLeader`): a
+peer's wrong shred would otherwise take the place of the right one, or end the
+slot where it does not end, and fail the whole block. -/
 def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
-    (already : Array ByteArray) (knownLast : Nat) : IO (Fetch × Array Peer) := do
+    (already : Array ByteArray) (knownLast : Nat) (leader : ByteArray) : IO (Fetch × Array Peer) := do
   let mut peers := peers0
   let mut shreds : Vector ByteArray Shred.maxData := Vector.replicate Shred.maxData ByteArray.empty
   let mut last := knownLast
@@ -170,6 +173,8 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
         have_ := have_ + 1
   let mut requests : UInt64 := 0
   let mut pings : UInt64 := 0
+  -- the roots of sets found signed by the leader
+  let mut signed : Array ByteArray := Array.emptyWithCapacity 16
   let mut nonce : UInt64 := 1
   -- when each shred was last asked for
   let mut asked : Vector UInt64 Shred.maxData := Vector.replicate Shred.maxData 0
@@ -237,7 +242,9 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
           else if d.data.size == Shred.dataPayload + 4 then
             let p := d.data.extract 0 Shred.dataPayload
             let h := Shred.parse p
-            if hi : (h.ok && h.isData && h.slot == slot) ∧ h.index.toNat < Shred.maxData then
+            let (mine, signed1) := Block.fromLeader leader signed p
+            signed := signed1
+            if hi : (h.ok && h.isData && h.slot == slot && mine) ∧ h.index.toNat < Shred.maxData then
               peers := peers.set who { peers[who]'hw with state := 1 } hw
               if h.flags &&& Shred.flagLastInSlot == Shred.flagLastInSlot && last >= Shred.maxData then
                 last := h.index.toNat
@@ -259,7 +266,7 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
 /-- `fetchFrom` with nothing in hand. -/
 def fetch (port : Udp.Port) (seed pubkey : ByteArray) (peers : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
     : IO (Fetch × Array Peer) :=
-  fetchFrom port seed pubkey peers slot tail budgetMs (Array.emptyWithCapacity 0) Shred.maxData
+  fetchFrom port seed pubkey peers slot tail budgetMs (Array.emptyWithCapacity 0) Shred.maxData ByteArray.empty
 
 def magic : ByteArray := "LSBLOCK1".toUTF8
 
