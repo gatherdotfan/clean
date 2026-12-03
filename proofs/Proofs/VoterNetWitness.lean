@@ -461,4 +461,69 @@ theorem correct : X.Correct := by
     | (intro s h t hx; obtain ⟨_, _, _, _, e, _⟩ := vote_skip hx; cases e)
     | (intro s t hx; obtain ⟨_, _, _, _, e, _⟩ := vote_skip hx; cases e)
 
+/-! ## The other assumptions -/
+
+theorem mono : Mono τ := fun _ _ h => tau_mono h
+
+theorem blocks : Blocks X run := by
+  intro j b p n e; have := ev_ok j; rw [e] at this; exact this.elim
+
+/-- After each round start, another one, a round later. -/
+theorem after (k : Nat) : ∃ k' > k, Start k' ∧ (mach k').r = (mach k).r + 1 := by
+  obtain ⟨l, hl⟩ := q_last k
+  obtain ⟨e1, e2⟩ := drain k l.length (by rw [hl]; simp)
+  have hq : (mach (k + l.length)).q.tail = [] := by rw [e1, hl]; simp
+  rcases step_cases (k + l.length) with ⟨_, h1, h2⟩ | ⟨h, _, _⟩
+  · exact ⟨k + l.length + 1, by omega, ⟨h1, by rw [h2]; rfl⟩, by rw [h2, e2]⟩
+  · exact absurd hq h
+
+theorem late (i T : Nat) : ∃ k ≥ i, Start k ∧ T ≤ (mach k).r := by
+  induction T with
+  | zero => obtain ⟨k, hk, hs, _⟩ := next i; exact ⟨k, hk, hs, Nat.zero_le _⟩
+  | succ T ih =>
+    obtain ⟨k, hk, hs, hT⟩ := ih
+    obtain ⟨k', hk', hs', e⟩ := after k
+    exact ⟨k', by omega, hs', by omega⟩
+
+theorem repSkip : RepSkip X (fun _ => run) (fun _ => τ) obs () := by
+  intro s t _ hvb _
+  obtain ⟨x, u, hx, hu, hi, hs⟩ := hvb
+  obtain ⟨i, a, ha, hk, rfl, hiu⟩ := vote_skip hx
+  obtain ⟨k, hik, ⟨hq, hkr⟩, hT⟩ := late i (t + 1)
+  have ha' : a ∈ (mach k).st.acts.toList := by rw [← st_mach]; exact acts_mono hik ha
+  have hm : Event.weigh a.slot #[] 1 1 ∈ plan (mach k).st := by
+    simp only [plan, given, List.mem_append, List.mem_flatMap, List.mem_filter]
+    exact Or.inl ⟨a, ⟨ha', by simp [hk]⟩, by simp⟩
+  obtain ⟨p, hp, hpe⟩ := List.mem_iff_getElem.mp hm
+  obtain ⟨e1, _⟩ := drain k p (by rw [hq]; exact hp)
+  have hev : run.ev (k + p) = .weigh a.slot #[] 1 1 := by
+    apply ev_eq _ (l := (plan (mach k).st).drop (p + 1))
+    rw [e1, hq, List.drop_eq_getElem_cons hp, hpe]
+  refine ⟨k + p, a.slot, #[], 1, 1, ?_, hev, by simpa [Vote.slot] using hs, by decide, by simp [stakes], by simp [skipStake, stakes]⟩
+  have := tau_mono (show k ≤ k + p by omega)
+  show t ≤ τ (k + p); omega
+
+theorem repNotar : RepNotar X (fun _ => run) (fun _ => τ) obs () := by
+  intro s h t _ _ hst
+  exfalso
+  have get : ∀ q, 1 ≤ q → V.Seen () t q (· = Vote.notar s h) → False := by
+    intro q hq hs
+    obtain ⟨x, u, hx, _, rfl⟩ := seen_one hq hs
+    obtain ⟨_, _, _, _, e, _⟩ := vote_skip hx
+    cases e
+  rcases hst with h2 | ⟨_, h1⟩
+  · exact get 2 (by decide) h2
+  · exact get 1 (by decide) h1
+
+theorem arrives : Arrives X (fun _ => run) () := by
+  intro s h ⟨m, _, _, u, hu⟩
+  obtain ⟨_, _, _, _, e, _⟩ := vote_skip (by cases m; exact hu)
+  cases e
+
+theorem slots : Slots X run := by
+  intro i k x id hc hk
+  have := (sn_ok i).2.1 _ hc
+  simp only at this; subst this
+  rcases hk with e | e | e <;> cases e
+
 end Voter.Stream.Witness

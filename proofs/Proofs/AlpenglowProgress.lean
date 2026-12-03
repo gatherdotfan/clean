@@ -243,11 +243,11 @@ def Reach (v : N) (K : Nat) : Prop :=
 structure LHonest (v : N) : Prop where
   tvote : ∀ s t, V.timeout v s t → (∃ x u, (x, u) ∈ X.votes v ∧ x.initial = true ∧ x.slot = s) ∨
     ∃ b t', s < X.slotOf b ∧ V.FinH v t' b
-  sfire : ∀ s t, VotedBy (X := X) v s t →
+  sfire : ∀ s t, X.slotOf X.genesis < s → VotedBy (X := X) v s t →
     (∀ h0, V.Seen v t 2 (fun x => x = .skip s ∨ ∃ h, h ≠ h0 ∧ x = .notar s h)) →
     (∃ u, (Vote.skip s, u) ∈ X.votes v ∨ (Vote.skipFallback s, u) ∈ X.votes v) ∨
       (∃ u, (Vote.final s, u) ∈ X.votes v) ∨ ∃ b t', s ≤ X.slotOf b ∧ V.FinH v t' b
-  nfire : ∀ s h t, VotedBy (X := X) v s t →
+  nfire : ∀ s h t, X.slotOf X.genesis < s → VotedBy (X := X) v s t →
     (V.Seen v t 2 (· = .notar s h) ∨
       (V.Seen v t 3 (fun x => x = .notar s h ∨ x = .skip s) ∧ V.Seen v t 1 (· = .notar s h))) →
     (X.first s = true ∨ V.NfH v t (X.slotOf (X.parent h)) (X.parent h)) →
@@ -439,6 +439,7 @@ theorem final_many (hA : X.A1) (hC : X.Correct) {v : N} (hv : v ∈ X.nodes) (cv
 on, every correct node's Pool holds a skip certificate for `s`, or correct nodes holding more than two
 fifths of the stake voted to notarize one block in `s`. -/
 theorem skip_or_many (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) (s : Nat)
+    (hg : X.slotOf X.genesis < s)
     (hT : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v s t)
     (hnf : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < s) :
     V.AllSkip s ∨ ∃ h, Net.Many X s h := by
@@ -483,7 +484,7 @@ theorem skip_or_many (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect
         subst e
         exact hno ⟨u, hy⟩
       · exact Or.inl rfl
-    rcases (hL v hv cv).sfire s _ hvb hsafe with ⟨u, hu | hu⟩ | ⟨u, hu⟩ | ⟨b, t', hle, hb⟩
+    rcases (hL v hv cv).sfire s _ hg hvb hsafe with ⟨u, hu | hu⟩ | ⟨u, hu⟩ | ⟨b, t', hle, hb⟩
     · exact ⟨_, u, hu, Or.inl rfl⟩
     · exact ⟨_, u, hu, Or.inr rfl⟩
     · exact (hm (final_many hA hC hv cv hu)).elim
@@ -497,6 +498,7 @@ in a slot whose timeout every correct node set (none holding a block final from 
 correct node's Pool certifies (unless the slot opens its window), is certified in every correct node's
 Pool. -/
 theorem many_step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {s : Nat} {h : H}
+    (hg : X.slotOf X.genesis < s)
     (hT : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v s t)
     (hnf : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < s) (hm : Net.Many X s h)
     (hp : ∀ v ∈ X.nodes, X.correct v = true → X.first s = true ∨ ∃ t, V.NfH v t (X.slotOf (X.parent h)) (X.parent h)) :
@@ -518,7 +520,7 @@ theorem many_step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {
       · exact ⟨t2, fun t ht => Or.inr (ht2.mono hF ht)⟩
     have hs1 : V.Seen v (max t1 (max t2 (u0 + 1))) 2 (· = Vote.notar s h) :=
       Seen.mono hF ⟨U, by omega, ht1⟩ (Nat.le_max_left _ _)
-    rcases (hL v hv cv).nfire s h (max t1 (max t2 (u0 + 1))) ⟨x0, u0, hx0, by omega, i0, s0⟩ (Or.inl hs1)
+    rcases (hL v hv cv).nfire s h (max t1 (max t2 (u0 + 1))) hg ⟨x0, u0, hx0, by omega, i0, s0⟩ (Or.inl hs1)
         (hpar _ (by omega)) with ⟨u, hu | hu⟩ | ⟨u, hu⟩ | ⟨b, t', hle, hb⟩
     · exact ⟨_, u, hu, Or.inl rfl⟩
     · exact ⟨_, u, hu, Or.inr rfl⟩
@@ -559,6 +561,7 @@ structure Stage (V : Live X) (e K : Nat) : Prop where
   win : ∀ k, e < k → k < K → X.first k = false
   base : ∀ h, Net.Many X e h → X.first e = true ∨ V.AllNf (X.slotOf (X.parent h)) (X.parent h)
   ready : (∀ k, e ≤ k → k < K → V.AllSkip k) → ∃ p, ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.ReadyH v t K p
+  above : X.slotOf X.genesis < e
 
 /-- **Lemma 39.** On a stage, a block voted for by correct nodes holding more than two fifths of the stake
 is certified in every correct node's Pool. By induction from the stage's first slot: the nodes that voted
@@ -569,7 +572,7 @@ theorem stage_nf (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {e
   induction d with
   | zero =>
     intro h hk hm
-    refine many_step hA hC hF hL (hS.cov _ (by omega) hk)
+    refine many_step hA hC hF hL (by have := hS.above; omega) (hS.cov _ (by omega) hk)
       (fun v hv cv b t hb => by have := hS.nofin v hv cv b t hb; omega) hm (fun v hv cv => ?_)
     rcases hS.base h hm with hf | hn
     · exact Or.inl hf
@@ -581,7 +584,7 @@ theorem stage_nf (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {e
     have e1 : e + (d + 1) - 1 = e + d := by omega
     rw [e1] at hmp hsl
     have ih' := ih (X.parent h) (by omega) hmp
-    refine many_step hA hC hF hL (hS.cov _ (by omega) hk)
+    refine many_step hA hC hF hL (by have := hS.above; omega) (hS.cov _ (by omega) hk)
       (fun v hv cv b t hb => by have := hS.nofin v hv cv b t hb; omega) hm (fun v hv cv => Or.inr ?_)
     rw [hsl]; exact ih' v hv cv
 
@@ -591,7 +594,7 @@ theorem stage_nf (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {e
 certificate for a block of the slot. -/
 theorem stage_cert (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {e K : Nat} (hS : Stage V e K)
     {k : Nat} (h1 : e ≤ k) (h2 : k < K) : V.AllSkip k ∨ ∃ h, X.slotOf h = k ∧ V.AllNf k h := by
-  rcases skip_or_many hA hC hF hL k (hS.cov k h1 h2)
+  rcases skip_or_many hA hC hF hL k (by have := hS.above; omega) (hS.cov k h1 h2)
       (fun v hv cv b t hb => by have := hS.nofin v hv cv b t hb; omega) with hs | ⟨h, hm⟩
   · exact Or.inl hs
   · obtain ⟨d, rfl⟩ : ∃ d, k = e + d := ⟨k - e, by omega⟩
@@ -785,7 +788,8 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
         obtain ⟨T, hT⟩ := skips_held hF (v := v) (a := m + 1) (b := K) (fun i e1 e2 => hsk i e1 e2 v hv cv)
         exact ⟨max t T, Or.inr ((ht.mono hF (Nat.le_max_left _ _)).nf), by omega,
           fun i e1 e2 => hF.hmono _ _ _ _ (hT i (by omega) e2) (Nat.le_max_right _ _)⟩
-      exact finish (m + 1) ⟨cov, nofin, fun k e1 e2 => winF (m + 1) k (by omega) e1 e2, base, ready⟩
+      exact finish (m + 1) ⟨cov, nofin, fun k e1 e2 => winF (m + 1) k (by omega) e1 e2, base, ready,
+        by have := fin_above hA hC hF hu1 cu1 hbs; omega⟩
   · -- (ii) no block of the window, nor after, is final
     have nofinW : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < ws :=
       fun v hv cv b t hb => Nat.lt_of_not_le (fun h => hI ⟨v, hv, cv, b, t, hb, h⟩)
@@ -819,7 +823,8 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
         rcases Nat.lt_or_ge i ws with e | e
         · exact hF.hmono _ _ _ _ (hs i e1 e) (Nat.le_max_left _ _)
         · exact hF.hmono _ _ _ _ (hT i e e2) (Nat.le_max_right _ _)
-      exact finish ws ⟨cov, nofinW, fun k e1 e2 => winF ws k (Nat.le_refl _) e1 e2, fun _ _ => Or.inl hf, ready⟩
+      exact finish ws ⟨cov, nofinW, fun k e1 e2 => winF ws k (Nat.le_refl _) e1 e2, fun _ _ => Or.inl hf, ready,
+        by obtain ⟨t, ht⟩ := allready v0 hv0 cv0; exact ready_above hA hC hF hv0 cv0 ht⟩
     · exfalso; have := nofinW v0 hv0 cv0 b t' hfin; omega
     · -- the first window, from the genesis block: the stage is from the slot after it
       have hg1 : ws ≤ X.slotOf X.genesis + 1 := hg ▸ h1
@@ -851,7 +856,7 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
           (fun i e1 e2 => hsk i e1 e2 v hv cv)
         exact ⟨T, Or.inl rfl, by omega, fun i e1 e2 => hT i (by omega) e2⟩
       exact finish _ ⟨cov, fun v hv cv b t hb => by have := nofinW v hv cv b t hb; omega,
-        fun k e1 e2 => winF _ k hg1 e1 e2, base, ready⟩
+        fun k e1 e2 => winF _ k hg1 e1 e2, base, ready, by omega⟩
 
 /-- **Lemma 42**, for nodes that may move on past a final block: every correct node gets to every slot.
 It sets the timeout of a slot from there on, or holds a block final from there on. -/
@@ -1034,7 +1039,7 @@ theorem honest : live.LCorrect := by
   exact {
     tvote := fun s _ ⟨hs, _⟩ => Or.inl ⟨.notar s s, 2 * s, mem_votes.mpr ⟨s, hs, rfl, rfl⟩, rfl, rfl⟩
     sfire := by
-      intro s t _ hall
+      intro s t _ _ hall
       exfalso
       obtain ⟨S, hq, hS⟩ := hall s
       obtain ⟨x, ⟨u, hm, _⟩, hok⟩ := hS () node (one_in (by decide) hq)
@@ -1044,7 +1049,7 @@ theorem honest : live.LCorrect := by
       · simp only [Vote.notar.injEq] at e
         exact hne (e.2.symm.trans e.1)
     nfire := by
-      intro s h t _ hst _
+      intro s h t _ _ hst _
       left
       have get : ∀ q, 1 ≤ q → live.Seen v t q (· = Vote.notar s h) → ∃ u, (Vote.notar s h, u) ∈ net.votes v := by
         intro q hq ⟨S, hq', hS⟩
