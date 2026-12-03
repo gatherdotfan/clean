@@ -166,6 +166,42 @@ def main : IO Unit := do
   IO.println s!"with the root past it, validator 0 votes for A, 1 and 2 for B: {say made}; the rewards: {rewards q3 e0 (slot + 3)}"
   IO.println s!"a vote eight slots before the root: {(({ p with root := slot + 11 }.vote e0 0 (vote 0 3 (slot + 3) ByteArray.empty) version).1.tallies.size)} slots of votes, as before"
 
+  -- the second votes: votes to notarize a block and to notarize it as a fallback make a notarize-fallback
+  -- certificate together, and votes to skip a slot and to skip it as a fallback a skip certificate
+  let s4 := slot + 4
+  let (n1, d1) := p.vote e0 0 (vote 0 1 s4 blockA) version
+  let (n2, d2) := n1.vote e0 1 (vote 1 4 s4 blockA) version
+  IO.println s!"in slot {s4} validator 0 votes for A, 1 for A as a fallback: {say d1}; {say d2}"
+  match d2 with
+  | none => pure ()
+  | some c => IO.println s!"the notarize-fallback certificate holds: {Votes.certified c e0.signers version}"
+  let (n3, _) := n2.vote e0 0 (vote 0 4 s4 blockA) version
+  let (n4, _) := n3.vote e0 1 (vote 1 1 s4 blockA) version
+  let (n5, _) := n4.vote e0 1 (vote 1 2 s4 ByteArray.empty) version
+  IO.println s!"refused: 0's fallback vote for the block it voted for (fallback stake for A {counted n3 s4 4 blockA}), 1's vote for A after its fallback vote for A (stake for A {counted n4 s4 1 blockA}), 1's vote to finalize after a fallback vote (stake to finalize {counted n5 s4 2 ByteArray.empty})"
+  let mut n := n5
+  for b in #["B", "C", "D", "E"] do
+    n := (n.vote e0 2 (vote 2 4 s4 (Sha256.hash b.toUTF8)) version).1
+  IO.println s!"validator 2's fallback votes for B, C, D and E: for D counted {counted n s4 4 (Sha256.hash "D".toUTF8)}, for E {counted n s4 4 (Sha256.hash "E".toUTF8)} (three blocks at most)"
+  let s5 := slot + 5
+  let (k1, f1) := n.vote e0 0 (vote 0 3 s5 ByteArray.empty) version
+  let (k2, f2) := k1.vote e0 1 (vote 1 5 s5 ByteArray.empty) version
+  IO.println s!"in slot {s5} validator 0 votes to skip, 1 to skip as a fallback: {say f1}; {say f2}"
+  match f2 with
+  | none => pure ()
+  | some c => IO.println s!"the skip certificate holds: {Votes.certified c e0.signers version}"
+  let (k3, _) := k2.vote e0 1 (vote 1 3 s5 ByteArray.empty) version
+  let (k4, _) := k3.vote e0 0 (vote 0 5 s5 ByteArray.empty) version
+  let (k5, _) := k4.vote e0 2 (vote 2 2 s5 ByteArray.empty) version
+  let (k6, _) := k5.vote e0 2 (vote 2 5 s5 ByteArray.empty) version
+  IO.println s!"refused: 1's skip after its fallback skip (stake to skip {counted k3 s5 3 ByteArray.empty}), 0's fallback skip after its skip (fallback stake {counted k4 s5 5 ByteArray.empty}), 2's fallback skip after its vote to finalize (fallback stake {counted k6 s5 5 ByteArray.empty})"
+  -- a block notarized by its votes alone gets no notarize-fallback certificate
+  let s6 := slot + 6
+  let (j1, _) := k6.vote e0 3 (vote 3 4 s6 blockB) version
+  let (j2, _) := j1.vote e0 0 (vote 0 1 s6 blockB) version
+  let (_, g3) := j2.vote e0 1 (vote 1 1 s6 blockB) version
+  IO.println s!"in slot {s6} validator 3 votes for B as a fallback, then 0 and 1 for B: {say g3}"
+
   -- the record of votes, across a restart
   let me := nodeOf 3
   let r : Voter.Block := ⟨slot - 1, Sha256.hash "R".toUTF8⟩
