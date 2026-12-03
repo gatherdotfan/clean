@@ -1023,8 +1023,9 @@ structure Executed where
 def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt64) : ByteArray := Id.run do
   let mut slots : Array UInt64 := Array.emptyWithCapacity slots0.size
   for s in slots0 do
-    slots := slots.push (if s <= since then 0 else s)
+    slots := slots.push (if s == Features.off || s <= since then Features.off else s)
   let at_ := if h : Features.doubleDisinflation < slots.size then slots[Features.doubleDisinflation] else 0
+  let at_ := if at_ == Features.off then 0 else at_
   return Features.inflation m.inflation slots (Epoch.years m.regimes 64368000 (epochOf m at_ * m.slotsPerEpoch))
 
 /-- The features' accounts, in the order of `Features.keys`. -/
