@@ -1,0 +1,4 @@
+after 250 histories: 25000 events; votes: 3474 notarize, 742 final, 3495 skip, 86 notarize-fallback, 129 skip-fallback; 609 roots, 2117 blocks fetched; refused by the guard: 0; digest 2051223942287696858
+after 500 histories: 50000 events; votes: 6748 notarize, 1502 final, 6778 skip, 135 notarize-fallback, 265 skip-fallback; 1236 roots, 4445 blocks fetched; refused by the guard: 0; digest 16678217501751338559
+after 750 histories: 75000 events; votes: 10011 notarize, 2257 final, 9940 skip, 199 notarize-fallback, 399 skip-fallback; 1892 roots, 6654 blocks fetched; refused by the guard: 0; digest 1958850455544696026
+after 1000 histories: 100000 events; votes: 13617 notarize, 3093 final, 13008 skip, 250 notarize-fallback, 563 skip-fallback; 2521 roots, 9132 blocks fetched; refused by the guard: 0; digest 6495020685890718241

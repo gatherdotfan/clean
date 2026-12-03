@@ -16,7 +16,7 @@ ORACLE=0
 # interpreter has no implementation of the leanc_* intrinsics.
 NATIVE_ONLY="ipc panic inplace store identity_file send_deadline"
 # Code in which leanc must prove every runtime check away (the compile fails otherwise).
-PROVEN="--proven Voter. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
+PROVEN="--proven Voter. --proven VoteGuard. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
 mkdir -p build/tests
 pass=0
 fail=0
