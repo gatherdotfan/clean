@@ -123,6 +123,7 @@ def main : IO Unit := do
   IO.println s!"blockhash {Base58.encode m.blockhash} ({m.blockhashes} kept) · leader {Base58.encode m.leader}"
   IO.println s!"supply {m.capitalization} lamports · {m.accountsDataLen} bytes of account data · {m.transactionCount} transactions so far, {m.signatureCount} signatures in this slot"
   IO.println s!"ticks: {m.ticksPerSlot} per slot, height {m.tickHeight}, {m.hashesPerTick} hashes each · {m.lamportsPerSignature} lamports per signature"
+  IO.println s!"slots: {m.nsPerSlot} ns each, {m.perYear} a year (a double)"
   IO.println s!"epochs: {m.slotsPerEpoch} slots, leader schedule {m.leaderScheduleOffset} slots ahead, warm-up {m.warmup}, first normal epoch {m.firstNormalEpoch} at slot {m.firstNormalSlot}"
   IO.println s!"stakes: {m.voteAccounts} vote accounts, {m.delegations} delegations"
   for e in m.epochStakes do

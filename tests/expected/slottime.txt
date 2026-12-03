@@ -1,0 +1,20 @@
+mainnet, from its features: [from 0: 400 ms, 4725066783121186226 a year] [from 440640000: 350 ms, 4725823122212172857 a year] [from 442368000: 300 ms, 4726831574333488366 a year] [from 447984000: 250 ms, 4728243407303303234 a year] [from 454896000: 200 ms, 4729570382748556722 a year] 
+  the same as the table: true
+  from the manifest's 200 ms alone: [from 0: 200 ms, 4729570382748556722 a year] [from 454896000: 200 ms, 4729570382748556722 a year] 
+  a slot of 2026: 200000000 ns; eight slots back to it: 1600000000 ns
+  across the changes, slots 440639998 to 440640001: 1500000000 ns (2 × 400 + 2 × 350 ms)
+  slots 440000000 to 455000000: 4294400200000000 ns
+  nothing from a slot to one before it: 0
+  years to slot 474768000: 4617341069746096191 (as before: 4617341069746096191)
+400 ms genesis: [from 0: 400 ms, 4725066783121186226 a year] 
+  a footer of slot 1100 produced at 1764000000123456789 dates slot 1092 at 1763999996923456789 (3200 ms before)
+  the vote account's timestamp: slot 1092, second 1763999996 (with 200 ms: second 1763999998)
+  a leader's clock after a parent of slot 1095, for slot 1100: at most 4000000000 ns later
+  the deadlines of the window from 1100: 400, 800, 1200, 1600 ms
+200 ms genesis, the features on at slot 0: [from 0: 200 ms, 4729570382748556722 a year] [from 432000: 200 ms, 4729570382748556722 a year] 
+  eight slots: 1600000000 ns, over the epoch's end: 1600000000 ns
+400 ms genesis, the 350 ms feature in epoch 3: [from 0: 400 ms, 4725066783121186226 a year] [from 1728000: 350 ms, 4725823122212172857 a year] 
+300 ms genesis, the 350 ms feature on: [from 0: 300 ms, 4726831574333488366 a year] 
+one-slot epochs, the 200 ms feature at slot 0: [from 0: 400 ms, 4725066783121186226 a year] [from 1: 200 ms, 4729570382748556722 a year] 
+warm-up epochs of slots 0, 31, 32, 95, 96, 524255, 524256, 532448: 0 0 1 1 2 13 14 15
+  their first slots, epochs 0 to 3, 14, 15: 0 32 96 224 524256 532448
