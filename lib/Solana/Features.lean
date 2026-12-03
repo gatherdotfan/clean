@@ -74,6 +74,10 @@ def doubleDisinflation : Nat := 32
 def inertStakes : Nat := 33
 def programDataLength : Nat := 34
 
+/-- In `Machine.withheld`: the vote program's custom commission collector (SIMD-0232), on mainnet, off. Then a
+new identity also collects the block revenue, and the collector cannot be set. -/
+def withheldCollector : Nat := 0
+
 def bit (i : Nat) : UInt64 := (1 : UInt64) <<< i.toUInt64
 def has (set : UInt64) (i : Nat) : Bool := (set >>> i.toUInt64) &&& 1 == 1
 

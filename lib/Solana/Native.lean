@@ -503,11 +503,15 @@ def voteInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : Byt
     let node := keyOf st (metaAt metas 1)
     if !(signedBy st metas node) then
       return programError st 8
-    return storeVote m st (metaAt metas 0) { state with head := node.copySlice 0 state.head 4 32 }
+    let head := node.copySlice 0 state.head 4 32
+    -- (without the custom collector, the block revenue goes to whoever the node is)
+    return storeVote m st (metaAt metas 0) { state with head := if Features.has m.withheld Features.withheldCollector then node.copySlice 0 head 100 32 else head }
   if tag == 5 || tag == 18 then
     -- the commission on rewards, kept in hundredths of a percent
     let rate := if tag == 5 then Wire.u8 data 4 * 100 else Wire.u16 data 4
     return storeVote m st (metaAt metas 0) { state with head := storeAt state.head 132 2 rate }
+  if tag == 17 && Features.has m.withheld Features.withheldCollector then
+    return programError st 3
   if tag == 17 then
     -- who receives the rewards' commission (0) or the block fees (1): the vote account itself, or a plain
     -- account that needs no rent and may be written
