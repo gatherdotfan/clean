@@ -116,8 +116,20 @@ oracle:
 
 # Optional: have the official Lean toolchain type-check every Lean file here
 # and re-run the tests under it. Needs `lake` (https://lean-lang.org).
-lean-check: $(LEANC) lean-gaps
+lean-check: $(LEANC) lean-gaps proofs
 	tests/run.sh --oracle
+
+# The theorems the README names, checked by Lean's kernel, and what each rests on (proofs/axioms.lean):
+# Lean's three standard axioms and nothing else.
+STANDARD := (propext|Classical\.choice|Quot\.sound)
+proofs:
+	@mkdir -p build
+	@lake build Proofs > build/proofs.log 2>&1 || { cat build/proofs.log; exit 1; }
+	@lake env lean proofs/axioms.lean > build/axioms.txt 2>&1 || { cat build/axioms.txt; exit 1; }
+	@cat build/axioms.txt
+	@if grep -vE "^'[^']+' (depends on axioms: \[$(STANDARD)(, $(STANDARD))*\]|does not depend on any axioms)$$" build/axioms.txt; then \
+		echo "proofs: a theorem rests on more than Lean's standard axioms"; exit 1; fi
+	@echo "proofs: $$(wc -l < build/axioms.txt | tr -d ' ') theorems, each on Lean's standard axioms only"
 
 # Every proof must be whole, and lake build only warns of one that is not: no `sorry` (nor a tactic that
 # stands for one, like `admit`, which Lean reports the same way), no `axiom` of this repository's own, and
@@ -136,4 +148,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test from-c verify-seed update-seed programs oracle lean-check lean-gaps clean
+.PHONY: all run test from-c verify-seed update-seed programs oracle lean-check lean-gaps proofs clean
