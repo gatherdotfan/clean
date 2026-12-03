@@ -52,3 +52,7 @@ block 415 P on O arrives: nothing
 certificate: 414 O notarized: wants block 414 O; votes as a fallback for 415 P
 wait for slot 416: 400 ms; stalled at 408: 441 ms, for slot 420: 464 ms, for slot 448: 652 ms, slot 100000: 3600000 ms
 votes to send again after slot 411: 8
+start at root 999 S: nothing
+certificates: slots 1001 to 2103 skipped: nothing
+certificate: 1000 X notarized: wants block 1000 X
+block 2104 Y on X: votes for 2104 Y
