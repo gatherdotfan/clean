@@ -2,6 +2,7 @@ import Proofs.Ask
 import Proofs.VoterPaper
 import Proofs.VoterModel
 import Proofs.VoterEvents
+import Proofs.VoterSafety
 import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
@@ -39,3 +40,6 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 -- `Voter` runs the paper's Algorithms 1 and 2
 #print axioms Voter.Model.voter_runs_model
 #print axioms Voter.Events.voter_events
+-- a network of correct nodes, and of nodes running `Voter`, is safe (Theorem 1)
+#print axioms Alpenglow.Safety.Net.safety
+#print axioms Voter.Safety.voter_safety
