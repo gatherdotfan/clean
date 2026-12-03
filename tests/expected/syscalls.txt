@@ -3,14 +3,12 @@ logs a message: success, fee 5000, 107 units
   signature 5KDEQrQsWudAZYzBxeLA81uzsPriwvS6QFA28KaWn9mBsyRyJ6J8VamY5JCVDAkDUGidcxsRT3j64vHzaBxMEf19
   log: syscall probe
   payer 9999995000, alice 2000000000
-logs bytes that are not UTF-8: success, fee 5000, 211 units
+logs bytes that are not UTF-8: InstructionError(0, ProgramFailedToComplete), fee 5000, 106 units
   signature Paz21qA9ap8KtRjg1XogCJKEhKKserh2UqMHjR8km9smiCDUYe2pJB4Pj2H9J7zJZfMBwhwS1s2gWpyHXHPDum2
-  log: ??A
-  log: after
   payer 9999990000, alice 2000000000
 logs UTF-8 of two and three bytes: success, fee 5000, 109 units
   signature GaaUtenvDHMj3HjKqmJvy7qX4MuDRg4WTEkvfiBbSGhwmNNQtvvvWW24swWk7dsULUu89Kak5nwt5L3yT5h7nFN
-  log: ?????
+  log: é€
   payer 9999985000, alice 2000000000
 derives an address from 16 seeds: success, fee 5000, 1653 units
   signature 3CK2ZtAJ53NBLfgJYZhoQ6kqMgyfhXWHub717wxFdJoH9TzvnHhbLzrvyZdmhX4oP7mzfKspB45K5vtJD352ywRp
