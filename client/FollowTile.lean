@@ -55,6 +55,8 @@ structure Slot where
   pre : Block.Progress
   /-- the shreds from `pre.shreds` up to this one are here and complete no batch (`Block.readyFrom`) -/
   scan : Nat
+  /-- the time spent checking its entries as its shreds came (µs), for the time its check is reported to take -/
+  checkUs : UInt64
   deriving Inhabited
 
 -- The shared table of verified blocks: 256 entries of 256 bytes, indexed by slot.
@@ -139,7 +141,7 @@ def makeRoom (slots : Array Slot) (keep : Nat) (own need : UInt64) : Array Slot 
 and only that key's signature will do. -/
 def newSlot (schedule : ByteArray) (slot now : UInt64) : Slot :=
   let leader := LeaderSchedule.leaderAt schedule slot
-  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Shred.maxData, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32, now, 0, Block.Progress.none, 0⟩
+  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Shred.maxData, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32, now, 0, Block.Progress.none, 0, 0⟩
 
 /-- The data shreds `[32 g, 32 g + 32)` of a slot. -/
 def groupData (s : Slot) (g : Nat) : Array ByteArray := Id.run do
@@ -240,12 +242,12 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (s : Slot) (ca
   for h : i in [0:min (s.last + 1) s.data.size] do
     have : i < min (s.last + 1) s.data.size := h.upper
     shreds := shreds.push (s.data[i]'(by omega))
-  let t0 ← Sys.nowMs
+  let t0 ← Sys.nowUs
   -- shreds that arrived by turbine were checked one by one against the leader's key; a slot filled in
   -- by repair is checked whole, and its leader looked for if it was not known
   let r := if s.unchecked then Block.verifyWith shreds (if s.leader.size == 32 then s.leader else candidates) 0 ByteArray.empty ByteArray.empty false
     else Block.verifyFrom shreds s.leader 0 ByteArray.empty ByteArray.empty true s.pre
-  let t1 ← Sys.nowMs
+  let t1 ← Sys.nowUs
   -- its shreds are no longer needed
   let closed := { s with done := true, data := Array.emptyWithCapacity 0, groups := Array.emptyWithCapacity 0, bytes := 0 }
   if r.error != "" then
@@ -280,7 +282,8 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (s : Slot) (ca
     m.set M.blockSlot s.slot
     m.set M.blockTxs r.transactions.toUInt64
     m.set M.blockShreds r.shreds.toUInt64
-    m.set M.blockVerifyMs (t1 - t0)
+    -- (all the time its check took: as its shreds came, and at the end)
+    m.set M.blockVerifyMs ((s.checkUs + (t1 - t0)) / 1000)
     for i in [0:4] do
       m.set (M.blockLeader + i) (Wire.u64 r.leader (8 * i))
       m.set (M.blockHash + i) (Wire.u64 r.blockhash (8 * i))
@@ -548,7 +551,13 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
             if n != 0 then
               m.add M.shredsRecovered n
               m.add M.setsRecovered 1
-            s := advance s
+            let t0 ← Sys.nowUs
+            let ahead := advance s
+            if ahead.pre.shreds != s.pre.shreds || ahead.pre.error != s.pre.error then
+              let t1 ← Sys.nowUs
+              s := { ahead with checkUs := ahead.checkUs + (t1 - t0) }
+            else
+              s := ahead
             s ← finish m sh.seenBase cfg.spool s (leaders ++ known)
             if h.slot > newest then
               newest := h.slot

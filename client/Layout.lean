@@ -73,6 +73,7 @@ def blocksMissed : Nat := 194
 def blockSlot : Nat := 195
 def blockTxs : Nat := 196
 def blockShreds : Nat := 197
+/-- How long the newest block's check took (ms), all of it: a followed block's is mostly done as its shreds come. -/
 def blockVerifyMs : Nat := 198
 def blockFetchMs : Nat := 199
 def blockTxTotal : Nat := 200
