@@ -20,7 +20,15 @@ Agave's server (stake-weighted limits, throttling by load) is kept simple here (
 connections, eight from one address; a connection quiet for 30 s is dropped, one whose handshake takes
 longer than 2 s too, and when there is no room a new one takes the place of the one longest without
 its handshake.
+
+A sender's first packet is answered with a Retry (RFC 9000 §8.1.2): a token the sender must send back
+with its hello, which shows it is at the address its packets come from. Until then the tile keeps
+nothing for it and does no key exchange or signature, so packets with made-up addresses cost it a
+small reply each and take no place in the table. The token is good for 10 seconds, from that address.
 -/
+
+/-- How long a Retry's token is good for (ms). -/
+def retryLife : UInt64 := 10000
 
 /-- The ring of transactions passed on: its slots, and the bytes of each (a transaction of the largest kind). -/
 def transactionSlots : UInt64 := 8192
@@ -45,6 +53,8 @@ def tpuTile (sh : Shared) (cfg : Config) : IO Unit := do
   -- the transactions passed on lately (eight bytes of the hash of each)
   let mut seen := Set64.create 131072
   let mut lastTick : UInt64 := 0
+  -- (the secret this tile's tokens are made under, new at each start)
+  let retrySecret ← IO.getRandomBytes 32
   repeat
     let got ← Sys.recvFrom sock 2048
     let now ← Sys.nowMs
@@ -71,12 +81,26 @@ def tpuTile (sh : Shared) (cfg : Config) : IO Unit := do
       if s.conn.ours == to || (long && s.ip == got.ip && s.port == got.port && !s.conn.established) then
         at_ := k
     if at_ >= senders.size then
+      -- a first packet: without a token, it is answered with a Retry and nothing is kept; with one this
+      -- tile made for that address lately, the connection is opened
+      let (first, theirs, token) := Quic.initialIds d
+      if d.size < 1200 || first.size < 8 then
+        continue
+      if token.size == 0 then
+        let id ← IO.getRandomBytes 8
+        let _ ← Sys.sendTo sock got.ip got.port (Quic.retry theirs id (Quic.retryToken retrySecret got.ip got.port now first) first)
+        continue
+      let original := match Quic.tokenFirst retrySecret got.ip got.port now retryLife token with
+        | none => ByteArray.empty
+        | some o => o
+      if original.size == 0 then
+        continue
       -- (a place of its own, or that of one still without its handshake; none, and it is not taken)
       match Senders.place senders got.ip with
       | none => continue
       | some k =>
         let fresh ← IO.getRandomBytes 72
-        match Quic.acceptWith d (fresh.extract 0 32) (fresh.extract 32 64) (fresh.extract 64 72) cfg.seed cfg.pubkey "solana-tpu" true with
+        match Quic.acceptAfter d (fresh.extract 0 32) (fresh.extract 32 64) (fresh.extract 64 72) cfg.seed cfg.pubkey "solana-tpu" true original with
         | none => continue
         | some c =>
           let s : Sender := ⟨c, got.ip, got.port, now, now⟩

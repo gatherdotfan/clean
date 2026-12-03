@@ -1,5 +1,6 @@
 import Net.Tls
 import Crypto.Aes
+import Solana.Wire
 
 /-!
 # QUIC, as far as validators speak it to each other
@@ -98,6 +99,60 @@ def longHeader (level : Nat) (to from_ token : ByteArray) (number : UInt64) (pay
   let b := be32 (ByteArray.empty.push (if level == 0 then 0xc3 else 0xe3)) 1
   let ids := ((b.push to.size.toUInt8) ++ to).push from_.size.toUInt8 ++ from_
   be32 (putVar (if level == 0 then putVar ids token.size.toUInt64 ++ token else ids) (payload + 20).toUInt64) number
+
+-- ------------------------------------------------------------------- proving the client's address (Retry)
+
+-- A server may answer a client's first packet with a Retry instead of a connection: a token for the
+-- client to send back with its hello, which shows the client is at the address its packets say it is,
+-- before the server does any key exchange or keeps anything (RFC 9000 §8.1.2). The token here holds the
+-- time it was made and the id the client first used, and a code over those and the client's address
+-- under a secret of the server's, so the server keeps nothing between the two.
+
+/-- The tag that ends a Retry: under a key and nonce everyone knows, over the id the client first
+addressed the server by (`first`) and the packet before the tag (RFC 9001 §5.8). -/
+def retryTag (first packet : ByteArray) : ByteArray :=
+  Aes.tag (Aes.roundKeys (Hex.decode "be0c690b9f66575a1d766b54e368c84e")) (Hex.decode "461599d35d632bf2239825bb")
+    ((ByteArray.empty.push first.size.toUInt8) ++ first ++ packet) ByteArray.empty
+
+/-- A Retry to the client's id `to` from the server's new id `from_`, carrying `token`, for a client
+that first addressed the server by `first`. -/
+def retry (to from_ token first : ByteArray) : ByteArray :=
+  let p := ((be32 (ByteArray.empty.push 0xf0) 1).push to.size.toUInt8 ++ to).push from_.size.toUInt8 ++ from_ ++ token
+  p ++ retryTag first p
+
+/-- What a client's first packet says of itself: the id it addresses the server by, its own id, and the
+token it shows (empty if none); all empty if `d` does not begin with an initial packet of version 1. -/
+def initialIds (d : ByteArray) : ByteArray × ByteArray × ByteArray :=
+  let none_ := (ByteArray.empty, ByteArray.empty, ByteArray.empty)
+  if byteAt d 0 &&& 0xf0 != 0xc0 || d.extract 1 5 != be32 ByteArray.empty 1 || d.size < 7 then none_
+  else
+    let toEnd := 6 + (byteAt d 5).toNat
+    let fromEnd := toEnd + 1 + (byteAt d toEnd).toNat
+    let (size, at_) := varAt d fromEnd
+    let tokenEnd := endOf d at_ size
+    if toEnd > 26 || fromEnd > d.size || tokenEnd > d.size then none_
+    else (d.extract 6 toEnd, d.extract (toEnd + 1) fromEnd, d.extract at_ tokenEnd)
+
+/-- The address a token is made for: the IPv4 address and the port. -/
+def addressBytes (ip : UInt32) (port : UInt16) : ByteArray :=
+  Wire.putU16 (Wire.putU32 ByteArray.empty ip.toUInt64) port.toUInt64
+
+/-- A token for a client at `ip`:`port` that first addressed this server by `first`, made at `now` (ms):
+the time, the id, and 16 bytes of a code over those and the address under `secret`. -/
+def retryToken (secret : ByteArray) (ip : UInt32) (port : UInt16) (now : UInt64) (first : ByteArray) : ByteArray :=
+  let body := (Wire.putU64 ByteArray.empty now).push first.size.toUInt8 ++ first
+  body ++ (Hkdf.hmac secret (addressBytes ip port ++ body)).extract 0 16
+
+/-- The id a client first addressed this server by, if `token` is one this server (`secret`) made for
+the client at `ip`:`port`, at most `life` ms before `now`; none otherwise. -/
+def tokenFirst (secret : ByteArray) (ip : UInt32) (port : UInt16) (now life : UInt64) (token : ByteArray) : Option ByteArray :=
+  let size := (byteAt token 8).toNat
+  if token.size < 25 || size < 8 || size > 20 || token.size != 25 + size then none
+  else
+    let made := Wire.u64 token 0
+    let body := token.extract 0 (9 + size)
+    if made > now || now - made > life || (Hkdf.hmac secret (addressBytes ip port ++ body)).extract 0 16 != token.extract (9 + size) token.size then none
+    else some (token.extract 9 (9 + size))
 
 /-- The header of an application packet: the form, which generation of keys seals it (`turn`), the id, the number. -/
 def shortHeader (to : ByteArray) (number : UInt64) (turn : Bool) : ByteArray :=
@@ -450,20 +505,30 @@ def connect (random secret ownId theirId seed identity : ByteArray) (name protoc
     false, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, Array.emptyWithCapacity 0, 0, 0, 0⟩
   c.opening
 
-/-- `accept`, and with `streams` a server that takes a transaction on each stream the client opens
-(`streamParameters`) and gathers them in `whole`. -/
-def acceptWith (d random secret ownId seed identity : ByteArray) (protocol : String) (streams : Bool) : Option Conn :=
+/-- `acceptWith` for a client that has shown a token from a Retry this server sent (`original`, the id
+the client first addressed it by, as the token holds it; empty for a client that was not asked for one).
+The first keys are drawn from the id this packet is addressed to, as always; the server's parameters then
+name both ids, so the client can tell no one else sent the Retry (RFC 9000 §7.3). -/
+def acceptAfter (d random secret ownId seed identity : ByteArray) (protocol : String) (streams : Bool) (original : ByteArray) : Option Conn :=
   if h : d.size < 1200 then none
   else if d[0] &&& 0xf0 != 0xc0 || d[5].toNat < 8 || 7 + d[5].toNat > d.size then none
   else
     let first := d.extract 6 (6 + d[5].toNat)
+    let named := if original.size == 0 then first else original
+    let params := (if streams then streamParameters ownId named else parameters ownId named)
+      ++ (if original.size == 0 then ByteArray.empty else parameter 0x10 first)
     let space := { newSpace with send := initialKeys first true, recv := initialKeys first false }
     some ⟨true, #v[space, newSpace, newSpace], ByteArray.empty, ownId,
-      Tls.session true random secret protocol (if streams then streamParameters ownId first else parameters ownId first),
+      Tls.session true random secret protocol params,
       seed, identity, false, false, false, false, "", Array.emptyWithCapacity 8, ByteArray.empty,
       0, false, false, false, Array.emptyWithCapacity 2, noKeys, 0, Array.emptyWithCapacity 2, ByteArray.empty,
       streams, Array.emptyWithCapacity 8, Array.emptyWithCapacity 8, 0, Array.emptyWithCapacity 64,
       if streams then 128 else 0, if streams then 8388608 else 0, 0⟩
+
+/-- `accept`, and with `streams` a server that takes a transaction on each stream the client opens
+(`streamParameters`) and gathers them in `whole`. -/
+def acceptWith (d random secret ownId seed identity : ByteArray) (protocol : String) (streams : Bool) : Option Conn :=
+  acceptAfter d random secret ownId seed identity protocol streams ByteArray.empty
 
 /-- A server's end of a connection a client is opening with the datagram `d`, which is then to be
 given to `receive`; none if `d` does not begin with a client's first packet. `random` and `secret` are
