@@ -13,6 +13,7 @@ import Proofs.VoterNetReady
 import Proofs.VoterNetLive
 import Proofs.VoterLiveFire
 import Proofs.VoterLiveReady
+import Proofs.AlpenglowTimed
 
 /-! What each theorem the README names rests on. `make proofs` runs this after `lake build Proofs` and
 requires every line to list only Lean's three standard axioms (`propext`, `Classical.choice`,
@@ -93,3 +94,8 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Stream.voter_keeps_going
 #print axioms Voter.Stream.Witness.voter_hypotheses_hold
 #print axioms Voter.Stream.Witness.voter_reaches
+-- Theorem 2: a correct leader's blocks are finalized after GST, and the hypotheses hold together
+#print axioms Alpenglow.Safety.TLive.theorem2
+#print axioms Alpenglow.Safety.TWitness.timed_hypotheses_hold
+#print axioms Alpenglow.Safety.TWitness.timed_reaches
+#print axioms Voter.Events.deadline_TO
