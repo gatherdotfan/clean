@@ -139,7 +139,14 @@ def main : IO Unit := do
   IO.println s!"in the slot after: validator 0 votes for A, then validator 1's connection brings validator 2's vote for A: {say c12}; {say c13}"
   let (p13, c14) := p.vote e0 2 (vote 2 1 (slot + 2) blockA) version
   p := p13
-  IO.println s!"validator 2 votes for A itself: {say c14} (a false signature is in the sum: the certificate is left to the others)"
+  IO.println s!"validator 2 votes for A itself: {say c14} (a false signature was in the sum: it is found and taken out, and the stake for A is {counted p (slot + 2) 1 blockA})"
+  let (p14, c15) := p.vote e0 1 (vote 1 1 (slot + 2) blockA) version
+  let (p15, c16) := p14.vote e0 3 (vote 3 1 (slot + 2) blockA) version
+  p := p15
+  IO.println s!"validator 1's own vote for A, after the false one: {say c15} (refused: stake for A {counted p14 (slot + 2) 1 blockA}); validator 3 votes for A: {say c16}"
+  match c16 with
+  | none => pure ()
+  | some c => IO.println s!"that certificate holds: {Votes.certified c e0.signers version}"
   match c8 with
   | none => pure ()
   | some c =>
