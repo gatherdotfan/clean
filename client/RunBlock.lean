@@ -44,16 +44,29 @@ structure Peer where
   state : Nat
   deriving Inhabited
 
-/-- GET over plain HTTP. Returns the body, or empty. -/
+/-- The most an answer to `httpGet` may hold: the list of every node is a few megabytes. -/
+def httpMaxAnswer : Nat := 67108864
+
+/-- GET over plain HTTP. Returns the body, or empty. The callers poll on their own loops, so it never
+waits long: two seconds to connect (a connect waits by the send timeout) and between reads, and ten for
+the whole exchange; an answer that is not complete by then, or is larger than `httpMaxAnswer`, is
+given up. -/
 def httpGet (ip : UInt32) (port : UInt16) (path : String) : IO ByteArray := do
   let fd ← Sys.tcpSocket
-  Sys.setTimeout fd 20 5000
+  let deadline := (← Sys.nowUs) + 10000000
+  Sys.setTimeout fd 20 2000
+  Sys.setTimeout fd 21 2000
   if Sys.isErr (← Sys.connect fd ip port) then
     Sys.close fd
     return ByteArray.empty
-  let _ ← Sys.sendAll fd s!"GET {path} HTTP/1.0\r\nHost: leansol\r\n\r\n".toUTF8
+  if !(← Sys.sendAllBy fd s!"GET {path} HTTP/1.0\r\nHost: leansol\r\n\r\n".toUTF8 deadline) then
+    Sys.close fd
+    return ByteArray.empty
   let mut all := ByteArray.emptyWithCapacity 1048576
   repeat
+    if (← Sys.nowUs) >= deadline || all.size > httpMaxAnswer then
+      Sys.close fd
+      return ByteArray.empty
     let chunk ← Sys.read fd 65536
     if chunk.size == 0 then
       break

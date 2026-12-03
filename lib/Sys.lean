@@ -366,6 +366,21 @@ def sendAll (fd : UInt64) (data : ByteArray) : IO Bool := do
     off := off + r
   return true
 
+/-- `sendAll`, given up once `nowUs` passes `deadline`: a peer that takes the bytes slowly, a few at a
+time, cannot keep it sending (each call waits at most the socket's send timeout). -/
+def sendAllBy (fd : UInt64) (data : ByteArray) (deadline : UInt64) : IO Bool := do
+  let p := Unsafe.addr data
+  let total := data.size.toUInt64
+  let mut off : UInt64 := 0
+  while off < total do
+    if (← nowUs) >= deadline then
+      return false
+    let r ← syscall 44 fd (p + 24 + off) (total - off) 0x4000 0 0
+    if isErr r || r == 0 then
+      return false
+    off := off + r
+  return true
+
 /-- The local port a socket is bound to. -/
 def localPort (fd : UInt64) : IO UInt16 := do
   let sa := sockaddr 0 0
