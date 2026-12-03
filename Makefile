@@ -114,6 +114,27 @@ oracle:
 	build/oracle-next/release/oracle-next syscalls $(P)/syscall_probe.so | diff - tests/expected/syscalls.txt
 	@echo "Agave's runtime and the Lean virtual machine agree on every scenario"
 
+# `Voter` against Agave's votor on the same events. tests/votor-diff is a harness that plays scenarios
+# (hand-written ones, and random ones from seeds) to Agave's own votor 4.3.2 from crates.io: its event
+# handler, consensus pool, stake counters and timers, in virtual time (tests/votor-diff/harness.rs says
+# how they are joined). It writes what it told Agave and the votes Agave cast, step by step; the
+# Lean side (tests/votor_diff.lean) tells `Voter` the same and compares. `make test` runs it on the trace
+# kept in tests/votor/agave.txt; this target makes that trace again from Agave (it must come out the
+# same), then plays VOTOR_DIFF_COUNT more random scenarios of 100 events each. Needs a Rust toolchain;
+# builds Agave's votor with its dependencies (rocksdb among them, from Anza's fork as Agave builds it).
+VOTOR_DIFF_COUNT ?= 5000
+VD := build/votor-diff
+votor-diff: $(LEANC)
+	sh tests/votor-diff/patch.sh
+	cargo build --release --quiet --manifest-path tests/votor-diff/Cargo.toml --target-dir $(VD)/target
+	$(VD)/target/release/votor-diff fixture > $(VD)/fixture.txt
+	cmp $(VD)/fixture.txt tests/votor/agave.txt
+	$(VD)/target/release/votor-diff random 100001 $(VOTOR_DIFF_COUNT) 100 > $(VD)/trace.txt
+	sed 's|"tests/votor/agave.txt"|"$(VD)/trace.txt"|' tests/votor_diff.lean > $(VD)/votor_diff_all.lean
+	$(LEANC) --proven Voter. -I rt -I lib -o $(VD)/votor_diff_all $(VD)/votor_diff_all.lean
+	$(VD)/votor_diff_all | tee $(VD)/report.txt
+	@grep -q '^scenarios that differ: 0$$' $(VD)/report.txt && echo "Agave's votor and Voter cast the same votes on every scenario"
+
 # Optional: have the official Lean toolchain type-check every Lean file here
 # and re-run the tests under it. Needs `lake` (https://lean-lang.org).
 lean-check: $(LEANC) lean-gaps proofs
@@ -148,4 +169,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test from-c verify-seed update-seed programs oracle lean-check lean-gaps proofs clean
+.PHONY: all run test from-c verify-seed update-seed programs oracle votor-diff lean-check lean-gaps proofs clean
