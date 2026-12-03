@@ -1,0 +1,91 @@
+# Testing the client on EC2
+
+Three steps, each to be passed before the next. **Only step 1 may be run now.** Steps 2 and 3 connect
+to live networks and wait until the project owner lifts the no-live-network rule.
+
+| step | what | network | files |
+|---|---|---|---|
+| 0 | prepare a fresh instance | Ubuntu mirrors and GitHub only | [`setup.sh`](setup.sh) |
+| 1 | tests, proofs and benchmarks on real hardware | **none**: loopback only | [`step1-offline.sh`](step1-offline.sh), [`bench.py`](bench.py), [`bench/`](bench/) |
+| 2 | follow mainnet, compare bank hashes, no voting (**not yet**) | mainnet, receive-only | [`step2.md`](step2.md), [`step2-follow.sh`](step2-follow.sh) |
+| 3 | vote on testnet (**not yet**) | testnet | [`step3.md`](step3.md) |
+
+The VM the client is developed in emulates x86-64, so the client's fast paths have never run there at
+their real speed: SHA-NI for proof of history, AVX-512 for BLAKE3 and the lattice hash, and the JIT.
+Step 1 measures them on real hardware.
+
+## The instance
+
+- **Type.** x86-64 with local NVMe: i4i.8xlarge (32 vCPU, Ice Lake, 256 GiB, 2 × 3.75 TB NVMe), at
+  about $2.75 an hour on demand in us-east-1. Step 1 alone runs on anything x86-64 with SHA-NI and
+  AVX-512, for example c6i, m6i or i4i (Intel Ice Lake or later) or c7a or m7a (AMD Zen 4). Step 2
+  needs about 210 GB for the accounts store, so it needs local NVMe. Not Graviton: the client is
+  x86-64 machine code.
+- **Image.** Ubuntu 24.04 LTS (or 22.04), x86-64.
+- **Security group.** For steps 0 and 1: SSH from your address only. Open UDP 8001 only for step 2.
+- **Instance store is ephemeral.** Stopping the instance erases it. A reboot does not. Copy the
+  results off before stopping.
+
+## Step 0: setup
+
+```sh
+git clone <this repository> lean-client && cd lean-client
+sudo deploy/ec2/setup.sh
+```
+
+The script does five things:
+
+1. Formats the instance-store NVMe and mounts it on `/var/lib/leansol`, as RAID 0 if there are several
+   disks. It refuses a disk that already holds a filesystem unless you set `FORCE=1`. The mount is not
+   added to fstab.
+2. Sets the kernel up as the client expects:
+   - io_uring allowed, since it is how the node moves datagrams;
+   - larger socket buffers, as a precaution;
+   - normal overcommit, so the JIT can map its 256 GiB code file, which is shared and not reserved;
+   - 1,048,576 open files for the test user;
+   - no huge pages, because the client asks for none.
+3. Installs elan, the official Lean toolchain manager. `lake` then fetches the version in `lean-toolchain`.
+4. Runs `make`.
+5. Prints the processor features the client detects (`Fast.cpuBits`), for example:
+
+```
+cpuBits=... sha=true wide=true ifma=true quick=true anyShift=true compiled=true jit=true
+```
+
+- `sha`: SHA-NI and AVX2.
+- `wide`: AVX-512 F, BW, DQ and VL.
+- `ifma`: AVX-512 IFMA.
+- `anyShift`: BMI2.
+- `jit`: the code reservation was granted.
+
+Any `false` on an instance that should have the feature is a finding.
+
+## Step 1: offline
+
+```sh
+deploy/ec2/step1-offline.sh               # REPS=5 by default; asks for sudo once
+```
+
+The script starts itself again in a new network namespace that holds only `lo`, as the same user. It
+then checks that `lo` is the only interface before running anything, and runs these:
+
+1. `make test`.
+2. `make proofs`: the theorems, checked by the official toolchain, with the axioms each rests on.
+3. `make lean-gaps`: every Lean file the client is built from, type-checked by the official toolchain.
+4. The crypto probe, `REPS` times: per-operation microseconds for ed25519 verification, 20,000 PoH
+   hashes, 20,000 SHA-256 compressions, a 2 KiB BLAKE3 output and a 200-signature root.
+5. The `bench.py` workloads, `REPS` times each, the same ones as the VM benchmark of 2026-12-03:
+   - a mainnet block (203 signatures);
+   - the test snapshot with 1, 4 and 16 workers;
+   - ten account lookups;
+   - the transaction and AMM examples.
+
+Results go in `/var/lib/leansol/results/step1-<time>/`:
+
+- `results.txt`: one line for each step, with its exit code and time, the CPU bits, the crypto
+  figures and the median times;
+- one log for each step;
+- `system.log`: lscpu, memory and disks;
+- `bench.jsonl`: every run.
+
+Copy the directory off the instance. The VM figures to compare against are in the benchmark report.
