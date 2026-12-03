@@ -35,9 +35,8 @@ logs 64 fields of data: success, fee 5000, 6811 units
 logs 65 fields of data: InstructionError(0, ProgramFailedToComplete), fee 5000, 6745 units
   signature sLcoMxHJQn3SHNDFQwSxNaYSE4tgqQAGHBuj7me2eZtUaHN5bek9JHAXfEjfH6eUDCSUkghauVtQ7sKyi6xguN7
   payer 9999955000, alice 2000000000
-copies 8 bytes onto themselves shifted by one: success, fee 5000, 132 units
+copies 8 bytes onto themselves shifted by one: InstructionError(0, ProgramFailedToComplete), fee 5000, 27 units
   signature EHo6bAme2VyoQfSm4FBGcTJjputXrC4y8TYwXUNLeFYgX3wCgMKRrNKLsxwnUnJSsBjjHFF8AXP3Q3xFXTnDk3H
-  log: after
   payer 9999950000, alice 2000000000
 copies 8 bytes to just after themselves: success, fee 5000, 133 units
   signature 27btCEon7MaTSbMXjo7e3WGqp99pJwnXnGPfUSo2LPqsYrt4zNJ42j4aHH6Vpfnjk1XunScnn9jEq5X9UQyHf33X
@@ -47,13 +46,11 @@ moves 8 bytes onto themselves shifted by one: success, fee 5000, 134 units
   signature 5FJm3vtJs8Kcr8Hb2zZyXWvUT6e3fjQsToNuwEkjDGdgWaaDWy3H68EMhvuZRxhohhN3ssgwDP5tdHgmDhzkKdbW
   log: after
   payer 9999940000, alice 2000000000
-gets return data into a buffer that overlaps the program id: success, fee 5000, 331 units
+gets return data into a buffer that overlaps the program id: InstructionError(0, ProgramFailedToComplete), fee 5000, 223 units
   signature 46ap7Rady5CVGuZah3SKUAxinuFPocn3RBYYJZBpwCzhjiyi3qa4cpCPqm6Sp9ng2WdcfKnjsvdyPjZ6teXKaeTj
-  log: 0x8, 0x0, 0x0, 0x0, 0x0
   payer 9999935000, alice 2000000000
-finds an address, with the bump inside the address: success, fee 5000, 9135 units
+finds an address, with the bump inside the address: InstructionError(0, ProgramFailedToComplete), fee 5000, 9027 units
   signature 3YnTLY7rjXWuaZzjN12bAoPXnvb3kgak57sA15CkUv6qA4N3gMU2fBg48NEimdHkP7VzNhJnfXnXoKFjDtmJ4ZN4
-  log: 0x0, 0x0, 0x0, 0x0, 0x0
   payer 9999930000, alice 2000000000
 finds an address from one seed: success, fee 5000, 9136 units
   signature 2KvmA7zVE1e9MpM81XiVmvNGfqxBBhvGBPQz1W71MwGXLy9aiE9b6sdfzfoVtKq12pHt1adZPRdhBvNNjkPTbeVA
