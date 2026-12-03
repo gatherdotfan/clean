@@ -27,8 +27,8 @@ def show_ (r : Epoch.Reward) : String :=
 
 def main : IO Unit := do
   let inflation := u64s #[0x3FB47AE147AE147B, 0x3F8EB851EB851EB8, 0x3FC3333333333333, 0, 0]
-  IO.println s!"budget of epoch 1099: {Epoch.budget inflation 1099 432000 638347057048434772}"
-  IO.println s!"years to slot 474768000: {Epoch.years 64368000 474768000}"
+  IO.println s!"budget of epoch 1099: {Epoch.budget SlotTime.mainnet inflation 1099 432000 638347057048434772}"
+  IO.println s!"years to slot 474768000: {Epoch.years SlotTime.mainnet 64368000 474768000}"
   IO.println s!"siphash: {SipHash.hash13 0 0 "hello, world, this is a test of sip".toUTF8} {SipHash.hash13 0 0 ByteArray.empty} {SipHash.hash13 0 0 "12345678".toUTF8}"
   IO.println s!"partition: {Epoch.partition (key 7) (key 9) 522}"
   IO.println s!"distinct: {(Epoch.distinct (key 1 ++ key 2 ++ key 1 ++ key 3 ++ key 2)).size / 32} of 5"

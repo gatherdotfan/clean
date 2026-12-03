@@ -47,8 +47,13 @@ def fail (why : String) : IO Unit := do
   IO.eprintln s!"leansol vote: {why}"
   Sys.exit 1
 
-/-- How long a slot is, in milliseconds: the deadlines for voting are counted in it. -/
-def slotMs : UInt64 := 200
+/-- How long a slot is, in milliseconds: the deadlines for voting are counted in it. The executor writes it
+(`STATE/replay/slot-ms.bin`, from the cluster's genesis and the slot-time features); 200 ms, mainnet's, until
+it has. -/
+def slotMsIn (stateDir : String) : IO UInt64 := do
+  let f ← Sys.readFile s!"{stateDir}/replay/slot-ms.bin" 8
+  let ms := if f.size == 8 then Wire.u64 f 0 else 0
+  return if ms == 0 || ms > 60000 then 200 else ms
 
 def short (id : ByteArray) : String := String.fromUTF8! ((Base58.encode id).toUTF8.extract 0 8)
 
@@ -533,7 +538,7 @@ def main : IO Unit := do
   let begun := (← IO.monoMsNow).toUInt64
   let mut started := false
   let mut early : Array Voter.Held := Array.emptyWithCapacity 64
-  let mut side : Side := ⟨Voter.start ⟨0, ByteArray.empty⟩ slotMs 0, Pool.empty, Outbox.empty, Array.emptyWithCapacity 4, false, Array.emptyWithCapacity 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Array.emptyWithCapacity 256, Array.emptyWithCapacity 0, 0, ⟨0, Array.emptyWithCapacity 64⟩, 0⟩
+  let mut side : Side := ⟨Voter.start ⟨0, ByteArray.empty⟩ 200 0, Pool.empty, Outbox.empty, Array.emptyWithCapacity 4, false, Array.emptyWithCapacity 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Array.emptyWithCapacity 256, Array.emptyWithCapacity 0, 0, ⟨0, Array.emptyWithCapacity 64⟩, 0⟩
   let mut links : Array Link := Array.emptyWithCapacity 1024
   let mut peers : Array Peer := Array.emptyWithCapacity 0
   let mut ids : Array ByteArray := Array.emptyWithCapacity 0
@@ -572,6 +577,8 @@ def main : IO Unit := do
           early := early.push ⟨b, parent⟩
       else if kind == 2 && d.size == 41 && !started then
         -- the first block known final: where the rules start, with the record put back
+        let slotMs ← slotMsIn stateDir
+        IO.println s!"slots last {slotMs} ms"
         let mut st := (Voter.start b slotMs now).recall recalled
         for x in early do
           if x.block.slot > b.slot then

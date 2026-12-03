@@ -1,5 +1,6 @@
 import Solana.Wire
 import Solana.LtHash
+import Solana.SlotTime
 
 /-!
 # Snapshots
@@ -161,11 +162,18 @@ structure Manifest where
   inflation : ByteArray
   /-- the address of every delegated stake account (32 bytes each) -/
   stakeKeys : ByteArray
+  /-- how long a slot lasts now (nanoseconds), and the slots in a year (a double) -/
+  nsPerSlot : UInt64
+  perYear : UInt64
+  /-- how long slots lasted and will last (`SlotTime`): until the features are read, only the regime in
+  force -/
+  regimes : Array SlotTime.Regime
   deriving Inhabited
 
 def Manifest.failed (why : String) : Manifest :=
   ⟨why, 0, 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, ByteArray.empty,
-    0, ByteArray.empty, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, ByteArray.empty⟩
+    0, ByteArray.empty, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, ByteArray.empty,
+    0, 0, Array.emptyWithCapacity 0⟩
 
 /-- Reads a map of vote accounts (address, stake, account). Returns the offset after it, and the voters
 with stake if `keep` is set. An account is: lamports, data (length-prefixed), owner, executable, rent epoch. -/
@@ -239,7 +247,9 @@ def parse (b : ByteArray) : Manifest := Id.run do
   if o + 330 > b.size then
     return Manifest.failed "manifest too short"
   let ticksPerSlot := Wire.u64 b o
-  -- (nanoseconds per slot, genesis time, slots per year)
+  -- nanoseconds per slot (a u128: more than 2^64 is no slot), genesis time, slots per year
+  let nsPerSlot := if Wire.u64 b (o + 16) == 0 then Wire.u64 b (o + 8) else 0xFFFFFFFFFFFFFFFF
+  let perYear := Wire.u64 b (o + 32)
   let accountsDataLen := Wire.u64 b (o + 40)
   let slot := Wire.u64 b (o + 48)
   let epoch := Wire.u64 b (o + 56)
@@ -343,6 +353,7 @@ def parse (b : ByteArray) : Manifest := Id.run do
   let counted := if slotsPerEpoch != 0 && slot >= firstNormalSlot then firstNormalEpoch + (slot - firstNormalSlot) / slotsPerEpoch else epoch
   return ⟨"", slot, parentSlot, hash, parentHash, blockhash, blockHeight, (if epoch == 0 then counted else epoch), capitalization, accountsDataLen, transactionCount,
     signatureCount, tickHeight, ticksPerSlot, hashesPerTick, lamportsPerSignature, slotsPerEpoch, leaderScheduleOffset, warmup,
-    firstNormalEpoch, firstNormalSlot, leader, blockhashes, queue, lastHashIndex, voteCount, delegations, epochStakes, ltHash, blockId, inflation, stakeKeys⟩
+    firstNormalEpoch, firstNormalSlot, leader, blockhashes, queue, lastHashIndex, voteCount, delegations, epochStakes, ltHash, blockId, inflation, stakeKeys,
+    nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩]⟩
 
 end Snapshot

@@ -1,6 +1,7 @@
 import Double
 import Crypto.SipHash
 import Solana.Alpenglow
+import Solana.SlotTime
 
 /-!
 # The end of an epoch
@@ -189,41 +190,19 @@ def partition (seed key : ByteArray) (partitions : UInt64) : UInt64 :=
 
 -- ------------------------------------------------------------------- budget
 
-/-- Mainnet's slots per year as slots became shorter: the slot each figure took effect at, and the figure (a double). -/
-def slotsPerYear : Vector UInt64 10 := #v[0, 0x4192cf346bef9db2, 440640000, 0x41957f1756c8b439, 442368000, 0x41991445e53f7cee,
-  447984000, 0x419e1853dfe56042, 454896000, 0x41a2cf346bef9db2]
-
-/-- The slots per year in force at `slot`. -/
-def yearAt (slot : UInt64) : UInt64 := Id.run do
-  let mut rate := slotsPerYear[1]
-  for h : k in [0:5] do
-    have : k < 5 := h.upper
-    if slotsPerYear[2 * k] <= slot then
-      rate := slotsPerYear[2 * k + 1]
-  return rate
-
-/-- The years between two slots, as a double. -/
-def years (start stop : UInt64) : UInt64 := Id.run do
-  let mut cursor := start
-  let mut duration : UInt64 := 0
-  for h : k in [0:5] do
-    have : k < 5 := h.upper
-    let from_ := slotsPerYear[2 * k]
-    if from_ > start && from_ < stop then
-      duration := Double.add duration (Double.div (Double.ofU64 (from_ - cursor)) (yearAt cursor))
-      cursor := from_
-  return Double.add duration (Double.div (Double.ofU64 (stop - cursor)) (yearAt cursor))
+/-- The years between two slots, as a double, under the regimes `rs` (`SlotTime`). -/
+def years (rs : Array SlotTime.Regime) (start stop : UInt64) : UInt64 := SlotTime.years rs start stop
 
 /-- The most an epoch can pay in rewards: the inflation rate at its start (which has fallen by `taper` a
 year from `initial` since slot 64,368,000, and stops at `terminal`), times the supply, times the epoch's
 length in years, in double precision as the chain computes it. `inflation` is the snapshot manifest's:
 initial, terminal, taper, the foundation's share and its term. -/
-def budget (inflation : ByteArray) (epoch slotsPerEpoch supply : UInt64) : UInt64 :=
-  let year := years 64368000 (epoch * slotsPerEpoch)
+def budget (rs : Array SlotTime.Regime) (inflation : ByteArray) (epoch slotsPerEpoch supply : UInt64) : UInt64 :=
+  let year := years rs 64368000 (epoch * slotsPerEpoch)
   let tapered := Double.mul (Wire.u64 inflation 0) (Double.pow (Double.sub 0x3FF0000000000000 (Wire.u64 inflation 16)) year)
   let total := if tapered > Wire.u64 inflation 8 then tapered else Wire.u64 inflation 8
   let rate := if year < Wire.u64 inflation 32 then Double.sub total (Double.mul total (Wire.u64 inflation 24)) else total
-  let length := Double.div (Double.ofU64 slotsPerEpoch) (yearAt (epoch * slotsPerEpoch))
+  let length := Double.div (Double.ofU64 slotsPerEpoch) (SlotTime.perYearAt rs (epoch * slotsPerEpoch))
   Double.toU64 (Double.mul (Double.mul rate (Double.ofU64 supply)) length)
 
 end Epoch

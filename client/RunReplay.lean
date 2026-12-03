@@ -712,7 +712,7 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   record := Wire.putU64 (Wire.putU64 (Sbpf.zeros record 16) (Wire.u64 oldBudget.data 0)) (paid + incinerated + burned)
   writes := writes.push { oldRewards with data := record.push 1 }
   -- the new epoch's budget, from the supply as these rewards will leave it; the old one stays beside it
-  let budget := Epoch.budget manifest.inflation epoch manifest.slotsPerEpoch (supply + paid + stakeRewards)
+  let budget := Epoch.budget manifest.regimes manifest.inflation epoch manifest.slotsPerEpoch (supply + paid + stakeRewards)
   let mut state := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 49) budget) manifest.slotsPerEpoch) epoch
   state := if oldBudget.data.size >= 24 then state.push 1 ++ oldBudget.data.extract 0 24 else state.push 0
   writes := writes.push ⟨voteRewardAccount, Sbpf.systemProgram, machine.rentMinimum state.size, state, false⟩
@@ -1025,13 +1025,22 @@ def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt
   for s in slots0 do
     slots := slots.push (if s <= since then 0 else s)
   let at_ := if h : Features.doubleDisinflation < slots.size then slots[Features.doubleDisinflation] else 0
-  return Features.inflation m.inflation slots (Epoch.years 64368000 (epochOf m at_ * m.slotsPerEpoch))
+  return Features.inflation m.inflation slots (Epoch.years m.regimes 64368000 (epochOf m at_ * m.slotsPerEpoch))
 
 /-- The features' accounts, in the order of `Features.keys`. -/
 def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
   let mut out : Array Sbpf.Account := Array.emptyWithCapacity Features.keys.size
   for key in Features.keys do
     out := out.push (← w.get key)
+  return out
+
+/-- When each slot-time feature (`SlotTime.reductions`) was turned on, by its account, if it was. -/
+def slotTimeActivations (w : World) : IO (Array (Option UInt64)) := do
+  let mut out : Array (Option UInt64) := Array.emptyWithCapacity 4
+  for r in SlotTime.reductions do
+    let a ← w.get (Base58.decode r.1)
+    let on := a.owner == Features.program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 1
+    out := out.push (if on then some (Wire.u64 a.data 1) else none)
   return out
 
 /-- Whether `blockhash` is among the `recent` ones (32 bytes each). -/
@@ -1875,8 +1884,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         rankedOrder := Alpenglow.ranks stakes.voters
         rankedEpoch := stakes.epoch
       let ranked := rankedOrder
-      -- when the slot in question ended, counted back from when this block was produced (slots are 200 ms)
-      let nanos := block.producedAt - 200000000 * (slot - about)
+      -- when the slot in question ended, counted back from when this block was produced by the time the slots
+      -- after it took (Agave's `calc_slot_timestamp`)
+      let nanos := block.producedAt - SlotTime.span manifest.regimes (about + 1) slot
       let inflation ← world.get voteRewardAccount
       let mut possible : UInt64 := 0
       let mut perEpoch : UInt64 := 0
@@ -2069,7 +2079,8 @@ def lead (world : World) (c : Chain) (o0 : Options) (stream0 : Stream) (chained 
     (certs0 : ByteArray) : IO (Waiting × Executed) := do
   -- (nothing said of each block made)
   let o := { o0 with live := true, choose := true }
-  -- its time: within what validators allow, after the parent's and at most 400 ms a slot later
+  -- its time: within what validators allow, after the parent's and at most twice the slots' time later
+  -- (Agave's `nanosecond_time_bounds`)
   let parentClock ← ({ world with below := c.layers, top := Held.empty 16 } : World).get nanosecondClock
   let parentNs := if parentClock.lamports != 0 then Wire.u64 parentClock.data 0
     else c.machine.clock.unixTimestamp * 1000000000
@@ -2093,7 +2104,7 @@ def lead (world : World) (c : Chain) (o0 : Options) (stream0 : Stream) (chained 
   -- the header goes out first, chained to the parent's last set
   let s0 := { stream0 with
     parent := c.slot, root := chained, hash := c.latest, index := 0, offered := raws, times := times,
-    low := parentNs + 1, high := parentNs + 400000000 * (stream0.slot - c.slot) }
+    low := parentNs + 1, high := parentNs + 2 * SlotTime.span c.manifest.regimes (c.slot + 1) stream0.slot }
   let s1 ← s0.cut (Block.header c.slot c.id) 0 false
   let block : Block.Contents := ⟨"", offered, Sha256.hash c.latest, ByteArray.empty, (if at_ != 0 then max s0.low (min at_ s0.high) else 0),
     certs, c.id⟩
@@ -2417,6 +2428,19 @@ def main : IO Unit := do
   let features := Features.setOf featureSlots
   if features &&& Features.missing != 0 then
     stopAt stopFile slot s!"the chain has turned on features this client does not have the rules of yet: {Features.names (features &&& Features.missing)}"
+  -- how long slots last: the regime the manifest has, and those the slot-time features bring (`SlotTime`)
+  let slotTimes ← slotTimeActivations world
+  let reduced := SlotTime.regimes ⟨0, manifest.nsPerSlot, manifest.perYear⟩ slotTimes manifest.slotsPerEpoch
+    manifest.firstNormalEpoch manifest.firstNormalSlot
+  -- (once one is in force, the manifest holds the shortened length, and what came before is genesis's: Agave
+  -- then counts from genesis, which for mainnet, as for any cluster made with the defaults, is 400 ms)
+  let shortened := (SlotTime.at_ reduced slot).from_ != 0
+  let regimes := if !shortened then reduced
+    else SlotTime.regimes SlotTime.legacy slotTimes manifest.slotsPerEpoch manifest.firstNormalEpoch manifest.firstNormalSlot
+  let now := SlotTime.at_ regimes slot
+  if now.ns != manifest.nsPerSlot || now.perYear != manifest.perYear then
+    stopAt stopFile slot s!"slots last {manifest.nsPerSlot} ns here, by the manifest, but {now.ns} ns by the features: this client cannot tell how long they lasted before"
+  manifest := { manifest with regimes := regimes }
   manifest := { manifest with inflation := inflationAfter manifest featureSlots manifest.slot }
   let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := interpret, features := features }
   -- the last block known to be final, and the blocks executed since that are not yet known to be
@@ -2450,6 +2474,8 @@ def main : IO Unit := do
   let mut announced : Array UInt64 := Array.emptyWithCapacity 4
   if votes != 0 then
     Sys.mkdir s!"{stateDir}/replay"
+    -- (the vote service counts its deadlines in slots as long as these)
+    let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/slot-ms.bin" (u64 (SlotTime.nsAt manifest.regimes slot / 1000000))
     for e in manifest.epochStakes do
       if e.epoch >= epochOf manifest slot then
         announce sock votes stateDir manifest e.epoch
@@ -2581,8 +2607,8 @@ def main : IO Unit := do
       let offered := if ready then pool else Array.emptyWithCapacity 0
       let me := positionOf nodes leadKey
       -- (as the leader, the block goes out as it is made, and takes what comes until its slot's time is up: a
-      -- window's slots each end 200 ms after the one before, from when its first began, less 56 ms for the end of
-      -- the block to go out)
+      -- window's slots each end a slot's time after the one before, from when its first began, less 56 ms for the
+      -- end of the block to go out)
       if target % 4 == 0 then
         leadWindow := started
       let start := Stream.start leadSeed leadKey target leadChain.slot leadVersion offered (if ready then poolAt else Array.emptyWithCapacity 0)
@@ -2590,7 +2616,7 @@ def main : IO Unit := do
         else { start with
           live := true, sock := shredSock, nodes := nodes, me := me, book := book,
           next := addressOf book (LeaderSchedule.leaderAt leaders (target + 4)), intake := (if ready then intake else noStream.intake),
-          deadline := leadWindow + 200 * (target % 4 + 1) - 56 }
+          deadline := leadWindow + SlotTime.span final.manifest.regimes (target - target % 4) target / 1000000 - 56 }
       -- (the footer rewards those who voted eight slots before, as the vote service finds them by the end of
       -- the slot; in shadow, waited for 100 ms at most)
       signers := signersFor final.manifest signers (target - 8)

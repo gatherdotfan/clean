@@ -46,7 +46,7 @@ def main : IO Unit := do
   -- disinflation doubled in epoch 1102, and full inflation turned on before, after and in the same epoch
   let mainnet := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 ByteArray.empty
     0x3FB47AE147AE147B) 0x3F8EB851EB851EB8) 0x3FC3333333333333) 0) 0
-  let year := Epoch.years 64368000 (1102 * 432000)
+  let year := Epoch.years SlotTime.mainnet 64368000 (1102 * 432000)
   IO.println s!"years of inflation by epoch 1102: {Hex.encode (Wire.putU64 ByteArray.empty year)}"
   let names := #["doubled", "full then doubled", "doubled then full", "both at once"]
   let fulls : Array UInt64 := #[0, 400, 476496000, 476064000]
@@ -56,8 +56,8 @@ def main : IO Unit := do
     s := if h : Features.doubleDisinflation < s.size then s.set Features.doubleDisinflation 476064000 h else s
     let inf := Features.inflation mainnet s year
     IO.println s!"inflation, {names[c]'hc.upper}: {Hex.encode inf}"
-    IO.println s!"  epoch 1102's budget on 600M SOL: {Epoch.budget inf 1102 432000 600000000000000000}"
-  IO.println s!"as it is now: {Epoch.budget mainnet 1102 432000 600000000000000000}"
+    IO.println s!"  epoch 1102's budget on 600M SOL: {Epoch.budget SlotTime.mainnet inf 1102 432000 600000000000000000}"
+  IO.println s!"as it is now: {Epoch.budget SlotTime.mainnet mainnet 1102 432000 600000000000000000}"
   -- #27: a program given its accounts' addresses. Two accounts of 3 and 100 bytes of data, the first named
   -- again, and 5 bytes of instruction data: the input ends with 3 zeros (to a multiple of eight) and the
   -- addresses of the records (the third, a repeat, the first's), each of 8 bytes.
