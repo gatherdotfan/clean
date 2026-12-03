@@ -114,11 +114,24 @@ oracle:
 
 # Optional: have the official Lean toolchain type-check every Lean file here
 # and re-run the tests under it. Needs `lake` (https://lean-lang.org).
-lean-check: $(LEANC)
-	lake build
+lean-check: $(LEANC) lean-gaps
 	tests/run.sh --oracle
+
+# Every proof must be whole, and lake build only warns of one that is not: no `sorry` (nor a tactic that
+# stands for one, like `admit`, which Lean reports the same way), no `axiom` of this repository's own, and
+# no `native_decide` (which takes the compiler's word for a proof). Without --wfail, which would also stop
+# on unused variables and deprecated names.
+lean-gaps:
+	@mkdir -p build
+	@if grep -rnwE 'sorry|native_decide' --include='*.lean' rt lib client proofs tests; then \
+		echo "lean-gaps: sorry or native_decide in the source"; exit 1; fi
+	@if grep -rnE '^[[:space:]]*((private|protected|noncomputable|unsafe|partial)[[:space:]]+)*axiom[[:space:]]' \
+		--include='*.lean' rt lib client proofs tests; then echo "lean-gaps: an axiom in the source"; exit 1; fi
+	@lake build > build/lake.log 2>&1; s=$$?; cat build/lake.log; [ $$s -eq 0 ]
+	@if grep -nE "declaration uses .sorry." build/lake.log; then echo "lean-gaps: a declaration uses sorry"; exit 1; fi
+	@echo "lean-gaps: no sorry, no axiom, no native_decide"
 
 clean:
 	rm -rf build
 
-.PHONY: all run test from-c verify-seed update-seed programs oracle lean-check clean
+.PHONY: all run test from-c verify-seed update-seed programs oracle lean-check lean-gaps clean
