@@ -1,0 +1,21 @@
+from slot 0 (400 ms): 100000000 units a block, 40000000 an account, 100000000 bytes created
+from slot 440640000 (350 ms): 87500000 units a block, 35000000 an account, 87500000 bytes created
+from slot 442368000 (300 ms): 75000000 units a block, 30000000 an account, 75000000 bytes created
+from slot 447984000 (250 ms): 62500000 units a block, 25000000 an account, 62500000 bytes created
+from slot 454896000 (200 ms): 50000000 units a block, 20000000 an account, 50000000 bytes created
+a transfer that ran 150 units and loaded 4,096 bytes costs 1481 (720 + 2 × 300 + 12 / 4 + 150 + 8)
+accounts it writes: 2 (the system program, asked read-only, is not)
+the same with the system program asked writable: 2 written (a program called, and reserved), cost 1781 (the request counts)
+bytes created: CreateAccount of 165: 165; of 10 MiB + 1: 0; a transfer: 0
+a normal block: passes; costs passes: 4453 units, 165 bytes created, 6 accounts written
+a transaction repeated in the block: DEAD: transaction 2 repeats transaction 0 of the block (AlreadyProcessed)
+its message again, with other signatures: DEAD: transaction 1 repeats transaction 0 of the block (AlreadyProcessed)
+a block repeating one of a recent block: DEAD: transaction 1 was processed already, in one of the last 3 blocks (AlreadyProcessed)
+a block repeating one with a durable nonce: DEAD: transaction 0 was processed already, in one of the last 3 blocks (AlreadyProcessed)
+a block of others after that recent block: passes
+three of 8,000,000 units writing one account: transaction 2: it takes the cost on account 3gLESRnfLgzAqu6PwGhBwsiBsnQ7BAtyWHhZ5zNcDPMF to 24003993, over 20000000 (WouldExceedMaxAccountCostLimit)
+the same under the legacy limits: passes: 24003993 units, 0 bytes created, 4 accounts written
+six of 9,000,000 units, no account shared: transaction 5: its cost, 9001331, takes the block's to 54007986, over 50000000 (WouldExceedMaxBlockCostLimit)
+five of them: passes: 45006655 units, 0 bytes created, 10 accounts written
+five accounts of 10 MiB created: transaction 4: it takes the bytes of accounts created to 52428800, over 50000000 (WouldExceedAccountDataBlockLimit)
+four of them: passes: 5964 units, 41943040 bytes created, 8 accounts written
