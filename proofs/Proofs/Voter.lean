@@ -275,6 +275,31 @@ theorem best_loop (st : State) (l : List Block) (init : Block) : init.slot ≤ (
       rw [this]
       exact ih init
 
+theorem best_loop_any (st : State) (l : List Block) (init : Block) :
+    forIn (m := Id) l init (bestStep st) = init ∨ (st.about (forIn (m := Id) l init (bestStep st)).slot).any = true := by
+  induction l generalizing init with
+  | nil => left; rfl
+  | cons b rest ih =>
+    rw [List.forIn_cons]
+    by_cases hc : (decide (b.slot > init.slot) && (st.about b.slot).any && (st.about b.slot).holds b) = true
+    · have : bestStep st b init = pure (ForInStep.yield b) := by simp only [bestStep, hc, ite_true]
+      rw [this]
+      show forIn rest b (bestStep st) = init ∨ (st.about (forIn rest b (bestStep st)).slot).any = true
+      rcases ih b with h | h
+      · right; rw [h]; simp at hc; exact hc.1.2
+      · right; exact h
+    · have : bestStep st b init = pure (ForInStep.yield init) := by simp only [bestStep, hc]; rfl
+      rw [this]
+      exact ih init
+
+/-- The block the root would move to, if above the root, is of a slot voted in. -/
+theorem best_any (st : State) (h : st.root < st.best.slot) : (st.about st.best.slot).any = true := by
+  have e : st.best = forIn (m := Id) st.final.toList ⟨st.root, ByteArray.empty⟩ (bestStep st) := by
+    unfold State.best; simp only [Id.run]; rw [← Array.forIn_toList]; rfl
+  rcases best_loop_any st st.final.toList ⟨st.root, ByteArray.empty⟩ with h1 | h1
+  · rw [e, h1] at h; exact absurd h (UInt64.lt_irrefl _)
+  · rw [e]; exact h1
+
 theorem best_ge (st : State) : st.root ≤ st.best.slot := by
   unfold State.best
   simp only [Id.run]
@@ -335,13 +360,13 @@ theorem tryRoot_root (st : State) : st.root ≤ st.tryRoot.root := by
 
 /-- A slot voted in stays voted in when the root moves, unless the root moves past it. -/
 theorem tryRoot_keeps (st : State) (x : UInt64) (hx : (st.about x).any = true) :
-    x ≤ st.tryRoot.root ∨ (st.tryRoot.about x).any = true := by
+    x < st.tryRoot.root ∨ (st.tryRoot.about x).any = true := by
   rcases tryRoot_cases st with h | ⟨h1, _, h3⟩
   · right; rw [h]; exact hx
-  · by_cases hle : x ≤ st.tryRoot.root
+  · by_cases hle : x < st.tryRoot.root
     · left; exact hle
     · right
-      have hlt : st.best.slot ≤ x := by rw [← h1]; exact UInt64.le_of_lt (UInt64.not_le.mp hle)
+      have hlt : st.best.slot ≤ x := by rw [← h1]; exact UInt64.not_lt.mp hle
       rw [about_eq, h3, find_keep _ _ _ hlt, ← about_eq]
       exact hx
 
@@ -583,30 +608,40 @@ root or voted in; every slot voted in stays so, unless the root passes it. -/
 def Keeps (a b : State) : Prop :=
   a.root ≤ b.root ∧
   (∀ t ∈ a.timers.toList, t ∈ b.timers.toList ∨ t.slot ≤ b.root ∨ (b.about t.slot).any = true) ∧
-  (∀ x, (a.about x).any = true → (b.about x).any = true ∨ x ≤ b.root)
+  (∀ x, (a.about x).any = true → (b.about x).any = true ∨ x < b.root) ∧
+  (a.root < b.root → (b.about b.root).any = true)
 
 theorem keeps_refl (a : State) : Keeps a a :=
-  ⟨UInt64.le_refl _, fun t ht => Or.inl ht, fun _ h => Or.inl h⟩
+  ⟨UInt64.le_refl _, fun t ht => Or.inl ht, fun _ h => Or.inl h, fun h => absurd h (UInt64.lt_irrefl _)⟩
 
 theorem keeps_trans {a b c : State} (h1 : Keeps a b) (h2 : Keeps b c) : Keeps a c := by
-  obtain ⟨r1, t1, v1⟩ := h1
-  obtain ⟨r2, t2, v2⟩ := h2
-  refine ⟨UInt64.le_trans r1 r2, ?_, ?_⟩
+  obtain ⟨r1, t1, v1, o1⟩ := h1
+  obtain ⟨r2, t2, v2, o2⟩ := h2
+  have o : a.root < c.root → (c.about c.root).any = true := fun hlt => by
+    by_cases e : b.root < c.root
+    · exact o2 e
+    · have e' : b.root = c.root := UInt64.le_antisymm r2 (UInt64.not_lt.mp e)
+      have hab : a.root < b.root := by rw [e']; exact hlt
+      rcases v2 _ (o1 hab) with h | h
+      · rw [← e']; exact h
+      · exact absurd h e
+  refine ⟨UInt64.le_trans r1 r2, ?_, ?_, o⟩
   · intro t ht
     rcases t1 t ht with h | h | h
     · exact t2 t h
     · exact Or.inr (Or.inl (UInt64.le_trans h r2))
     · rcases v2 _ h with h' | h'
       · exact Or.inr (Or.inr h')
-      · exact Or.inr (Or.inl h')
+      · exact Or.inr (Or.inl (UInt64.le_of_lt h'))
   · intro x hx
     rcases v1 x hx with h | h
     · exact v2 x h
-    · exact Or.inr (UInt64.le_trans h r2)
+    · exact Or.inr (UInt64.lt_of_lt_of_le h r2)
 
 theorem keeps_of (a b : State) (hr : b.root = a.root) (ht : b.timers = a.timers)
     (hv : ∀ x, (a.about x).any = true → (b.about x).any = true) : Keeps a b :=
-  ⟨by rw [hr]; exact UInt64.le_refl _, fun t h => Or.inl (by rw [ht]; exact h), fun x h => Or.inl (hv x h)⟩
+  ⟨by rw [hr]; exact UInt64.le_refl _, fun t h => Or.inl (by rw [ht]; exact h), fun x h => Or.inl (hv x h),
+    fun h => absurd (hr ▸ h) (UInt64.lt_irrefl _)⟩
 
 /-- A record put in that keeps its slot's votes. -/
 theorem keeps_put (st : State) (r : Slot) (h : (st.about r.slot).any = true → r.any = true) : Keeps st (st.put r) := by
@@ -743,7 +778,8 @@ theorem keeps_tryWaiting (st0 : State) : Keeps st0 st0.tryWaiting := by
 
 theorem keeps_startTimers (st : State) (slot now : UInt64) : Keeps st (st.startTimers slot now) := by
   obtain ⟨hr, _, ht⟩ := startTimers_keeps st slot now
-  refine ⟨by rw [hr]; exact UInt64.le_refl _, fun t h => Or.inl (ht t h), fun x h => Or.inl ?_⟩
+  refine ⟨by rw [hr]; exact UInt64.le_refl _, fun t h => Or.inl (ht t h), fun x h => Or.inl ?_,
+    fun h => by rw [hr] at h; exact absurd h (UInt64.lt_irrefl _)⟩
   rw [startTimers_eq]
   split
   · exact h
@@ -795,7 +831,12 @@ theorem tryRoot_timers (st : State) :
     simp
 
 theorem keeps_tryRoot (st : State) : Keeps st st.tryRoot := by
-  refine ⟨tryRoot_root st, ?_, fun x h => (tryRoot_keeps st x h).symm⟩
+  have o : st.root < st.tryRoot.root → (st.tryRoot.about st.tryRoot.root).any = true := fun hlt => by
+    rcases tryRoot_cases st with h | ⟨h1, h2, h3⟩
+    · rw [h] at hlt; exact absurd hlt (UInt64.lt_irrefl _)
+    · rw [h1, about_eq, h3, find_keep _ _ _ (UInt64.le_refl _), ← about_eq]
+      exact best_any st h2
+  refine ⟨tryRoot_root st, ?_, fun x h => (tryRoot_keeps st x h).symm, o⟩
   intro t ht
   rcases tryRoot_timers st with h | ⟨h1, h2⟩
   · left; rw [h]; exact ht
@@ -996,7 +1037,8 @@ theorem keeps_tick (st : State) (now : UInt64) : Keeps st (st.tick now) := by
   obtain ⟨h1, h2, _⟩ := tick_loop now st.timers.toList { st with timers := later }
   have h4 := tick_loop_timers now st.timers.toList { st with timers := later }
   generalize forIn (m := Id) st.timers.toList { st with timers := later } (tickStep now) = s at h1 h2 h4 hlive ⊢
-  refine ⟨by rw [h1]; exact UInt64.le_refl _, ?_, fun x hx => Or.inl (h2 x hx)⟩
+  refine ⟨by rw [h1]; exact UInt64.le_refl _, ?_, fun x hx => Or.inl (h2 x hx),
+    fun h => by rw [h1] at h; exact absurd h (UInt64.lt_irrefl _)⟩
   intro t ht
   by_cases hd : t.at_ ≤ now
   · rcases hlive t ht hd with h | h
@@ -1052,9 +1094,9 @@ theorem deadline_met (st : State) (t : Timer) (ht : t ∈ st.timers.toList) (es 
   rcases k.2.1 t ht with h | h | h
   · exact tick_live _ now t h hdue
   · exact Or.inl (UInt64.le_trans h kt.1)
-  · rcases kt.2.2 _ h with h' | h'
+  · rcases kt.2.2.1 _ h with h' | h'
     · exact Or.inr h'
-    · exact Or.inl h'
+    · exact Or.inl (UInt64.le_of_lt h')
 
 /-- **Liveness, from the window being ready.** When the window of `slot` (after the root, its deadlines
 not yet running) becomes ready to be built on at `now`, then whatever events follow, once the time is
