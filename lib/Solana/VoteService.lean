@@ -177,8 +177,10 @@ def rankFor (epochs : Array Epoch) (self node : ByteArray) (slot root highest : 
     return if k < e.members.size then some (e, k) else none
 
 /-- The votes heard for one message (a kind, and the block it names if any) in a slot: from which
-ranks (a byte each, 1 where it voted), their signatures added up, their stake, and the certificates
-made of them (bits: 1 at three fifths, 2 at four fifths, 4 given up as some signature was false). -/
+ranks (a byte each: 1 where it voted and is counted, 2 where its signature was found false), their
+signatures added up, their stake, the certificates made of them (bits: 1 at three fifths, 2 at four
+fifths), and each counted rank's signature, to find a false one by when what they add up to does not
+hold (`cleanHeard`). -/
 structure Heard where
   kind : UInt8
   block : ByteArray
@@ -186,6 +188,7 @@ structure Heard where
   signature : Bls12381.Point
   stake : UInt64
   made : UInt8
+  sigs : Array (Nat × ByteArray)
   deriving Inhabited
 
 /-- One slot's votes: what each rank voted in it (bits: 1 for a block, 2 final, 4 skip, 8 skip as a fallback,
@@ -249,11 +252,124 @@ def putHeard (hs : Array Heard) (x : Heard) : Array Heard := Id.run do
     out := out.push x
   return out
 
-/-- Did rank `rank` vote `kind` for `block` in the slot (as counted)? -/
+/-- Did rank `rank` vote `kind` for `block` in the slot (counted, or found to carry a false signature)? -/
 def Tally.cast (t : Tally) (kind : UInt8) (block : ByteArray) (rank : Nat) : Bool :=
   match findHeard t.heard kind block with
   | none => false
-  | some x => Wire.u8 x.ranks rank == 1
+  | some x => Wire.u8 x.ranks rank != 0
+
+/-- The roles of a certificate's signers of one kind of vote: 1 for each rank counted. -/
+def rolesOf (x : Heard) : Array Nat := Id.run do
+  let mut roles : Array Nat := Array.emptyWithCapacity x.ranks.size
+  for r in x.ranks do
+    roles := roles.push (if r == 1 then 1 else 0)
+  return roles
+
+/-- The BLS key of rank `r` (the point at infinity if there is none, or it did not parse). -/
+def keyAt (e : Epoch) (r : Nat) : Bls12381.Point :=
+  if hr : r < e.signers.keys.size then e.signers.keys[r] else Bls12381.Point.infinity
+
+/-- Has some vote of `x` a validator with a key to check it against? -/
+def anyKeyed (e : Epoch) (x : Heard) : Bool := Id.run do
+  for v in x.sigs do
+    if !(keyAt e v.1).isInfinity then
+      return true
+  return false
+
+/-- Do the votes of `x` from `lo` to `hi` hold together (`h`: the message hashed to the curve)? -/
+def sumHolds (e : Epoch) (x : Heard) (slot : UInt64) (h : Bls12381.Point) (lo hi : Nat) : Bool := Id.run do
+  let mut keys := Bls12381.Point.infinity
+  let mut sum := Bls12381.Point.infinity
+  for hi2 : i in [0:x.sigs.size] do
+    if lo <= i && i < hi then
+      let key := keyAt e (x.sigs[i]'hi2.upper).1
+      if key.isInfinity then
+        return false
+      keys := keys.add key
+      sum := sum.add (Votes.point ⟨x.kind, slot, x.block, (x.sigs[i]'hi2.upper).2, ByteArray.empty⟩)
+  return hi > lo && Bls12381.pairingsCancel #[keys, Bls12381.generator.neg] #[h, sum]
+
+/-- Is the vote of `x` at `i` true on its own: a point of the group, and its validator's signature? -/
+def voteHolds (e : Epoch) (x : Heard) (slot version : UInt64) (i : Nat) : Bool :=
+  if hi2 : i < x.sigs.size then
+    !(keyAt e (x.sigs[i]'hi2).1).isInfinity &&
+      Votes.holds ⟨x.kind, slot, x.block, (x.sigs[i]'hi2).2, ByteArray.empty⟩ (keyAt e (x.sigs[i]'hi2).1) version
+  else true
+
+def hasIndex (l : Array Nat) (i : Nat) : Bool := Id.run do
+  for b in l do
+    if b == i then
+      return true
+  return false
+
+/-- The votes `x` (of `slot`) with every false signature taken out. Their signatures were added up
+unchecked (checking each as it comes would take 20 ms a vote); when the sum does not hold, it is split in
+halves, and each half that does not hold again, down to single votes, which are checked one by one. One
+false signature among `n` costs about `2 log n` checks. A rank found false is marked (2): it is no longer
+counted, and its votes for this message are refused from then on. -/
+def cleanHeard (e : Epoch) (x : Heard) (slot version : UInt64) : Heard := Id.run do
+  let n := x.sigs.size
+  let keyed := anyKeyed e x
+  -- (the message is hashed only if some vote has a validator with a key to check it against)
+  let h := if keyed then Bls12381.hashToCurve (Alpenglow.vote x.kind slot x.block version) Alpenglow.voteDomain else Bls12381.Point.infinity
+  if n == 0 || sumHolds e x slot h 0 n then
+    return x
+  if !keyed then
+    -- (no vote can be checked: none is counted)
+    let mut ranks := x.ranks
+    for v in x.sigs do
+      ranks := if hr : v.1 < ranks.size then ranks.set v.1 2 hr else ranks
+    return { x with ranks := ranks, sigs := Array.emptyWithCapacity 1, signature := Bls12381.Point.infinity, stake := 0 }
+  let mut bad : Array Nat := Array.emptyWithCapacity 1
+  -- (the ranges still to look into: the first `top` of `work`)
+  let mut work : Array (Nat × Nat) := #[(0, n)]
+  let mut top : Nat := 1
+  for _ in [0:4 * n + 4] do
+    if top == 0 then
+      break
+    let w : Nat × Nat := if hw : top - 1 < work.size then work[top - 1] else (0, 0)
+    top := top - 1
+    let lo := w.1
+    let hi := w.2
+    if hi - lo <= 1 then
+      if !(voteHolds e x slot version lo) then
+        bad := bad.push lo
+    else
+      let mid := hi - (hi - lo) / 2
+      let left := sumHolds e x slot h lo mid
+      let right := sumHolds e x slot h mid hi
+      if !left then
+        if hw : top < work.size then
+          work := work.set top (lo, mid) hw
+          top := top + 1
+        else
+          work := work.push (lo, mid)
+          top := work.size
+      if !right then
+        if hw : top < work.size then
+          work := work.set top (mid, hi) hw
+          top := top + 1
+        else
+          work := work.push (mid, hi)
+          top := work.size
+      if left && right then
+        -- (the whole does not hold, and each half does: some point is not on the curve, so each is checked)
+        for i in [0:n] do
+          if lo <= i && i < hi && !(voteHolds e x slot version i) then
+            bad := bad.push i
+  let mut ranks := x.ranks
+  let mut sigs : Array (Nat × ByteArray) := Array.emptyWithCapacity n
+  let mut sum := Bls12381.Point.infinity
+  let mut stake : UInt64 := 0
+  for hi2 : i in [0:n] do
+    let v := x.sigs[i]'hi2.upper
+    if hasIndex bad i then
+      ranks := if hr : v.1 < ranks.size then ranks.set v.1 2 hr else ranks
+    else
+      sigs := sigs.push v
+      sum := sum.add (Votes.point ⟨x.kind, slot, x.block, v.2, ByteArray.empty⟩)
+      stake := stake + (if hm : v.1 < e.members.size then e.members[v.1].stake else 0)
+  return { x with ranks := ranks, sigs := sigs, signature := sum, stake := stake }
 
 /-- May rank `rank` vote `m` in the slot, after what it voted there before? The rules of Agave's pool
 (spec 7.4): one vote to notarize, and not after a skip, nor for a block it voted for as a fallback; a
@@ -278,9 +394,9 @@ up to nothing counts for nothing, as in Agave's pool. -/
 def combined (e : Epoch) (kind : UInt8) (slot : UInt64) (block : ByteArray) (first : Option Heard)
     (second : Heard) (version : UInt64) : Option Votes.Message × Bool := Id.run do
   let one : Heard := match first with
-    | some x => if x.signature.isInfinity then ⟨x.kind, x.block, ByteArray.empty, Bls12381.Point.infinity, 0, x.made⟩ else x
-    | none => ⟨0, ByteArray.empty, ByteArray.empty, Bls12381.Point.infinity, 0, 0⟩
-  let two : Heard := if second.signature.isInfinity then ⟨second.kind, second.block, ByteArray.empty, Bls12381.Point.infinity, 0, second.made⟩ else second
+    | some x => if x.signature.isInfinity then ⟨x.kind, x.block, ByteArray.empty, Bls12381.Point.infinity, 0, x.made, #[]⟩ else x
+    | none => ⟨0, ByteArray.empty, ByteArray.empty, Bls12381.Point.infinity, 0, 0, #[]⟩
+  let two : Heard := if second.signature.isInfinity then ⟨second.kind, second.block, ByteArray.empty, Bls12381.Point.infinity, 0, second.made, #[]⟩ else second
   let stake := one.stake + two.stake
   if stake == 0 || 5 * stake < 3 * e.signers.total then
     return (none, false)
@@ -293,7 +409,8 @@ def combined (e : Epoch) (kind : UInt8) (slot : UInt64) (block : ByteArray) (fir
 /-- A vote of the validator of rank `rank` in the slot's epoch `e` (found by `rankFor`). It is counted
 once, and not if it contradicts what that validator voted in the slot before (`Tally.admits`). Returns
 the certificate the votes now make, if that is new and holds (none for a slot at or before the root,
-whose votes are kept only for rewards): votes to notarize a block make it notarized at three fifths of the
+whose votes are kept only for rewards; a false signature among the votes is found and taken out first,
+`cleanHeard`): votes to notarize a block make it notarized at three fifths of the
 stake and final at once at four; votes to finalize the slot final, at three fifths. With the second votes:
 a block's votes to notarize it and to notarize it as a fallback make a notarize-fallback certificate, at
 three fifths together (unless the block is notarized already); the slot's votes to skip it and to skip it
@@ -316,10 +433,10 @@ def Pool.vote (p : Pool) (e : Epoch) (rank : Nat) (m : Votes.Message) (version :
   let marks := if h : rank < t.marks.size then t.marks.set rank (if m.kind == 4 then mark + 16 else mark ||| markOf m.kind) h else t.marks
   let was : Heard := match findHeard t.heard m.kind m.block with
     | some x => x
-    | none => ⟨m.kind, m.block, Fast.zeroed count count, Bls12381.Point.infinity, 0, 0⟩
+    | none => ⟨m.kind, m.block, Fast.zeroed count count, Bls12381.Point.infinity, 0, 0, Array.emptyWithCapacity 4⟩
   let ranks := if h : rank < was.ranks.size then was.ranks.set rank 1 h else was.ranks
   let stake := was.stake + (e.members[rank]'(by omega)).stake
-  let mut heard : Heard := ⟨m.kind, m.block, ranks, was.signature.add (Votes.point m), stake, was.made⟩
+  let mut heard : Heard := ⟨m.kind, m.block, ranks, was.signature.add (Votes.point m), stake, was.made, was.sigs.push (rank, m.signature)⟩
   let mut heards := putHeard t.heard heard
   let mut made : Option Votes.Message := none
   let mut known := p.known
@@ -328,21 +445,21 @@ def Pool.vote (p : Pool) (e : Epoch) (rank : Nat) (m : Votes.Message) (version :
     -- a certificate of one kind of vote: notarized (or final at once, at four fifths), final, skipped
     -- (a skip with no fallback votes to skip beside it)
     if m.kind == 1 || m.kind == 2 || (m.kind == 3 && (findHeard heards 5 ByteArray.empty).isNone) then
-      let fast := m.kind == 1 && 5 * stake >= 4 * total
-      let reached : UInt8 := if fast then 2 else if 5 * stake >= 3 * total then 1 else 0
-      let kind : UInt8 := if fast then 8 else if m.kind == 1 then 9 else if m.kind == 2 then 7 else 11
-      if reached != 0 && heard.made &&& (reached ||| 4) == 0 && !(p.knows kind m.slot m.block) then
-        let mut roles : Array Nat := Array.emptyWithCapacity count
-        for r in ranks do
-          roles := roles.push r.toNat
-        let c : Votes.Message := ⟨kind, m.slot, m.block, heard.signature.toWide, Votes.bitmapOf roles⟩
+      -- (tried again once, with any false signature taken out, if the votes' sum does not hold)
+      for _ in [0:2] do
+        let fast := m.kind == 1 && 5 * heard.stake >= 4 * total
+        let reached : UInt8 := if fast then 2 else if 5 * heard.stake >= 3 * total then 1 else 0
+        let kind : UInt8 := if fast then 8 else if m.kind == 1 then 9 else if m.kind == 2 then 7 else 11
+        if reached == 0 || heard.made &&& reached != 0 || p.knows kind m.slot m.block then
+          break
+        let c : Votes.Message := ⟨kind, m.slot, m.block, heard.signature.toWide, Votes.bitmapOf (rolesOf heard)⟩
         if Votes.certified c e.signers version then
           made := some c
           known := known.push ⟨kind, m.slot, m.block⟩
           heard := { heard with made := heard.made ||| reached ||| (if fast then 1 else 0) }
-        else
-          heard := { heard with made := heard.made ||| 4 }
-        heards := putHeard heards heard
+          break
+        heard := cleanHeard e heard m.slot version
+      heards := putHeard heards heard
     -- with the second votes: notarize-fallback, for a block not notarized by its votes alone; skip
     let nf := m.kind == 4 || (m.kind == 1 && 5 * stake < 3 * total)
     let sk := m.kind == 5 || m.kind == 3
@@ -353,21 +470,28 @@ def Pool.vote (p : Pool) (e : Epoch) (rank : Nat) (m : Votes.Message) (version :
         !(nf && (k.knows 8 m.slot block || k.knows 9 m.slot block)) then
       match findHeard heards (if nf then 4 else 5) block with
       | none => pure ()
-      | some second =>
-        let first := findHeard heards (if nf then 1 else 3) block
-        let gaveUp := second.made &&& 4 != 0 || (match first with | some x => x.made &&& 4 != 0 | none => false)
-        if !gaveUp then
+      | some second0 =>
+        let mut second := second0
+        let mut first := findHeard heards (if nf then 1 else 3) block
+        for _ in [0:2] do
           let (cert, tried) := combined e cKind m.slot block first second version
           match cert with
           | some c =>
             made := some c
             known := known.push ⟨cKind, m.slot, block⟩
+            break
           | none =>
-            if tried then
-              heards := putHeard heards { second with made := second.made ||| 4 }
-              match first with
-              | some x => heards := putHeard heards { x with made := x.made ||| 4 }
-              | none => pure ()
+            if !tried then
+              break
+            -- (the sum does not hold: the false signatures are taken out of both kinds, and it is tried again)
+            second := cleanHeard e second m.slot version
+            heards := putHeard heards second
+            match first with
+            | some x =>
+              let y := cleanHeard e x m.slot version
+              first := some y
+              heards := putHeard heards y
+            | none => pure ()
   let t2 : Tally := ⟨t.slot, marks, heards⟩
   let tallies := if h : at_ < p.tallies.size then p.tallies.set at_ t2 else p.tallies.push t2
   return (⟨p.root, tallies, known⟩, made)
@@ -398,8 +522,8 @@ def Pool.rewardWeight (p : Pool) (slot : UInt64) : UInt64 := Id.run do
   return sum
 
 /-- The reward certificates of `slot` as a footer carries them, from the votes heard (`e`: its epoch's
-validators): who voted to skip it, and who voted for the block most of the stake voted for; each only if
-it holds (a false signature among the votes added up leaves it out), absent (a zero byte) if not. -/
+validators): who voted to skip it, and who voted for the block most of the stake voted for, with any
+false signature taken out (`cleanHeard`); each absent (a zero byte) if it does not hold. -/
 def Pool.rewards (p : Pool) (e : Epoch) (slot version : UInt64) : ByteArray := Id.run do
   let mut skip := ByteArray.empty.push 0
   let mut notar := ByteArray.empty.push 0
@@ -408,12 +532,13 @@ def Pool.rewards (p : Pool) (e : Epoch) (slot version : UInt64) : ByteArray := I
     if t.slot == slot then
       for x in t.heard do
         if (x.kind == 3 || (x.kind == 1 && x.stake > best)) && x.stake != 0 && !x.signature.isInfinity then
-          let mut roles : Array Nat := Array.emptyWithCapacity x.ranks.size
-          for r in x.ranks do
-            roles := roles.push r.toNat
-          let bitmap := Votes.bitmapOf roles
+          let message := Alpenglow.vote x.kind slot x.block version
+          -- (a false signature among the votes is taken out, as for a certificate)
+          let x := if Alpenglow.signedStake e.signers (Votes.bitmapOf (rolesOf x)) (x.signature.toBytes true) message != 0 then x
+            else cleanHeard e x slot version
+          let bitmap := Votes.bitmapOf (rolesOf x)
           let signature := x.signature.toBytes true
-          if Alpenglow.signedStake e.signers bitmap signature (Alpenglow.vote x.kind slot x.block version) != 0 then
+          if x.stake != 0 && Alpenglow.signedStake e.signers bitmap signature message != 0 then
             if x.kind == 3 then
               skip := Alpenglow.rewardCert 3 slot ByteArray.empty signature bitmap
             else

@@ -25,16 +25,18 @@ validator 2 votes for A, after its skip: no certificate; stake for A 50
 this validator (3) votes to skip: certificate of kind 11, bitmap 0004000e; known now: true
 in the next slot validators 0, 1 and 2 vote for B: no certificate; certificate of kind 9, bitmap 00040003; certificate of kind 8, bitmap 00040007
 in the slot after: validator 0 votes for A, then validator 1's connection brings validator 2's vote for A: no certificate; no certificate
-validator 2 votes for A itself: no certificate (a false signature is in the sum: the certificate is left to the others)
+validator 2 votes for A itself: no certificate (a false signature was in the sum: it is found and taken out, and the stake for A is 80)
+validator 1's own vote for A, after the false one: no certificate (refused: stake for A 80); validator 3 votes for A: certificate of kind 9, bitmap 0004000d
+that certificate holds: true
 the skip certificate holds: true
 the same certificate received: 0 (known: not used or sent again)
 received where it is not known: 1 (it holds: used and sent on); again: 0
 with another signature: 2 (does not hold)
 for the slot before the root: 0; 30,001 past it: 0
-after the root moves past the first slot: 3 slots of votes, 2 certificates; past it by eight: 2 slots of votes
+after the root moves past the first slot: 3 slots of votes, 3 certificates; past it by eight: 2 slots of votes
 the rewards of slot 475200100: skip by ranks 1 2 3; for A by ranks 0; they hold: true
 of the next slot: for B by ranks 0 1 2; they hold: true
-of the slot after, with a false signature among the votes for A: none
+of the slot after, with a false signature among the votes for A: for A by ranks 0 2 3; they hold: true
 with the root past it, validator 0 votes for A, 1 and 2 for B: no certificate; the rewards: for B by ranks 1 2; they hold: true
 a vote eight slots before the root: 3 slots of votes, as before
 in slot 475200104 validator 0 votes for A, 1 for A as a fallback: no certificate; certificate of kind 10, bitmap 01040007
