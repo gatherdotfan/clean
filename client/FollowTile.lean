@@ -53,6 +53,8 @@ structure Slot where
   bytes : UInt64
   /-- its entries checked so far, as its shreds came (`Block.entriesFrom`): at the last shred only the rest is -/
   pre : Block.Progress
+  /-- the shreds from `pre.shreds` up to this one are here and complete no batch (`Block.readyFrom`) -/
+  scan : Nat
   deriving Inhabited
 
 -- The shared table of verified blocks: 256 entries of 256 bytes, indexed by slot.
@@ -137,7 +139,7 @@ def makeRoom (slots : Array Slot) (keep : Nat) (own need : UInt64) : Array Slot 
 and only that key's signature will do. -/
 def newSlot (schedule : ByteArray) (slot now : UInt64) : Slot :=
   let leader := LeaderSchedule.leaderAt schedule slot
-  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Shred.maxData, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32, now, 0, Block.Progress.none⟩
+  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Shred.maxData, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32, now, 0, Block.Progress.none, 0⟩
 
 /-- The data shreds `[32 g, 32 g + 32)` of a slot. -/
 def groupData (s : Slot) (g : Nat) : Array ByteArray := Id.run do
@@ -163,23 +165,16 @@ def put (s : Slot) (index : Nat) (p : ByteArray) (flags : UInt64) : Slot := Id.r
 
 /-- Checks the entries of the shreds that have come in order since those checked, up to the last of them
 that completes a batch: signatures and proof of history as the block arrives, so that at its last shred
-only what is left is. Only for shreds that each came checked against the leader's key (by turbine). -/
+only what is left is. Only for shreds that each came checked against the leader's key (by turbine). Each
+shred is looked at once for where the batches end (`scan`), not again with every shred that follows it. -/
 def advance (s : Slot) : Slot := Id.run do
   if s.unchecked || s.done || s.pre.error != "" then
     return s
-  let mut upTo := s.pre.shreds
-  let mut going := true
-  for hi : i in [s.pre.shreds:s.data.size] do
-    if going then
-      let p := s.data[i]'(Membership.get_elem_helper hi rfl)
-      if p.size == 0 then
-        going := false
-      else if (Shred.parse p).flags &&& Shred.flagDataComplete != 0 then
-        upTo := i + 1
+  let (scan, upTo) := Block.readyFrom s.data s.pre.shreds s.scan
   if upTo == s.pre.shreds then
-    return s
+    return { s with scan := scan }
   let first := if h : 0 < s.data.size then Shred.parse (s.data[0]'h) else Shred.parse ByteArray.empty
-  return { s with pre := Block.entriesFrom s.data upTo s.pre first }
+  return { s with scan := scan, pre := Block.entriesFrom s.data upTo s.pre first }
 
 /-- Rebuilds, from coding shreds, whatever data shreds of group `g` are
 missing, if enough of the set is here. Returns the slot and how many shreds

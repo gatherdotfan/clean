@@ -1,0 +1,10 @@
+batches of 1 to 2000 ticks, out of order: 352 shreds, checked in 7 stretches, as a full rescan finds them: true
+  shreds looked at: 352, by a full rescan at each shred: 12501
+  3072 entries, 3072 ticks, the same as the whole block checked at once: true
+one batch the length of the block, in order: 1056 shreds, checked in 2 stretches, as a full rescan finds them: true
+  shreds looked at: 1056, by a full rescan at each shred: 525328
+  20001 entries, 20001 ticks, the same as the whole block checked at once: true
+the same, out of order: 1056 shreds, checked in 2 stretches, as a full rescan finds them: true
+  shreds looked at: 1056, by a full rescan at each shred: 527283
+  20001 entries, 20001 ticks, the same as the whole block checked at once: true
+shreds 0 and 2 here: scan stops at 1, batches end at 0
