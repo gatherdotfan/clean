@@ -220,13 +220,21 @@ def settle (s : Slot) : Slot × UInt64 × UInt64 := Id.run do
       sets := sets + 1
   return (out, shreds, sets)
 
-/-- If every data shred of the slot is here, checks the block and reports
-it. The block is checked on its own at once; its link to its parent is
+/-- If every data shred of the slot is here, or its entries checked so far have failed, checks the block and
+reports it. The block is checked on its own at once; its link to its parent is
 checked through the shared table, now if the parent has been verified
 already, or when the parent is (by whichever tile verifies it). -/
 def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (s : Slot) (candidates : ByteArray) : IO Slot := do
+  if s.done then
+    return s
+  if !s.unchecked && s.pre.error != "" then
+    -- its entries, checked as its shreds came (each against the leader's key), have failed already: what
+    -- is still to come cannot mend it, so it is not kept, waited for or checked again
+    m.add M.blocksBad 1
+    IO.eprintln s!"leansol: slot {s.slot} failed verification: {s.pre.error}"
+    return { s with done := true, data := Array.emptyWithCapacity 0, groups := Array.emptyWithCapacity 0, bytes := 0 }
   -- (the slot's last shred is here once its index is known)
-  if s.done || s.last >= s.data.size || s.count != (s.last + 1).toUInt64 then
+  if s.last >= s.data.size || s.count != (s.last + 1).toUInt64 then
     return s
   let mut shreds : Array ByteArray := Array.emptyWithCapacity (s.last + 1)
   for h : i in [0:min (s.last + 1) s.data.size] do
@@ -236,7 +244,7 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (s : Slot) (ca
   -- shreds that arrived by turbine were checked one by one against the leader's key; a slot filled in
   -- by repair is checked whole, and its leader looked for if it was not known
   let r := if s.unchecked then Block.verifyWith shreds (if s.leader.size == 32 then s.leader else candidates) 0 ByteArray.empty ByteArray.empty false
-    else Block.verifyFrom shreds s.leader 0 ByteArray.empty ByteArray.empty true (if s.pre.error == "" then s.pre else Block.Progress.none)
+    else Block.verifyFrom shreds s.leader 0 ByteArray.empty ByteArray.empty true s.pre
   let t1 ← Sys.nowMs
   -- its shreds are no longer needed
   let closed := { s with done := true, data := Array.emptyWithCapacity 0, groups := Array.emptyWithCapacity 0, bytes := 0 }
