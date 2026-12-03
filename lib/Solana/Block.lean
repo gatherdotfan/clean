@@ -109,11 +109,15 @@ structure Progress where
   firstCount : UInt64
   firstMixin : ByteArray
   firstHash : ByteArray
+  /-- the hashes the entries checked so far stand for, every entry's (the first's too), against the bound a
+  block may stand for (`Entry.maxHashes`): counted across the stretches a block is checked in, before any
+  is recomputed, so a leader cannot have more done by cutting its block into more batches -/
+  counted : UInt64
   error : String
   deriving Inhabited
 
 def Progress.none : Progress :=
-  ⟨0, ByteArray.empty, 0, 0, 0, 0, 0, 0, ByteArray.empty, ByteArray.empty, "", 0, ByteArray.empty, ByteArray.empty, ""⟩
+  ⟨0, ByteArray.empty, 0, 0, 0, 0, 0, 0, ByteArray.empty, ByteArray.empty, "", 0, ByteArray.empty, ByteArray.empty, 0, ""⟩
 
 /-- Checks the entries of the data shreds from `st.shreds` up to `upTo` (which must end a batch, or the
 block): each transaction's signatures, the proof of history from `st.hash` on (from the first entry's
@@ -133,6 +137,7 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
   let mut firstCount := st0.firstCount
   let mut firstMixin := st0.firstMixin
   let mut firstHash := st0.firstHash
+  let mut counted := st0.counted
   for batch in batchesIn shreds st0.shreds upTo do
     bytes := bytes + batch.size.toUInt64
     if batch.size >= 13 && Wire.u64 batch 0 == 0 then
@@ -157,6 +162,9 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
      | none => return { st0 with error := s!"the entries after entry {entries} do not parse" }
      | some parsed =>
        for e in parsed do
+         if e.numHashes > Entry.maxHashes - counted then
+           return { st0 with error := s!"entry {entries} takes the block past the {Entry.maxHashes} hashes a slot may stand for" }
+         counted := counted + e.numHashes
          let mut sigs : Array ByteArray := Array.emptyWithCapacity (e.count * 2)
          let mut o := e.start
          for _ in [0:e.count] do
@@ -182,7 +190,7 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
          if e.count == 0 then
            ticks := ticks + 1
   return ⟨upTo, hash, entries, ticks, transactions, signatures, hashes, bytes, parentId, bankHash, producer,
-    firstCount, firstMixin, firstHash, ""⟩
+    firstCount, firstMixin, firstHash, counted, ""⟩
 
 /-- Checks a block. `shreds` are the data shreds of one slot, in order from
 index 0, none missing. `candidates` are the keys the leader may be (back to

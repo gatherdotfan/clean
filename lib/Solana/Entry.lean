@@ -84,10 +84,19 @@ def signatureRoot (signatures : Array ByteArray) : ByteArray := Id.run do
     level := next
   return if h : 0 < level.size then level[0] else ByteArray.empty
 
+/-- The most hashes the entries of one block may stand for, together. A slot has 64 ticks, and the
+entries up to each tick stand for `hashes_per_tick` hashes between them: 62,500 on mainnet since the
+last of the features that raised it, so 4,000,000 a slot (under Alpenglow a block stands for about one
+hash an entry). An entry's count is read from the block before it is hashed, so a count past this
+must be refused before the work, not found wrong after it. -/
+def maxHashes : UInt64 := 4000000
+
 /-- The hash an entry must have, given the hash before it and what its
-transactions mix in (the root of their signatures; empty for an entry with none). -/
+transactions mix in (the root of their signatures; empty for an entry with none).
+Empty, matching no entry, for a count past `maxHashes`, which no block may have. -/
 def expectedWith (previous : ByteArray) (numHashes : UInt64) (mixin : ByteArray) : ByteArray :=
-  if numHashes == 0 && mixin.size == 0 then previous
+  if numHashes > maxHashes then ByteArray.empty
+  else if numHashes == 0 && mixin.size == 0 then previous
   else
     let before := iterate previous (if numHashes == 0 then 0 else numHashes - 1)
     if mixin.size == 0 then Sha256.hash before else Sha256.hash (before ++ mixin)
