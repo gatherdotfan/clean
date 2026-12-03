@@ -1326,7 +1326,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut usLoad : UInt64 := 0
   let mut usRun : UInt64 := 0
   let mut usKeep : UInt64 := 0
-  -- every account this block changes, as it was before the block
+  -- every account this block changes, as it was before the block (its table grows as it fills: a block
+  -- may change more accounts than it first has room for)
   let mut touched : Array Sbpf.Account := Array.emptyWithCapacity 4096
   let mut touchedSlots : Array UInt64 := Array.replicate 65536 0
   -- what each of them added to the lattice hash, where the last block to change it left that on record
@@ -1361,7 +1362,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           changes := changes.push ⟨Features.zkTokenProgram, Features.nativeLoader, 1, "zk_token_proof_program".toUTF8, true⟩
       for a in changes do
         let was ← world.get a.key
-        touchedSlots := Sbpf.accountLink touchedSlots touched was.key touched.size
+        touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
         touched := touched.push was
         touchedHashes := touchedHashes.push (world.hashOf was.key)
         world := world.keep a true
@@ -1393,7 +1394,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         owing := ByteArray.empty
   for a in (opening.push newHashes).push newClock do
     let was ← world.get a.key
-    touchedSlots := Sbpf.accountLink touchedSlots touched was.key touched.size
+    touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
     touched := touched.push was
     touchedHashes := touchedHashes.push (world.hashOf was.key)
     world := world.keep a true
@@ -1719,7 +1720,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       let now := change.2
       if !(same was now) then
         if Sbpf.accountAt touchedSlots touched was.key == Sbpf.notFound then
-          touchedSlots := Sbpf.accountLink touchedSlots touched was.key touched.size
+          touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
           touched := touched.push was
           touchedHashes := touchedHashes.push (world.hashOf was.key)
         world := world.keep now true
@@ -1973,7 +1974,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   for a in closing do
     let was ← world.get a.key
     if Sbpf.accountAt touchedSlots touched a.key == Sbpf.notFound then
-      touchedSlots := Sbpf.accountLink touchedSlots touched a.key touched.size
+      touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched a.key
       touched := touched.push was
       touchedHashes := touchedHashes.push (world.hashOf a.key)
     world := world.keep a true
