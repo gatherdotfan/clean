@@ -2582,9 +2582,16 @@ def main : IO Unit := do
   let mut made : UInt64 := 0
   -- (the last slot led, as on disk: no slot is ever led twice, which would be two blocks for it; the window
   -- the vote service last said was ready, and when that was looked for)
+  -- (no record is a node that never led; one that cannot be read, or is not a slot, stops it: see `Leader.ledOf`)
   let ledFile := s!"{stateDir}/replay/led.bin"
-  let ledBytes ← Sys.readFile ledFile 8
-  let mut led : UInt64 := if ledBytes.size == 8 then Wire.u64 ledBytes 0 else 0
+  let mut led : UInt64 := 0
+  if leading then
+    let (why, ledBytes) ← Sys.readFileOrWhy ledFile 9
+    let (wrong, last) := Leader.ledOf why ledBytes
+    if wrong != "" then
+      fail s!"{ledFile} {wrong}: not leading without the last slot led, which it could lead again"
+      return
+    led := last
   let mut readySeen : UInt64 := 0
   let mut readyAt : UInt64 := 0
   -- ---- with --transactions: those received for the blocks it leads, and when each came (ms)
