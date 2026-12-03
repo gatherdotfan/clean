@@ -994,8 +994,10 @@ Module parse_module(const char *file, const char *src, u64 len) {
       pending_inline = false;
       bool is_alias = params.n == 0 && ((d->type && d->type->kind == N_TYNAME && d->type->name == S("Type")) ||
                                         (!d->type && kw == S("abbrev")));
-      if (kw == S("opaque")) {
-        if (!d->str) fatal_at(file, t->line, t->col, "opaque declaration '%s' needs @[extern \"...\"]", d->name);
+      // `opaque x : T := v` is for Lean's kernel a constant it may not look into, which the official
+      // toolchain runs as v: to leanc, which has no kernel, it is the definition x := v
+      if (kw == S("opaque") && !(!d->str && is_sym(p, ":="))) {
+        if (!d->str) fatal_at(file, t->line, t->col, "opaque declaration '%s' needs @[extern \"...\"] or a value", d->name);
         if (peek(p)->kind != T_EOF && peek(p)->col != 0) skip_command(p);
       } else {
         expect_sym(p, ":=");

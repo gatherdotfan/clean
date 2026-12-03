@@ -125,8 +125,10 @@ def mulHi (a b : UInt64) : UInt64 :=
   ah * bh + ((al * bh) >>> 32) + ((ah * bl) >>> 32) + (mid >>> 32)
 
 /-- What the processor can do, as it reports it (CPUID leaf 7: `ebx` in the low half, `ecx` in the high
-half), with the AVX-512 bits cleared if the operating system does not keep the wide registers. -/
-def cpuBits : UInt64 := 0xFFFFFFFFFFFFFFFF
+half), with the AVX-512 bits cleared if the operating system does not keep the wide registers.
+Opaque, as `compiled` is: leanc puts the processor's own bits in its place, so no proof may rest on this
+value. -/
+opaque cpuBits : UInt64 := 0xFFFFFFFFFFFFFFFF
 
 /-- AVX-512 with its byte, word, doubleword and quadword instructions at every width. -/
 def wide : Bool := cpuBits &&& 0xC0030000 == 0xC0030000
@@ -135,8 +137,10 @@ def wide : Bool := cpuBits &&& 0xC0030000 == 0xC0030000
 def ifma : Bool := wide && cpuBits &&& 0x200000 != 0
 
 /-- Is this machine code made by `leanc`? Code that has a vector form and a portable form takes the vector
-one only when it is (`quick`): interpreted, the definitions below are far slower than the portable form. -/
-def compiled : Bool := false
+one only when it is (`quick`): interpreted, the definitions below are far slower than the portable form.
+Opaque: leanc makes it `true`, the official toolchain runs it as `false`, and Lean's kernel may not look
+into it, so that no proof about code that only runs compiled can rest on that code never running. -/
+opaque compiled : Bool := false
 
 def quick : Bool := compiled && wide
 
