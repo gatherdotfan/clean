@@ -571,21 +571,26 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             logs := logs.push s!"consumption: {budget - units} units remaining"
           else if id == sysMemcpy || id == sysMemmove then
             units := units + memCost a3
-            input := grownFor input a1 a3
-            let dest := writable p input a1 a3
-            stackHigh := max stackHigh (stackReach dest (a3).toNat)
-            if !(Wire.ok dest) then
-              let (how, code, what) := refusal input a1 a3.toNat true
-              status := how
-              r0 := code
-              detail := what
-            else match readBytes p mem input a2 a3 with
-            | none =>
-              let (how, code, what) := refusal input a2 a3.toNat false
-              status := how
-              r0 := code
-              detail := what
-            | some bytes => mem := bytes.copySlice 0 mem dest bytes.size
+            if id == sysMemcpy && units <= budget && overlaps a2 a3 a1 a3 then
+              -- Agave's memcpy refuses source and destination that overlap (memmove is for that)
+              status := runtimeError
+              detail := "ProgramFailedToComplete"
+            else
+              input := grownFor input a1 a3
+              let dest := writable p input a1 a3
+              stackHigh := max stackHigh (stackReach dest (a3).toNat)
+              if !(Wire.ok dest) then
+                let (how, code, what) := refusal input a1 a3.toNat true
+                status := how
+                r0 := code
+                detail := what
+              else match readBytes p mem input a2 a3 with
+              | none =>
+                let (how, code, what) := refusal input a2 a3.toNat false
+                status := how
+                r0 := code
+                detail := what
+              | some bytes => mem := bytes.copySlice 0 mem dest bytes.size
           else if id == sysMemset then
             units := units + memCost a3
             input := grownFor input a1 a3
@@ -995,17 +1000,22 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             if returnData.size > 32 then
               let payload := returnData.extract 32 returnData.size
               let n := if a2 < payload.size.toUInt64 then a2 else payload.size.toUInt64
-              units := units + (n + 32) / 250
-              let dest := writable p input a1 n
-              stackHigh := max stackHigh (stackReach dest (n).toNat)
-              let idDest := writable p input a3 32
-              stackHigh := max stackHigh (stackReach idDest 32)
-              if Wire.ok dest && Wire.ok idDest then
-                mem := (payload.extract 0 n.toNat).copySlice 0 mem dest n.toNat
-                mem := (returnData.extract 0 32).copySlice 0 mem idDest 32
-                result := payload.size.toUInt64
-              else
-                status := accessViolation
+              -- (asked for no bytes, Agave copies nothing, the program id included, and checks nothing)
+              if n != 0 then
+                units := units + (n + 32) / 250
+                let dest := writable p input a1 n
+                stackHigh := max stackHigh (stackReach dest (n).toNat)
+                let idDest := writable p input a3 32
+                stackHigh := max stackHigh (stackReach idDest 32)
+                if !(Wire.ok dest && Wire.ok idDest) then
+                  status := accessViolation
+                else if overlaps a1 n a3 32 then
+                  status := runtimeError
+                  detail := "ProgramFailedToComplete"
+                else
+                  mem := (payload.extract 0 n.toNat).copySlice 0 mem dest n.toNat
+                  mem := (returnData.extract 0 32).copySlice 0 mem idDest 32
+              result := payload.size.toUInt64
           else if id == sysLogData then
             -- binary data for whoever reads the logs (Anchor's events): a1 points at (address, length) pairs
             -- in Agave's order: 100 units; the (address, length) pairs must be readable; 100 units for each;
@@ -1083,7 +1093,11 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
                 stackHigh := max stackHigh (stackReach dataAt (frame.data.size.toUInt64).toNat)
                 let metasAt := writable p input a5 (34 * frame.metas.size).toUInt64
                 stackHigh := max stackHigh (stackReach metasAt ((34 * frame.metas.size).toUInt64).toNat)
-                if Wire.ok idAt && Wire.ok dataAt && Wire.ok metasAt then
+                if Wire.ok idAt && Wire.ok dataAt && Wire.ok metasAt &&
+                    anyOverlap #[(a3, 32), (a4, frame.data.size.toUInt64), (a5, (34 * frame.metas.size).toUInt64), (a2, 16)] then
+                  status := runtimeError
+                  detail := "ProgramFailedToComplete"
+                else if Wire.ok idAt && Wire.ok dataAt && Wire.ok metasAt then
                   mem := frame.program.copySlice 0 mem idAt 32
                   mem := frame.data.copySlice 0 mem dataAt frame.data.size
                   -- each account: its address, whether it signs, whether it is writable
@@ -1129,7 +1143,10 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
                 stackHigh := max stackHigh (stackReach dest 32)
                 let bumpDest := if id == sysFindAddress then writable p input a5 1 else 0
                 stackHigh := max stackHigh (if id == sysFindAddress then stackReach bumpDest 1 else 0)
-                if Wire.ok dest && Wire.ok bumpDest then
+                if Wire.ok dest && Wire.ok bumpDest && id == sysFindAddress && overlaps a4 32 a5 1 then
+                  status := runtimeError
+                  detail := "ProgramFailedToComplete"
+                else if Wire.ok dest && Wire.ok bumpDest then
                   mem := address.copySlice 0 mem dest 32
                   if id == sysFindAddress then
                     mem := storeAt mem bumpDest 1 bump
