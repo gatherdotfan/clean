@@ -1,0 +1,162 @@
+import Solana.Bank
+import Encoding.Hex
+
+/-! The verifier: what the loader checks in a program's instructions before it
+deploys it.
+
+Each case is a program that works (counter.so for sBPF v0, the sysvar probe
+for v1, v2 and v3) with a few instructions replaced: by an opcode the
+version does not have, a jump out of the code or into the second slot of a
+64-bit constant, a quotient by the constant 0, a shift too far, a byte swap of
+no width, a write to r10, a register above 10, a call through a register that
+is none. Agave refuses to deploy each of them. A few cases change instructions
+in ways the verifier allows, and those programs deploy. An upgrade is checked
+the same way.
+
+`tests/oracle` runs the same transactions on Agave (`oracle verifier`), from
+the same table; `make oracle` requires the two reports to be identical. -/
+
+def key (name : String) : ByteArray := Sha256.hash name.toUTF8
+def u64le (v : UInt64) : ByteArray := Wire.putU64 (ByteArray.emptyWithCapacity 8) v
+def address (text : String) : ByteArray := Base58.decode text
+
+def system : ByteArray := Sbpf.systemProgram
+def loader : ByteArray := Sbpf.loaderId
+def rent : ByteArray := address "SysvarRent111111111111111111111111111111111"
+def clock : ByteArray := address "SysvarC1ock11111111111111111111111111111111"
+
+def w (k : ByteArray) : Tx.Key := ⟨k, false, true⟩
+def ws (k : ByteArray) : Tx.Key := ⟨k, true, true⟩
+def r (k : ByteArray) : Tx.Key := ⟨k, false, false⟩
+def rs (k : ByteArray) : Tx.Key := ⟨k, true, false⟩
+
+def tagged (program : ByteArray) (tag : UInt64) (fields : ByteArray) (accounts : Array Tx.Key) : Tx.Instruction :=
+  ⟨program, accounts, Wire.putU32 ByteArray.empty tag ++ fields⟩
+
+def createAccount (source fresh : ByteArray) (lamports space : UInt64) (owner : ByteArray) : Tx.Instruction :=
+  tagged system 0 (u64le lamports ++ u64le space ++ owner) #[ws source, ws fresh]
+
+def send (label : String) (bank : Bank.Bank) (tx : Tx.Transaction) : IO Bank.Bank := do
+  let result := bank.process (Tx.parse tx.serialize) true
+  IO.println s!"{label}: {if result.error == "" then "success" else result.error}, fee {result.fee}, {result.units} units"
+  IO.println s!"  signature {Base58.encode tx.signatures[0]!}"
+  for line in result.logs do
+    IO.println s!"  log: {line}"
+  let payer := Ed25519.publicKey (key "payer")
+  let alice := Ed25519.publicKey (key "alice")
+  IO.println s!"  payer {(result.bank.get payer).lamports}, alice {(result.bank.get alice).lamports}"
+  return result.bank
+
+/-- A transaction paid for by the usual payer and signed by it and by the holders of `seeds`. -/
+def signed (label : String) (bank : Bank.Bank) (seeds : Array ByteArray) (instructions : Array Tx.Instruction) : IO Bank.Bank :=
+  send label bank (Tx.sign (Tx.compile (Ed25519.publicKey (key "payer")) instructions bank.blockhash) (seeds.push (key "payer")))
+
+def showAccount (bank : Bank.Bank) (name : String) (k : ByteArray) : IO Unit := do
+  let a := bank.get k
+  if a.lamports == 0 then
+    IO.println s!"  {name}: no such account"
+  else
+    IO.println s!"  {name}: {a.lamports} lamports, {a.data.size} bytes, owner {Base58.encode a.owner}, data {Base58.encode (Sha256.hash a.data)}"
+
+/-- A change to a program: which file, what it is, and the instructions put in (slot, eight bytes). The same
+table is in tests/oracle/src/main.rs. -/
+structure Case where
+  file : Nat
+  what : String
+  changes : Array (Nat × String)
+
+def cases : Array Case := #[
+  ⟨0, "an opcode that is no instruction", #[(0, "0600000000000000")]⟩,
+  ⟨0, "a 32-bit jump, which v0 does not have", #[(0, "1600000000000000")]⟩,
+  ⟨0, "a v2 load in v0", #[(0, "8c00000000000000")]⟩,
+  ⟨0, "an upper half, which v0 does not have", #[(0, "f700000000000000")]⟩,
+  ⟨0, "a jump past the end", #[(0, "0500c80000000000")]⟩,
+  ⟨0, "a jump before the start", #[(0, "0500feff00000000")]⟩,
+  ⟨0, "a jump into the second slot of a constant", #[(60, "0500010000000000")]⟩,
+  ⟨0, "a constant without its second slot", #[(0, "1800000000000000")]⟩,
+  ⟨0, "a constant in the last slot", #[(114, "1800000000000000")]⟩,
+  ⟨0, "a division by the constant 0", #[(0, "3700000000000000")]⟩,
+  ⟨0, "a 32-bit remainder by the constant 0", #[(0, "9400000000000000")]⟩,
+  ⟨0, "a shift by 64", #[(0, "6700000040000000")]⟩,
+  ⟨0, "a 32-bit shift by 32", #[(0, "7400000020000000")]⟩,
+  ⟨0, "a shift by a negative constant", #[(0, "c7000000ffffffff")]⟩,
+  ⟨0, "a byte swap 8 bits wide", #[(0, "dc00000008000000")]⟩,
+  ⟨0, "a move into r10", #[(0, "bf0a000000000000")]⟩,
+  ⟨0, "r10 moved down by 64, in v0", #[(0, "070a0000c0ffffff")]⟩,
+  ⟨0, "register 11 written", #[(0, "b70b000000000000")]⟩,
+  ⟨0, "register 11 read", #[(0, "bfb0000000000000")]⟩,
+  ⟨0, "a call through register 10", #[(0, "8d0000000a000000")]⟩,
+  ⟨0, "a call through a negative register", #[(0, "8d000000ffffffff")]⟩,
+  ⟨0, "allowed: a store through r10, a call through r9, a shift by 63, a swap, a negation, jumps to itself and to the end",
+    #[(0, "7b1af8ff00000000"), (1, "8d00000009000000"), (2, "670000003f000000"), (3, "d400000010000000"),
+      (4, "8700000000000000"), (5, "0500ffff00000000"), (6, "05006b0000000000")]⟩,
+  ⟨1, "allowed in v1: r10 moved down by 64", #[(3, "070a0000c0ffffff")]⟩,
+  ⟨1, "v1: r10 moved by 8", #[(3, "070a0000f8ffffff")]⟩,
+  ⟨1, "v1: r10 moved by a subtraction", #[(3, "170a000040000000")]⟩,
+  ⟨2, "v2: a constant in two slots", #[(3, "1800000000000000"), (4, "0000000000000000")]⟩,
+  ⟨2, "v2: a load as v0 writes it", #[(3, "6100000000000000")]⟩,
+  ⟨2, "v2: a 32-bit product with a constant", #[(3, "2400000003000000")]⟩,
+  ⟨2, "v2: an unsigned quotient by the constant 0", #[(3, "5600000000000000")]⟩,
+  ⟨2, "v2: a little-endian swap", #[(3, "d400000010000000")]⟩,
+  ⟨2, "v2: a call through register 10", #[(3, "8da0000000000000")]⟩,
+  ⟨2, "allowed in v2: a store, a load, a call through r9, an upper half, a store through r10",
+    #[(3, "8700000000000000"), (4, "8c00000000000000"), (5, "8d90000000000000"), (6, "f700000001000000"),
+      (7, "9f1af8ff00000000")]⟩,
+  ⟨3, "v3: a call through register 10", #[(6, "8d0a000000000000")]⟩,
+  ⟨3, "v3: r10 moved down by 64", #[(6, "070a0000c0ffffff")]⟩,
+  ⟨3, "v3: a product as v2 writes it", #[(6, "8600000003000000")]⟩,
+  ⟨3, "v3: a 32-bit jump past the end", #[(6, "1600ff7f00000000")]⟩,
+  ⟨3, "allowed in v3: a 32-bit jump, a call through r9", #[(6, "1600000000000000"), (7, "8d09000000000000")]⟩]
+
+/-- Where each file's instructions begin. -/
+def textAt : Array Nat := #[120, 288, 288, 3144]
+
+/-- `code` with the eight bytes `word` (hex) at instruction `slot` of the text that begins at `start`. -/
+def patch (code : ByteArray) (start slot : Nat) (word : String) : ByteArray :=
+  (Hex.decode word).copySlice 0 code (start + 8 * slot) 8
+
+/-- A buffer holding `code`, written in place (the upload itself is tested in tests/builtins.lean). -/
+def bufferWith (bank : Bank.Bank) (name : String) (code : ByteArray) : Bank.Bank × ByteArray :=
+  let payer := Ed25519.publicKey (key "payer")
+  let buffer := key name
+  let data := Wire.putU32 ByteArray.empty 1 ++ (ByteArray.empty.push 1) ++ payer ++ code
+  (bank.set ⟨buffer, loader, (128 + data.size).toUInt64 * 6960, data, false⟩, buffer)
+
+def deploy (bank0 : Bank.Bank) (label name : String) (code : ByteArray) : IO (Bank.Bank × ByteArray × ByteArray) := do
+  let payer := Ed25519.publicKey (key "payer")
+  let (bank, buffer) := bufferWith bank0 s!"buffer for {name}" code
+  let program := Ed25519.publicKey (key name)
+  let (programData, _) := Sbpf.findProgramAddress #[program] loader
+  let after ← signed label bank #[key name] #[createAccount payer program 1141440 36 loader,
+    tagged loader 2 (u64le code.size.toUInt64) #[ws payer, w programData, w program, w buffer, r rent, r clock, r system, rs payer]]
+  return (after, program, programData)
+
+def main : IO Unit := do
+  let payer := Ed25519.publicKey (key "payer")
+  let alice := Ed25519.publicKey (key "alice")
+  let blockhash := address "CmpNeggWJ4JaWJeJ8YKN1Zypmk7uvQq3PECGUCAEMbky"
+  let mut bank := (Bank.create ⟨0, 0, 0, 0, 0⟩).withBlockhash blockhash
+  bank := bank.set ⟨payer, system, 1000000000000, ByteArray.empty, false⟩
+  bank := bank.set ⟨alice, system, 2000000000, ByteArray.empty, false⟩
+  IO.println s!"blockhash {Base58.encode blockhash}"
+  let mut codes : Array ByteArray := Array.emptyWithCapacity 4
+  for file in #["tests/programs/counter.so", "tests/programs/sysvar_probe_v1.so", "tests/programs/sysvar_probe_v2.so",
+      "tests/programs/sysvar_probe_v3.so"] do
+    codes := codes.push (← IO.FS.readBinFile file)
+  let mut n := 0
+  for c in cases do
+    let mut code := codes[c.file]!
+    for change in c.changes do
+      code := patch code textAt[c.file]! change.1 change.2
+    let deployed ← deploy bank s!"deploy {c.what}" s!"program {n}" code
+    bank := deployed.1
+    n := n + 1
+  -- an upgrade is checked the same way
+  let deployed ← deploy bank "deploy counter.so as it is" "the upgraded program" codes[0]!
+  let program := deployed.2.1
+  let programData := deployed.2.2
+  bank := deployed.1.withClock ⟨2, 0, 0, 0, 0⟩
+  let (withBuffer, buffer) := bufferWith bank "a bad upgrade" (patch codes[0]! textAt[0]! 0 "0600000000000000")
+  bank ← signed "upgrade it to an opcode that is no instruction" withBuffer (Array.emptyWithCapacity 0) #[tagged loader 3 ByteArray.empty
+    #[w programData, w program, w buffer, w payer, r rent, r clock, rs payer]]
+  showAccount bank "program data" programData

@@ -252,6 +252,138 @@ def tidyWords (code : Array UInt64) : Bool := Id.run do
 def Program.failed (elf : ByteArray) (why : String) : Program :=
   ⟨elf, 0, 0, 0, 0, 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, why, 32768, 0, 0, 0, 1, 0, false, 0, Array.emptyWithCapacity 0, false, 0, ByteArray.empty, 0⟩
 
+-- ----------------------------------------------------------------- the verifier
+--
+-- Before a program is deployed, and whenever one is loaded from its account,
+-- Agave checks its instructions (`RequisiteVerifier` of solana-sbpf 0.23) and
+-- refuses the program if one fails. What each opcode must satisfy:
+-- 0, it is not an instruction of the version; 1, nothing more; 2, nothing more,
+-- and it is a store (so it may name r10, the address it writes through);
+-- 3, its second slot has opcode 0 (a 64-bit constant); 4, its constant is not 0
+-- (a quotient or remainder); 5 and 6, its constant shift is below 32 or 64;
+-- 7, its width is 16, 32 or 64 (a byte swap); 8, it jumps inside the code and
+-- not into a constant's second slot; 9, it calls through register 0 to 9.
+
+/-- The rule for a 32-bit arithmetic opcode (class 4; v2 puts its loads here). -/
+def rule32 (op : UInt64) (reg v2 : Bool) : Nat :=
+  if op == 0x00 || op == 0x10 || op == 0x40 || op == 0x50 || op == 0xa0 || op == 0xb0 then 1
+  else if op == 0x60 || op == 0x70 || op == 0xc0 then (if reg then 1 else 5)
+  else if op == 0x20 then (if v2 then (if reg then 1 else 0) else 1)
+  else if op == 0x30 || op == 0x90 then (if v2 then (if reg then 1 else 0) else if reg then 1 else 4)
+  else if op == 0x80 then (if v2 then (if reg then 1 else 0) else if reg then 0 else 1)
+  else if op == 0xd0 then (if reg || !v2 then 7 else 0)
+  else 0
+
+/-- The rule for a 64-bit arithmetic opcode (class 7; v2 puts its stores here). -/
+def rule64 (op : UInt64) (reg v2 : Bool) : Nat :=
+  if op == 0x00 || op == 0x10 || op == 0x40 || op == 0x50 || op == 0xa0 || op == 0xb0 then 1
+  else if op == 0x60 || op == 0x70 || op == 0xc0 then (if reg then 1 else 6)
+  else if op == 0x20 || op == 0x30 || op == 0x80 || op == 0x90 then
+    if v2 then 2
+    else if op == 0x20 then 1
+    else if op == 0x80 then (if reg then 0 else 1)
+    else if reg then 1 else 4
+  else if op == 0xf0 then (if v2 && !reg then 1 else 0)
+  else 0
+
+/-- The rule for a jump, a call or an exit (class 5). -/
+def ruleJump (opc op : UInt64) : Nat :=
+  if opc == 0x05 then 8
+  else if opc == 0x85 || opc == 0x95 then 1
+  else if opc == 0x8d then 9
+  else if op == 0x00 || op == 0x80 || op == 0x90 || op == 0xe0 || op == 0xf0 then 0
+  else 8
+
+/-- The rule for class 6: v2's products and quotients, v3's 32-bit jumps, nothing before. -/
+def ruleSix (op : UInt64) (reg : Bool) (version : Nat) : Nat :=
+  if version == 2 then
+    if op == 0x80 || op == 0x90 || op == 0x30 || op == 0xb0 then 1
+    else if op == 0x40 || op == 0x50 || op == 0x60 || op == 0x70 || op == 0xc0 || op == 0xd0 || op == 0xe0
+      || op == 0xf0 then (if reg then 1 else 4)
+    else 0
+  else if version >= 3 then
+    if op == 0x00 || op == 0x80 || op == 0x90 || op == 0xe0 || op == 0xf0 then 0 else 8
+  else 0
+
+/-- What the verifier asks of opcode `opc` under sBPF `version` (the numbers above). -/
+def opcodeRule (opc : UInt64) (version : Nat) : Nat :=
+  let v2 := version == 2
+  let cls := opc &&& 7
+  let op := opc &&& 0xf0
+  let reg := opc &&& 8 != 0
+  if cls == 0 then (if opc == 0x18 && !v2 then 3 else 0)
+  else if cls == 1 || cls == 2 || cls == 3 then
+    -- the loads and stores of v0, v1 and v3
+    if v2 || opc &&& 0xe0 != 0x60 then 0 else if cls == 1 then 1 else 2
+  else if cls == 4 then rule32 op reg v2
+  else if cls == 5 then ruleJump opc op
+  else if cls == 6 then ruleSix op reg version
+  else rule64 op reg v2
+
+/-- Agave's check of a program's instructions: "" if they pass, else the first that does not, and why. -/
+def verifyCode (code : Array UInt64) (version : Nat) : String := Id.run do
+  if code.size == 0 then
+    return "no instructions"
+  -- (v1 and v2 let a function move r10, the frame pointer, by a multiple of 64)
+  let bump := version == 1 || version == 2
+  let mut second := false
+  for hi : i in [0:code.size] do
+    if second then
+      second := false
+    else
+      let word := code[i]'(hi.upper)
+      let opc := word &&& 0xff
+      let dst := (word >>> 8) &&& 15
+      let src := (word >>> 12) &&& 15
+      let imm := word >>> 32
+      let rule := opcodeRule opc version
+      if rule == 0 then
+        return s!"unknown opcode {opc} at instruction {i}"
+      if rule == 3 then
+        if h : i + 1 < code.size then
+          if code[i + 1] &&& 0xff != 0 then
+            return s!"a 64-bit constant without its second slot at instruction {i}"
+        else
+          return "a 64-bit constant in the last slot"
+        second := true
+      else if rule == 4 && imm == 0 then
+        return s!"division by the constant 0 at instruction {i}"
+      else if (rule == 5 && imm >= 32) || (rule == 6 && imm >= 64) then
+        return s!"a shift out of range at instruction {i}"
+      else if rule == 7 && imm != 16 && imm != 32 && imm != 64 then
+        return s!"a byte swap of an unsupported width at instruction {i}"
+      else if rule == 8 then
+        -- the target: i + 1 + the offset, a signed 16-bit number
+        let off := ((word >>> 16) &&& 0xffff).toNat
+        let reach := i + 1 + off
+        let target := if off >= 0x8000 then reach - 0x10000 else reach
+        if (off >= 0x8000 && reach < 0x10000) || target >= code.size then
+          return s!"a jump out of the code at instruction {i}"
+        if h : target < code.size then
+          if code[target] &&& 0xff == 0 then
+            return s!"a jump into the second slot of a 64-bit constant at instruction {i}"
+      else if rule == 9 then
+        -- the register is named by the constant, as the source in v2, as the destination from v3
+        let named := if version == 2 then src else if version >= 3 then dst else imm
+        if named >= 10 then
+          return s!"a call through an invalid register at instruction {i}"
+      else if opc == 0x07 && dst == 10 && bump && imm &&& 63 != 0 then
+        return s!"the frame pointer moved by other than a multiple of 64 at instruction {i}"
+      if src > 10 then
+        return s!"an invalid source register at instruction {i}"
+      if dst == 10 && rule != 2 && !(bump && opc == 0x07) then
+        return s!"a write to r10 at instruction {i}"
+      if dst > 10 then
+        return s!"an invalid destination register at instruction {i}"
+  return ""
+
+/-- `p`, unless the verifier refuses its instructions (`verifyCode`): then a program that failed to load. -/
+def Program.verified (p : Program) : Program :=
+  if p.error != "" then p
+  else
+    let why := verifyCode p.code p.version
+    if why == "" then p else Program.failed p.elf why
+
 /-- Where a section sits in the file, and the address it asks for. Size 0 means "absent". -/
 structure Section where
   off : Nat

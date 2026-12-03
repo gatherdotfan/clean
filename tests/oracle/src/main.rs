@@ -712,6 +712,109 @@ fn builtins(counter_so: &str, noop_so: &str) {
     chain.signed("an instruction for the old loader", &[], &[Instruction { program_id: address!("BPFLoader2111111111111111111111111111111111"), accounts: vec![], data: vec![0, 0, 0, 0] }]);
 }
 
+// ------------------------------------------------------------ the verifier
+
+/// Programs the loader must refuse to deploy, and some it must accept: the four files given (counter.so for
+/// sBPF v0, then the sysvar probe for v1, v2 and v3) with a few instructions replaced. Each change is (file,
+/// what it is, and the instructions put in, as slot and eight bytes). The same table is in tests/verifier.lean.
+const VERIFIER_CASES: &[(usize, &str, &[(usize, &str)])] = &[
+    (0, "an opcode that is no instruction", &[(0, "0600000000000000")]),
+    (0, "a 32-bit jump, which v0 does not have", &[(0, "1600000000000000")]),
+    (0, "a v2 load in v0", &[(0, "8c00000000000000")]),
+    (0, "an upper half, which v0 does not have", &[(0, "f700000000000000")]),
+    (0, "a jump past the end", &[(0, "0500c80000000000")]),
+    (0, "a jump before the start", &[(0, "0500feff00000000")]),
+    (0, "a jump into the second slot of a constant", &[(60, "0500010000000000")]),
+    (0, "a constant without its second slot", &[(0, "1800000000000000")]),
+    (0, "a constant in the last slot", &[(114, "1800000000000000")]),
+    (0, "a division by the constant 0", &[(0, "3700000000000000")]),
+    (0, "a 32-bit remainder by the constant 0", &[(0, "9400000000000000")]),
+    (0, "a shift by 64", &[(0, "6700000040000000")]),
+    (0, "a 32-bit shift by 32", &[(0, "7400000020000000")]),
+    (0, "a shift by a negative constant", &[(0, "c7000000ffffffff")]),
+    (0, "a byte swap 8 bits wide", &[(0, "dc00000008000000")]),
+    (0, "a move into r10", &[(0, "bf0a000000000000")]),
+    (0, "r10 moved down by 64, in v0", &[(0, "070a0000c0ffffff")]),
+    (0, "register 11 written", &[(0, "b70b000000000000")]),
+    (0, "register 11 read", &[(0, "bfb0000000000000")]),
+    (0, "a call through register 10", &[(0, "8d0000000a000000")]),
+    (0, "a call through a negative register", &[(0, "8d000000ffffffff")]),
+    (0, "allowed: a store through r10, a call through r9, a shift by 63, a swap, a negation, jumps to itself and to the end",
+        &[(0, "7b1af8ff00000000"), (1, "8d00000009000000"), (2, "670000003f000000"), (3, "d400000010000000"),
+          (4, "8700000000000000"), (5, "0500ffff00000000"), (6, "05006b0000000000")]),
+    (1, "allowed in v1: r10 moved down by 64", &[(3, "070a0000c0ffffff")]),
+    (1, "v1: r10 moved by 8", &[(3, "070a0000f8ffffff")]),
+    (1, "v1: r10 moved by a subtraction", &[(3, "170a000040000000")]),
+    (2, "v2: a constant in two slots", &[(3, "1800000000000000"), (4, "0000000000000000")]),
+    (2, "v2: a load as v0 writes it", &[(3, "6100000000000000")]),
+    (2, "v2: a 32-bit product with a constant", &[(3, "2400000003000000")]),
+    (2, "v2: an unsigned quotient by the constant 0", &[(3, "5600000000000000")]),
+    (2, "v2: a little-endian swap", &[(3, "d400000010000000")]),
+    (2, "v2: a call through register 10", &[(3, "8da0000000000000")]),
+    (2, "allowed in v2: a store, a load, a call through r9, an upper half, a store through r10",
+        &[(3, "8700000000000000"), (4, "8c00000000000000"), (5, "8d90000000000000"), (6, "f700000001000000"),
+          (7, "9f1af8ff00000000")]),
+    (3, "v3: a call through register 10", &[(6, "8d0a000000000000")]),
+    (3, "v3: r10 moved down by 64", &[(6, "070a0000c0ffffff")]),
+    (3, "v3: a product as v2 writes it", &[(6, "8600000003000000")]),
+    (3, "v3: a 32-bit jump past the end", &[(6, "1600ff7f00000000")]),
+    (3, "allowed in v3: a 32-bit jump, a call through r9", &[(6, "1600000000000000"), (7, "8d09000000000000")]),
+];
+
+/// Where each file's instructions begin.
+const VERIFIER_TEXT: [usize; 4] = [120, 288, 288, 3144];
+
+fn verifier(files: &[String]) {
+    let mut svm = LiteSVM::new();
+    let wallet = |lamports| Account { lamports, owner: SYSTEM, ..Default::default() };
+    let payer_keys = Keypair::new_from_array(hash("payer"));
+    let alice_keys = Keypair::new_from_array(hash("alice"));
+    // (the newer LiteSVM starts at a slot near mainnet's, which a deployed program's data records)
+    svm.warp_to_slot(0);
+    svm.set_account(payer_keys.pubkey(), wallet(1_000_000_000_000)).unwrap();
+    svm.set_account(alice_keys.pubkey(), wallet(2_000_000_000)).unwrap();
+    println!("blockhash {}", svm.latest_blockhash());
+    let mut chain = Chain { svm, payer: payer_keys, alice: alice_keys };
+    let payer = chain.payer.pubkey();
+    let codes: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    // a buffer holding `code`, written in place (the upload itself is tested in `builtins`)
+    let buffer_with = |chain: &mut Chain, name: &str, code: &[u8]| {
+        let buffer = Address::new_from_array(hash(name));
+        let data = [&1u32.to_le_bytes()[..], &[1], payer.as_ref(), code].concat();
+        let lamports = (128 + data.len() as u64) * 6960;
+        chain.svm.set_account(buffer, Account { lamports, data, owner: LOADER, ..Default::default() }).unwrap();
+        buffer
+    };
+    let deploy = |chain: &mut Chain, label: &str, name: &str, code: &[u8]| {
+        let buffer = buffer_with(chain, &format!("buffer for {name}"), code);
+        let program_keys = Keypair::new_from_array(hash(name));
+        let program = program_keys.pubkey();
+        let (program_data, _) = Address::find_program_address(&[program.as_ref()], &LOADER);
+        chain.signed(label, &[&program_keys], &[create_account(&payer, &program, 1_141_440, 36, &LOADER),
+            tagged(LOADER, 2, &[&(code.len() as u64).to_le_bytes()], vec![ws(payer), w(program_data), w(program), w(buffer),
+                r(RENT), r(CLOCK), r(SYSTEM), rs(payer)])]);
+        (program, program_data)
+    };
+    for (n, (file, what, changes)) in VERIFIER_CASES.iter().enumerate() {
+        let mut code = codes[*file].clone();
+        for (slot, word) in changes.iter() {
+            for k in 0..8 {
+                code[VERIFIER_TEXT[*file] + 8 * slot + k] = u8::from_str_radix(&word[2 * k..2 * k + 2], 16).unwrap();
+            }
+        }
+        deploy(&mut chain, &format!("deploy {what}"), &format!("program {n}"), &code);
+    }
+    // an upgrade is checked the same way
+    let (program, program_data) = deploy(&mut chain, "deploy counter.so as it is", "the upgraded program", &codes[0]);
+    chain.svm.warp_to_slot(2);
+    let mut bad = codes[0].clone();
+    bad[VERIFIER_TEXT[0]..VERIFIER_TEXT[0] + 8].copy_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+    let buffer = buffer_with(&mut chain, "a bad upgrade", &bad);
+    chain.signed("upgrade it to an opcode that is no instruction", &[], &[tagged(LOADER, 3, &[],
+        vec![w(program_data), w(program), w(buffer), w(payer), r(RENT), r(CLOCK), rs(payer)])]);
+    chain.show("program data", &program_data);
+}
+
 /// The report of tests/bls.lean, from blstrs: points, signatures, and when a certificate proves a block final.
 #[cfg(feature = "bls")]
 mod bls {
@@ -1332,6 +1435,7 @@ fn main() {
         Some("zkproof") if args.len() == 3 => zk::run(&args[2]),
         Some("versions") if args.len() >= 3 => versions(&args[2..]),
         Some("builtins") if args.len() == 4 => builtins(&args[2], &args[3]),
+        Some("verifier") if args.len() == 6 => verifier(&args[2..]),
         Some("anchor") if args.len() >= 3 => args[2..].iter().for_each(|file| anchor(file)),
         Some("transaction") if args.len() == 4 => transaction(&args[2], &args[3]),
         Some("syscalls") if args.len() == 3 => syscalls(&args[2]),
