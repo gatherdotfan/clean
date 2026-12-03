@@ -60,6 +60,8 @@ def fullInflation : Nat := 0
 def blake3 : Nat := 1
 def zkToken : Nat := 2
 def bigModExp : Nat := 6
+/-- a transaction may lock 128 accounts, not 64 (Agave's `increase_tx_account_lock_limit`) -/
+def moreAccountLocks : Nat := 5
 def remainingUnits : Nat := 8
 def v3Only : Nat := 18
 def cpiNesting8 : Nat := 20
@@ -70,6 +72,9 @@ def revenueSharing : Nat := 25
 def accountPointers : Nat := 27
 def sha512 : Nat := 28
 def rent6960 : Nat := 29
+/-- a transaction naming a recent blockhash whose fee payer cannot pay is a no-op, not refused
+(SIMD-0290, Agave's `relax_fee_payer_constraint`) -/
+def relaxFeePayer : Nat := 31
 def doubleDisinflation : Nat := 32
 def inertStakes : Nat := 33
 def programDataLength : Nat := 34
