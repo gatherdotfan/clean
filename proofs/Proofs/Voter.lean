@@ -670,7 +670,10 @@ theorem forIn_value {α β : Type} (P : β → Prop) (l : List α) (init : β) (
     | yield c => exact ih c h1
 
 theorem keeps_notarFallback (st : State) (b : Block) : Keeps st (st.notarFallback b) := by
-  unfold State.notarFallback; dsimp only
+  unfold State.notarFallback
+  split
+  · exact keeps_refl _
+  dsimp only
   refine keeps_trans (keeps_skipWindow st b.slot) ?_
   split
   · exact keeps_refl _
