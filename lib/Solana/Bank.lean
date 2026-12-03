@@ -335,17 +335,27 @@ def verifyEd25519 (datas : Array ByteArray) (current : Nat) : UInt64 := Id.run d
   let count := (data[0]'(by omega)).toNat
   if (count == 0 && data.size > 2) || data.size < 2 + 14 * count then
     return 5
+  -- Agave checks each signature in this order, and the first failure is the
+  -- error: the signature's place, its last byte (the top three bits of `s`
+  -- must be clear), the key's place, the key, the message's place, and only
+  -- then the signature itself.
   for k in [0:count] do
     let o := 2 + 14 * k
-    match precompileSlice datas current (Wire.u16 data (o + 2)) (Wire.u16 data o) 64,
-        precompileSlice datas current (Wire.u16 data (o + 6)) (Wire.u16 data (o + 4)) 32,
-        precompileSlice datas current (Wire.u16 data (o + 12)) (Wire.u16 data (o + 8)) (Wire.u16 data (o + 10)) with
-    | some signature, some key, some message =>
-      if (Ed25519.Point.decode key).isNone then
-        return 1
-      if !(Ed25519.verify key signature message) then
+    match precompileSlice datas current (Wire.u16 data (o + 2)) (Wire.u16 data o) 64 with
+    | none => return 4
+    | some signature =>
+      if Wire.u8 signature 63 &&& 0xE0 != 0 then
         return 3
-    | _, _, _ => return 4
+      match precompileSlice datas current (Wire.u16 data (o + 6)) (Wire.u16 data (o + 4)) 32 with
+      | none => return 4
+      | some key =>
+        if (Ed25519.Point.decode key).isNone then
+          return 1
+        match precompileSlice datas current (Wire.u16 data (o + 12)) (Wire.u16 data (o + 8)) (Wire.u16 data (o + 10)) with
+        | none => return 4
+        | some message =>
+          if !(Ed25519.verify key signature message) then
+            return 3
   return 0
 
 /-- One P-256 signature: 0 if it is valid, otherwise 1 + the program's error code. -/

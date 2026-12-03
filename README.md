@@ -770,7 +770,7 @@ account      FPP21sbqhr2LPjSnJkw5NBetPubeFG4PsQFBxHj8noTq              0 →  1,
 
 **The Ed25519 program** is the one built-in program that is not accounting: its instruction lists signatures for the runtime to check, so a program can require "a message signed by this key" and find the proof in the transaction's instructions rather than pay to verify it in bytecode. It costs a signature's fee and no compute units.
 
-**Checked against Agave, again.** [`tests/transaction.lean`](tests/transaction.lean) builds twenty transactions, signs them with real keys, and applies them; [`tests/oracle`](tests/oracle/src/main.rs) builds the same twenty with Solana's SDK and applies them on Agave's runtime. `make oracle` requires the reports to be identical. They start with each transaction's signature, so the two sides also agree on every byte that was signed.
+**Checked against Agave, again.** [`tests/transaction.lean`](tests/transaction.lean) builds twenty-three transactions, signs them with real keys, and applies them; [`tests/oracle`](tests/oracle/src/main.rs) builds the same twenty-three with Solana's SDK and applies them on Agave's runtime. `make oracle` requires the reports to be identical. They start with each transaction's signature, so the two sides also agree on every byte that was signed.
 
 | transaction | result on both | fee | units |
 |---|---|---|---|
@@ -780,6 +780,7 @@ account      FPP21sbqhr2LPjSnJkw5NBetPubeFG4PsQFBxHj8noTq              0 →  1,
 | leaves an account below the rent minimum | `InsufficientFundsForRent { account_index: 1 }` | 5,000 | 150 |
 | a signature checked by the Ed25519 program, then read by a program | success | 10,000 | 6,410 |
 | a signature that does not match | `InstructionError(0, Custom(2))` | 10,000 | 0 |
+| two faults in one signature, three ways: the error is the one Agave checks first | `Custom(2)`, `Custom(0)`, `Custom(2)` | 10,000 | 0 |
 | the same budget instruction twice | `DuplicateInstruction(1)` | not charged | |
 | a 64 KiB heap | success; the extra heap costs 8 units | 5,000 | 7,632 |
 | a budget the program exceeds | `InstructionError(1, ProgramFailedToComplete)` | 5,000 | 2,000 |
