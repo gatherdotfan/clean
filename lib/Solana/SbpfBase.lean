@@ -1178,6 +1178,29 @@ def readSlices (p : Program) (mem : ByteArray) (input : Input) (addr count : UIn
       | some bytes => out := out.push bytes
   return some out
 
+/-- The seeds a program passes to derive an address, read as Agave reads them
+(`translate_and_check_program_address_inputs`): the `count` (address, length) pairs at `addr` must be
+readable; then there may be at most 16 of them; then each in turn may be at most 32 bytes, and must be
+readable. The first part of the result: 0 if all is well, 1 if something is not readable, 2 if there
+are too many seeds or one is too long (Agave's `BadSeeds`, which ends the program). -/
+def readSeeds (p : Program) (mem : ByteArray) (input : Input) (addr count : UInt64) : UInt64 × Array ByteArray := Id.run do
+  let none_ : Array ByteArray := Array.emptyWithCapacity 0
+  if count > 0x1000000 || (count > 0 && !(Wire.ok (locate p input addr (16 * count).toNat false))) then
+    return (1, none_)
+  if count > 16 then
+    return (2, none_)
+  let mut out : Array ByteArray := Array.emptyWithCapacity 16
+  for i in [0:min count.toNat 16] do
+    match readBytes p mem input (addr + 16 * i.toUInt64) 16 with
+    | none => return (1, none_)
+    | some pair =>
+      if Wire.u64 pair 8 > 32 then
+        return (2, none_)
+      match readBytes p mem input (Wire.u64 pair 0) (Wire.u64 pair 8) with
+      | none => return (1, none_)
+      | some bytes => out := out.push bytes
+  return (0, out)
+
 /-- The instruction a program wants to send: callee, account references (each an address, and flags
 with bit 1 = signer, bit 2 = writable), data. -/
 structure Call where

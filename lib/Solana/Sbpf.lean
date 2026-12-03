@@ -160,6 +160,9 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
   let plain := input0.plain
   match readCall p mem input callAddr rust, readInfos p mem input infosAddr infosLen rust with
   | some call, some infos =>
+    -- Agave's limit on an instruction one program sends another: at most 10 KiB of data
+    if call.data.size > 10240 then
+      return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
     st := st.charge (call.data.size.toUInt64 / 250 + call.refs.size.toUInt64 * 34 / 250 + infos.size.toUInt64 * 80 / 250)
     -- addresses the caller can sign for because it derived them from seeds
     let mut derived : Array ByteArray := Array.emptyWithCapacity 2
@@ -1061,15 +1064,41 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
                 status := accessViolation
           else if id == sysLogData then
             -- binary data for whoever reads the logs (Anchor's events): a1 points at (address, length) pairs
-            units := units + 100 + 100 * a2
-            match readSlices p mem input a1 a2 with
-            | none => status := accessViolation
-            | some fields =>
-              let mut line := "data:"
-              for field in fields do
-                units := units + field.size.toUInt64
-                line := line ++ " " ++ Base64.encode field
-              logs := logs.push line
+            -- in Agave's order: 100 units; the (address, length) pairs must be readable; 100 units for each;
+            -- one for each byte they name; then the fields must be readable. Any number of fields.
+            units := units + 100
+            if units <= budget then
+              if a2 > 0x1000000 || (a2 > 0 && !(Wire.ok (locate p input a1 (16 * a2).toNat false))) then
+                status := accessViolation
+              else
+                units := units + 100 * a2
+                if units <= budget then
+                  let mut total : UInt64 := 0
+                  let mut fields : Array ByteArray := Array.emptyWithCapacity 8
+                  let mut readable := true
+                  for i in [0:min a2.toNat 0x1000000] do
+                    match readBytes p mem input (a1 + 16 * i.toUInt64) 16 with
+                    | none => readable := false
+                    | some pair =>
+                      let len := Wire.u64 pair 8
+                      total := if len > 0xFFFFFFFFFFFFFFFF - total then 0xFFFFFFFFFFFFFFFF else total + len
+                  units := if total > 0xFFFFFFFFFFFFFFFF - units then 0xFFFFFFFFFFFFFFFF else units + total
+                  if readable && units <= budget then
+                    for i in [0:min a2.toNat 0x1000000] do
+                      if readable then
+                        match readBytes p mem input (a1 + 16 * i.toUInt64) 16 with
+                        | none => readable := false
+                        | some pair =>
+                          match readBytes p mem input (Wire.u64 pair 0) (Wire.u64 pair 8) with
+                          | none => readable := false
+                          | some field => fields := fields.push field
+                    if readable then
+                      let mut line := "data: "
+                      for h : k in [0:fields.size] do
+                        line := line ++ (if k == 0 then "" else " ") ++ Base64.encode (fields[k]'h.upper)
+                      logs := logs.push line
+                  if !readable then
+                    status := accessViolation
           else if id == sysRemaining then
             units := units + 100
             result := budget - units
@@ -1124,7 +1153,12 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           else if id == sysFindAddress || id == sysCreateAddress then
             -- seeds at a1 (a2 of them), program address at a3; results to r4 (and the bump to r5)
             units := units + 1500
-            match readSlices p mem input a1 a2, readBytes p mem input a3 32 with
+            -- the seeds first, as Agave reads them: more than 16, or one longer than 32 bytes, ends the program
+            let (seedsRead, seeds) := readSeeds p mem input a1 a2
+            if seedsRead == 2 then
+              status := runtimeError
+              detail := "ProgramFailedToComplete"
+            match (if seedsRead == 0 then some seeds else none), readBytes p mem input a3 32 with
             | some seeds, some owner =>
               let mut address := ByteArray.empty
               let mut bump : UInt64 := 0
@@ -1134,7 +1168,8 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
                 | none => result := 1
               else
                 result := 1
-                for i in [0:256] do
+                -- (bumps 255 down to 1, as Agave tries them)
+                for i in [0:255] do
                   if result == 1 then
                     match createProgramAddress (seeds.push (ByteArray.empty.push (255 - i).toUInt8)) owner with
                     | some found =>
@@ -1153,7 +1188,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
                     mem := storeAt mem bumpDest 1 bump
                 else
                   status := accessViolation
-            | _, _ => status := accessViolation
+            | _, _ => if status == finished then status := accessViolation
           else if id == sysInvoke || id == sysInvokeRust then
             invoked := true
             let (after, memAfter, inputAfter) := invoke m ⟨accounts, units, logs, returnData, finished, 0, "", trace⟩ programId metas entry
