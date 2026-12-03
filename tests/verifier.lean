@@ -275,6 +275,20 @@ def main : IO Unit := do
     else
       IO.println s!"load {c.what}: refused"
     m := m + 1
+  -- more room for a program: at least 10 KiB at a time, by ExtendProgram only (its checked form, tag 9,
+  -- was never switched on, and Agave 4 no longer knows it), and not once the program is immutable
+  for step in #[("extend the program with the checked form", (9 : UInt64), (10240 : UInt64)), ("extend the program by 1 KiB", 6, 1024),
+      ("extend the program by 10 KiB", 6, 10240)] do
+    let what := step.1
+    let tag := step.2.1
+    let bytes := step.2.2
+    let accounts := if tag == 9 then #[w programData, w program, rs payer, r system, ws payer]
+      else #[w programData, w program, r system, ws payer]
+    bank ← signed what bank (Array.emptyWithCapacity 0) #[tagged loader tag (Wire.putU32 ByteArray.empty bytes) accounts]
+  bank ← signed "make the program immutable" bank (Array.emptyWithCapacity 0) #[tagged loader 4 ByteArray.empty #[w programData, rs payer]]
+  bank ← signed "extend the immutable program" bank (Array.emptyWithCapacity 0) #[tagged loader 6 (Wire.putU32 ByteArray.empty 10248)
+    #[w programData, w program, r system, ws payer]]
+  showAccount bank "program data" programData
   -- a chain like mainnet's but with the feature that allows only sBPF v3 programs to be deployed: no other
   -- version may be deployed or upgraded to, nor an older program made immutable; extending one still works
   let fresh := (Bank.create ⟨0, 0, 0, 0, 0⟩).withBlockhash blockhash

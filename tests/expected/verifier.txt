@@ -310,6 +310,22 @@ run .text ending at the length of the file: success, fee 5000, 3 units
   payer 999984674560, alice 2000000000
 load .text ending past the length of the file: refused
 load v1: .rodata placed over .text: refused
+extend the program with the checked form: InstructionError(0, InvalidInstructionData), fee 5000, 2370 units
+  signature 24tEESYzWMAyuzizCgQs4JkZkNRaN6Jf98EUp248Aq7zSvyQaEohHhXaiyfVGkWuRnof7i3rzN2h9jdfSXtS2p9C
+  payer 999984669560, alice 2000000000
+extend the program by 1 KiB: InstructionError(0, InvalidArgument), fee 5000, 2370 units
+  signature 54hwQqcrBmKsrK1YYEnENVRqaABaaTAhXAcbAtyuDpQUbVYobr3Frtt349MK8UDZ7GrLFnqx99gk4rFVz3yNP91Z
+  payer 999984664560, alice 2000000000
+extend the program by 10 KiB: success, fee 5000, 2520 units
+  signature 4pq8NVY36jBon7GQ8QfkxJDFqQ2E69WsrYSTasFJzKEsJ6G9GzJ3rEqfjiT5sSzBrw8Ua7GTwysvFd1NSgCiCSPe
+  payer 999913389160, alice 2000000000
+make the program immutable: success, fee 5000, 2370 units
+  signature 2uzKoaC4LhMhdj3Jk2hnRiRjgktXY62ML4MePNhVhqJhRw3cStQsHJXtTxHx1nWCEwVb8fooUBU5mBDVqF159nMi
+  payer 999913384160, alice 2000000000
+extend the immutable program: InstructionError(0, InvalidArgument), fee 5000, 2370 units
+  signature 5GAwhEhHgcmVenqYvjfphyZaLauedPsmBB4t3P58jFWiPiEgUw2683Rix6yN7V5L8iXx4MKo1Zf69HGybMUTn7as
+  payer 999913379160, alice 2000000000
+  program data: 81216240 lamports, 11541 bytes, owner BPFLoaderUpgradeab1e11111111111111111111111, data 7JuwKURojaWZ36qTSEUuoJrbH1zbVT7pzsJDkgqgk7gU
 only v3: deploy counter.so: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
   signature 3qHvZrJfWNS8qPxxouXUyrJhpy5s2bLdSZmT8mmRguPqbCE2qsxU1nyRLZHA2j3uUmJeb9C6Z1f6zvkx19fuanaS
   payer 999999990000, alice 2000000000

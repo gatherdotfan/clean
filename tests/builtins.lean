@@ -229,18 +229,10 @@ def main : IO Unit := do
   bank ← signed "call the upgraded program" bank nobody #[transfer payer alice 3, ⟨program, counting, ByteArray.empty.push 1⟩]
   showAccount bank "tally" tally
   bank ← signed "hand the program to alice" bank nobody #[tagged loader 4 ByteArray.empty #[w programData, rs payer, r alice]]
-  bank ← signed "the old authority extends it" bank nobody #[tagged loader 9 (u32le 10240)
-    #[w programData, w program, rs payer, r system, ws payer]]
-  bank ← signed "alice extends it" bank #[key "alice"] #[tagged loader 9 (u32le 10240)
-    #[w programData, w program, rs alice, r system, ws payer]]
-  showAccount bank "program data" programData
   bank ← signed "close the second buffer" bank nobody #[tagged loader 5 ByteArray.empty #[w second, w alice, rs payer]]
   showAccount bank "a second buffer" second
   bank ← signed "alice makes the program immutable" bank #[key "alice"] #[transfer payer alice 4,
     tagged loader 4 ByteArray.empty #[w programData, rs alice]]
-  bank ← signed "alice extends the immutable program" bank #[key "alice"] #[tagged loader 9 (u32le 10248)
-    #[w programData, w program, rs alice, r system, ws payer]]
-  showAccount bank "program data" programData
   bank ← signed "an instruction for the old loader" bank nobody #[⟨Sbpf.loaderV2, Array.emptyWithCapacity 0, u32le 0⟩]
   -- once the chain sizes a program's data to its code (SIMD-0433, in Agave 4.4, which no LiteSVM yet runs: `make
   -- oracle` compares Agave's output with what is printed above the line), an upgrade fits the account to the

@@ -698,17 +698,9 @@ fn builtins(counter_so: &str, noop_so: &str) {
     chain.signed("call the upgraded program", &[], &[transfer(&payer, &alice, 3), call(vec![1])]);
     chain.show("tally", &tally);
     chain.signed("hand the program to alice", &[], &[tagged(LOADER, 4, &[], vec![w(program_data), rs(payer), r(alice)])]);
-    chain.signed("the old authority extends it", &[], &[tagged(LOADER, 9, &[&10_240u32.to_le_bytes()],
-        vec![w(program_data), w(program), rs(payer), r(SYSTEM), ws(payer)])]);
-    chain.signed("alice extends it", &[&alice_keys], &[tagged(LOADER, 9, &[&10_240u32.to_le_bytes()],
-        vec![w(program_data), w(program), rs(alice), r(SYSTEM), ws(payer)])]);
-    chain.show("program data", &program_data);
     chain.signed("close the second buffer", &[], &[tagged(LOADER, 5, &[], vec![w(second), w(alice), rs(payer)])]);
     chain.show("a second buffer", &second);
     chain.signed("alice makes the program immutable", &[&alice_keys], &[transfer(&payer, &alice, 4), tagged(LOADER, 4, &[], vec![w(program_data), rs(alice)])]);
-    chain.signed("alice extends the immutable program", &[&alice_keys], &[tagged(LOADER, 9, &[&10_248u32.to_le_bytes()],
-        vec![w(program_data), w(program), rs(alice), r(SYSTEM), ws(payer)])]);
-    chain.show("program data", &program_data);
     chain.signed("an instruction for the old loader", &[], &[Instruction { program_id: address!("BPFLoader2111111111111111111111111111111111"), accounts: vec![], data: vec![0, 0, 0, 0] }]);
 }
 
@@ -934,6 +926,18 @@ fn verifier(files: &[String]) {
             Err(_) => println!("load {what}: refused"),
         }
     }
+    // more room for a program: at least 10 KiB at a time, by ExtendProgram only (its checked form, tag 9,
+    // was never switched on, and Agave 4 no longer knows it), and not once the program is immutable
+    for (what, tag, bytes) in [("extend the program with the checked form", 9, 10_240u32), ("extend the program by 1 KiB", 6, 1_024),
+            ("extend the program by 10 KiB", 6, 10_240)] {
+        let accounts = if tag == 9 { vec![w(program_data), w(program), rs(payer), r(SYSTEM), ws(payer)] }
+            else { vec![w(program_data), w(program), r(SYSTEM), ws(payer)] };
+        chain.signed(what, &[], &[tagged(LOADER, tag, &[&bytes.to_le_bytes()], accounts)]);
+    }
+    chain.signed("make the program immutable", &[], &[tagged(LOADER, 4, &[], vec![w(program_data), rs(payer)])]);
+    chain.signed("extend the immutable program", &[], &[tagged(LOADER, 6, &[&10_248u32.to_le_bytes()],
+        vec![w(program_data), w(program), r(SYSTEM), ws(payer)])]);
+    chain.show("program data", &program_data);
     // a chain like mainnet's but with the feature that allows only sBPF v3 programs to be deployed: no other
     // version may be deployed or upgraded to, nor an older program made immutable; extending one still works
     let mut svm = only_v3_chain();
