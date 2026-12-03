@@ -1174,12 +1174,11 @@ theorem inv_finalized (st0 : State) (b : Block) (now : UInt64) (h : Inv r0 sn st
 
 theorem inv_spread (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) (h : Inv r0 sn st0)
     (hp : ∀ q ∈ parents.toList, ReadyAt r0 sn from_ q ∨ from_ = 0) : Good r0 sn c st0 (st0.spread from_ parents now) := by
-  unfold State.spread
-  simp only [Id.run]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  rw [spread_flat]
   refine (forIn_value (fun p : State × UInt64 => Good r0 sn c st0 p.1 ∧ ∀ q ∈ parents.toList, ReadyAt r0 sn p.2 q ∨ p.2 = 0)
     _ (st0, from_) _ ?_ ⟨good_refl h, hp⟩).1
   intro _ p hp
+  dsimp only [spreadStep]
   rw [← Array.forIn_toList]
   have inner := forIn_mem (fun s => Good r0 sn c st0 s) parents.toList p.1
     (fun q s => if (!among (s.about p.2).ready q) = true then

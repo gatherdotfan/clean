@@ -1222,11 +1222,10 @@ theorem step_finalized {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State) 
 
 theorem step_spread {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State) (from_ : UInt64) (parents : Array Block)
     (now : UInt64) : Step P st0 (st0.spread from_ parents now) := by
-  unfold State.spread
-  simp only [Id.run]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  rw [spread_flat]
   refine forIn_value (fun p : State × UInt64 => Step P st0 p.1) _ (st0, from_) _ ?_ (step_refl st0)
   intro _ p hp
+  dsimp only [spreadStep]
   rw [← Array.forIn_toList]
   have inner := forIn_mem (fun s => Step P st0 s) parents.toList p.1
     (fun q s => if (!among (s.about p.2).ready q) = true then
