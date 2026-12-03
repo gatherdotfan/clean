@@ -59,13 +59,11 @@ finds an address from one seed: success, fee 5000, 9136 units
   signature 2KvmA7zVE1e9MpM81XiVmvNGfqxBBhvGBPQz1W71MwGXLy9aiE9b6sdfzfoVtKq12pHt1adZPRdhBvNNjkPTbeVA
   log: 0x0, 0x0, 0x0, 0x0, 0x0
   payer 9999925000, alice 2000000000
-gets the clock to an address that is not aligned: success, fee 5000, 268 units
+gets the clock to an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 160 units
   signature 5ADqRXH9yEwRAkcVLQuCN7vED71xfMiFEYEp7JapVqMxhsqTPfL5ZbZHviJRA8s5NCNTwPx2KWuJbDgC5a9wNtXp
-  log: 0x0, 0x0, 0x0, 0x0, 0x0
   payer 9999920000, alice 2000000000
-derives an address, with the seeds at an address that is not aligned: success, fee 5000, 1636 units
+derives an address, with the seeds at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 1528 units
   signature 46sVwc6hL4X1YCXCHR88Vn8aSUaKSDp1zpjDkuRVzyUTsqYCXZJ6RTLMGVv3bdVLkL4qJcVH34os7BRFXKhRuUU4
-  log: 0x1, 0x0, 0x0, 0x0, 0x0
   payer 9999915000, alice 2000000000
 reads the first byte of the read-only region: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
   signature 435C82wiuXUig8tDyY85uxDSDGcNxDAdade57HouVKZxpzjEPbhbne4kgaNWoUaDDSiwU68vYGFMo55BM6kz1UM9
@@ -92,3 +90,44 @@ calls the system program with 10,240 bytes of data: InstructionError(0, MissingA
 calls the system program with 10,241 bytes of data: InstructionError(0, ProgramFailedToComplete), fee 5000, 986 units
   signature KNDyxw59waiMCQcY2nB25eJPY7FSLndZ1a2Y5MAkf5XboSuz2criBnR6sztEbVB3HFQx7gfcSr7Scbf96CLXHHn
   payer 9999875000, alice 2000000000
+gets the rent to an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 154 units
+  signature 5hqg1BiYDuicY3Y7nMw2B2kboJsn5oDgfiY8ixbYaQmHMVsZcjuhMZRd9GuRRyYgNiAajXLkbVFn6Jf9RKaV59ZZ
+  payer 9999870000, alice 2000000000
+gets the epoch rewards to an address aligned to 8 but not 16: InstructionError(0, ProgramFailedToComplete), fee 5000, 227 units
+  signature 42VzmfUpaKzKvdJv7esUXenPgT85JLnKiYiw1rUkQ7wo683j9zK8dtaKJJevNnCiTaYM66EQ9BrWRL8VjJEjGzWR
+  payer 9999865000, alice 2000000000
+gets the epoch rewards to an address aligned to 16: success, fee 5000, 336 units
+  signature 2kmpg1j1Ecifr8T6dncLXLrCnoxPJFsFqoqMvuPqfq4BYFCXY3onW4TgXFNZv2Zu1q6j2RTuNpBPHHwxiSygNhui
+  log: 0x0, 0x0, 0x0, 0x0, 0x0
+  payer 9999860000, alice 2000000000
+gets the epoch schedule to an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 173 units
+  signature 2t17M1ebNFre8tsWDUjPSAS4YE1L33ng7831LyPvcrCLn8N3X1nzYn9fc8Hwe7uFQXYFguHQsf11sV6VGQHQNa2j
+  payer 9999855000, alice 2000000000
+gets the last restart slot to an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 142 units
+  signature 2igLZifvLmzbn75MC8f4jiJmE2c8kssaXp3YbKLf5ULE2rb198UUM9ypDA2a2dc7ebuhDZrNenToyjEDCaSqLsat
+  payer 9999850000, alice 2000000000
+compares memory, with the result at an address not aligned to 4: InstructionError(0, ProgramFailedToComplete), fee 5000, 50 units
+  signature 3rKeEsa6H8QWzDo3wCxGVDd9CRWSP5XZB7JAhrW1M4xtREpU78yFSicAppU3evrpZEu2ag3nRye5MCS9gVWgckLf
+  payer 9999845000, alice 2000000000
+logs data, with the fields at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 140 units
+  signature xtmhwYvHz8EDmAJAr93xWxJ6KTS7Pc513qPKjgTuXJfsZ4u4k7ZqY2swukDgMmtj8LRi65dU5b5KzcMDYm72FwC
+  payer 9999840000, alice 2000000000
+computes a modular power, with its parameters at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 45 units
+  signature 5rfLDWkmFsWVzE9sQPnzfSZzeNXsZk5LusbkSK4A3zendDvc7zNr5SJ3A3RpRrRgQgJyzwQaVhpijwV2WVF2qqeP
+  payer 9999835000, alice 2000000000
+hashes with Poseidon, with the inputs at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 649 units
+  signature 64RGXWNwvJWgXNZ6CxJ4gjdVnx1AekvyQVNFKdi42wBtw8ZobPPPqLh15PyKgnGuBK3FaUNMDAGZ4ezM6SDmihge
+  payer 9999830000, alice 2000000000
+hashes with SHA-256, with the inputs at an address that is not aligned: success, fee 5000, 248 units
+  signature Wz95f4fDijhRzVo71EQncTJHrnpASRM5xn8PKnLTD2dqLdJDzRLX8dyiGidmpk7HEQhKe1AdLKcRebThLidWmS7
+  log: 0x0, 0x0, 0x0, 0x0, 0x0
+  payer 9999825000, alice 2000000000
+calls the system program, with the instruction at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 996 units
+  signature 3bEcsbBBAALBbHj58a2LSvJn7e4SgScJ5twP6bxKirDwvWjbEzh31TE13eVFY6NWT1ju2Sm2nuPtPrJZFLDBChfw
+  payer 9999820000, alice 2000000000
+calls the system program, with the signers' seeds at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 1005 units
+  signature 2yAetznTkkbxBvzteJr5hvfiozwi8tjw9R2axc4AXTJyRkhLvAkKMkE5WW7irzW2S59zBrcBuEgijXJ6YjQ686jA
+  payer 9999815000, alice 2000000000
+calls the system program, with its accounts at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 1000 units
+  signature 31WAmUnbDC1uJHmiee5oNtr2nNSx6V5oVSshtFoJWHK6WWsXQvX5Ai5ax7z6Ww5LcqUa5XSTv6dbN6xnRsJXM4x8
+  payer 9999810000, alice 2000000000
