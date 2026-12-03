@@ -13,12 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: install the official Lean toolchain
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - run: make
       - run: make test
+      # Nothing is published unless, at this very commit, Lean's kernel accepts every proof (each theorem on
+      # Lean's three standard axioms only) and the official toolchain prints what this binary's tests print.
+      - run: make lean-check
       - name: package
         run: |
           mkdir dist
           cp build/leansol dist/leansol-x86_64-linux
+          cp build/axioms.txt dist/axioms.txt
           (cd dist && sha256sum leansol-x86_64-linux > SHA256SUMS)
           cat dist/SHA256SUMS
       - name: publish
@@ -35,6 +43,10 @@ jobs:
           The build is reproducible: \`make && sha256sum build/leansol\` on this tag prints the hash below.
 
               $(cat dist/SHA256SUMS)
+
+          It was built from commit ${GITHUB_SHA}, at which \`make lean-check\` passed before anything was published: Lean's kernel accepted every proof, the official toolchain printed what this binary's tests print, and each theorem the README names rests on Lean's three standard axioms only (\`axioms.txt\`, attached; \`make proofs\` prints it again):
+
+          $(sed 's/^/    /' dist/axioms.txt)
           NOTES
-          gh release create "$GITHUB_REF_NAME" dist/leansol-x86_64-linux dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/leansol-x86_64-linux dist/SHA256SUMS dist/axioms.txt \
             --title "$GITHUB_REF_NAME" --notes-file notes.md
