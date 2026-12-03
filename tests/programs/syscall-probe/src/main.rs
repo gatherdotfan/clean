@@ -47,7 +47,7 @@ pub const MODES: &[&str] = &[
     "reads the byte after the constants",
     "calls the upgradeable loader to write a buffer",
     "calls the upgradeable loader to upgrade",
-    "calls the first BPF loader",
+    "calls the second BPF loader",
     "calls the system program with 10,240 bytes of data",
     "calls the system program with 10,241 bytes of data",
     "gets the rent to an address that is not aligned",
@@ -398,11 +398,11 @@ fn main() {
     a.exit();
     // calls into other programs: a C instruction (program id, accounts, count, data, length) at r10 - 256
     let upgradeable = a.ro(&base58("BPFLoaderUpgradeab1e11111111111111111111111"));
-    let first_loader = a.ro(&base58("BPFLoader2111111111111111111111111111111111"));
+    let second_loader = a.ro(&base58("BPFLoader2111111111111111111111111111111111"));
     let system = a.ro(&[0u8; 32]);
     let write = a.ro(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     let upgrade = a.ro(&[3, 0, 0, 0]);
-    for (callee, data, len) in [(upgradeable, Some(write), 16), (upgradeable, Some(upgrade), 4), (first_loader, Some(write), 16),
+    for (callee, data, len) in [(upgradeable, Some(write), 16), (upgradeable, Some(upgrade), 4), (second_loader, Some(write), 16),
         (system, None, 10240), (system, None, 10241)]
     {
         next(&mut a);

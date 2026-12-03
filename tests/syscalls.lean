@@ -23,7 +23,7 @@ def modes : Array String := #[
   "gets the clock to an address that is not aligned", "derives an address, with the seeds at an address that is not aligned",
   "reads the first byte of the read-only region", "reads a byte between the code and the constants",
   "reads the byte after the constants", "calls the upgradeable loader to write a buffer",
-  "calls the upgradeable loader to upgrade", "calls the first BPF loader",
+  "calls the upgradeable loader to upgrade", "calls the second BPF loader",
   "calls the system program with 10,240 bytes of data", "calls the system program with 10,241 bytes of data",
   "gets the rent to an address that is not aligned",
   "gets the epoch rewards to an address aligned to 8 but not 16",

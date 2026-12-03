@@ -77,7 +77,7 @@ calls the upgradeable loader to write a buffer: InstructionError(0, ProgramFaile
 calls the upgradeable loader to upgrade: InstructionError(0, MissingAccount), fee 5000, 983 units
   signature 5fPTUcP6UreXFNZioi4J6Z2zZoLB55ZDAKfoRURGtXQYvBGWZDibexzBrkY7eqHkVZYTyPfSYt9K11YHkjfuG7B
   payer 9999890000, alice 2000000000
-calls the first BPF loader: InstructionError(0, ProgramFailedToComplete), fee 5000, 984 units
+calls the second BPF loader: InstructionError(0, ProgramFailedToComplete), fee 5000, 984 units
   signature YKjbed5CUNKdxmv3sdgNEYug1NxysJwXUekPfVWBNWTqLYVCQiH7LxxREyXKRLgo7S6BRbXn28shUxR3YZAcWEv
   payer 9999885000, alice 2000000000
 calls the system program with 10,240 bytes of data: InstructionError(0, MissingAccount), fee 5000, 1025 units
