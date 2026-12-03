@@ -194,7 +194,10 @@ def Session.answer (s : Session) (m seed identity : ByteArray) : Session × Byte
     ++ (ByteArray.empty.push 0) ++ framed 2 (extension 43 (be16 ByteArray.empty 0x0304)
       ++ extension 51 (be16 ByteArray.empty 0x001d ++ framed 2 (X25519.public_ s.secret))))
   let mut transcript := m ++ hello
-  let hs := handshakeSecret (X25519.multiply s.secret theirs)
+  let shared := X25519.multiply s.secret theirs
+  if shared == Fast.pushZeros ByteArray.empty 32 then
+    return (s.fail "the client's key share gives a shared secret of zeros", nothing, nothing)
+  let hs := handshakeSecret shared
   let clientHandshake := derive hs "c hs traffic" transcript
   let serverHandshake := derive hs "s hs traffic" transcript
   let mut flight := message 8 (framed 2 (extension 16 (framed 2 (framed 1 s.protocol.toUTF8)) ++ extension 57 s.own))
@@ -226,7 +229,11 @@ def Session.take (s : Session) (m seed identity : ByteArray) : Session × ByteAr
     if number body o 2 != 0x1301 || number share 0 2 != 0x001d || share.size != 36 then
       return (s.fail "the server chose a cipher or a group that is not offered", nothing, nothing)
     let transcript := s.transcript ++ m
-    let hs := handshakeSecret (X25519.multiply s.secret (share.extract 4 36))
+    -- (a share of low order gives zeros, which RFC 8446 7.4.2 says must end the handshake)
+    let shared := X25519.multiply s.secret (share.extract 4 36)
+    if shared == Fast.pushZeros ByteArray.empty 32 then
+      return (s.fail "the server's key share gives a shared secret of zeros", nothing, nothing)
+    let hs := handshakeSecret shared
     return ({ s with transcript := transcript, stage := 1, clientHandshake := derive hs "c hs traffic" transcript, serverHandshake := derive hs "s hs traffic" transcript, master := masterSecret hs }, nothing, nothing)
   -- (each message below comes once, in this order: what a server says before its certificate, the
   -- certificate, the signature, the closing hash; one out of place ends the handshake)
