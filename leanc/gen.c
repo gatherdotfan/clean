@@ -297,6 +297,9 @@ static void panic_if(int cc, int kind, int line) {
   else jcc(cc, l);
 }
 
+// Whether check_if emits the check for `e`.
+static bool emits_check(Expr *e) { return (e->safe != 1 && !e->kernel) || opt_keep_checks; }
+
 // A check the prover showed can never fire is not emitted, unless asked for to catch a wrong proof.
 static void check_if(Expr *e, int cc, int kind) {
   if (e->safe != 1 && !e->kernel) panic_if(cc, kind, e->line);
@@ -631,7 +634,12 @@ static void gen_arith(Expr *e) {
         cmov(CC_AE, RAX, RDX);
       } else {
         alu_ri(ALU_CMP, RCX, 64);
-        check_if(e, CC_AE, PANIC_NAT_OVERFLOW);
+        if (emits_check(e)) { // a count of 64 or more leaves 64 bits unless the number is 0: 0 <<< n = 0
+          mov_ri(RSI, 0); // a move does not touch the flags
+          cmov(CC_AE, RSI, RAX);
+          test_rr(RSI, RSI);
+        }
+        check_if(e, CC_NE, PANIC_NAT_OVERFLOW);
         mov_rr(RDX, RAX);
         shift_cl(1, 4, RAX);
         mov_rr(RSI, RAX);
