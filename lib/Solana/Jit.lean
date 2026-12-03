@@ -566,7 +566,7 @@ def stackWritten (b0 : ByteArray) (last : UInt64) : ByteArray := Id.run do
 
 /-- The system calls that copy (4, 5), fill (6) and compare (7) memory, as `Sbpf` carries them out, when
 everything is ordinary: some bytes, all of them where the program may read (and write), copies that do
-not overlap, and the budget not about to run out. Otherwise the jumps returned (taken with r0-r3 as they
+not overlap, a comparison's result aligned for its i32, and the budget not about to run out. Otherwise the jumps returned (taken with r0-r3 as they
 were) leave for the interpreter. -/
 def memCall (b0 : ByteArray) (id : UInt64) : ByteArray × Array Nat := Id.run do
   let mut b := (((b0.push 0x53).push 0x57).push 0x56).push 0x51    -- push rbx, rdi, rsi, rcx
@@ -581,6 +581,10 @@ def memCall (b0 : ByteArray) (id : UInt64) : ByteArray × Array Nat := Id.run do
   if id == 7 then
     -- where the result goes (four bytes at r4), then the two ranges compared
     b := rr b 1 0x89 (hostOf 4) rax
+    -- (a result that is not aligned for its i32 is the interpreter's to refuse)
+    b := (b.push 0xA8).push 0x03                                -- test al, 3
+    b := jumpIf b 5
+    fails := fails.push (b.size - 4)
     let (b1, f1) := range b rdi 4 true
     b := b1
     for x in f1 do

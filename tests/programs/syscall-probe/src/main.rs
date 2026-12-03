@@ -44,6 +44,19 @@ pub const MODES: &[&str] = &[
     "calls the first BPF loader",
     "calls the system program with 10,240 bytes of data",
     "calls the system program with 10,241 bytes of data",
+    "gets the rent to an address that is not aligned",
+    "gets the epoch rewards to an address aligned to 8 but not 16",
+    "gets the epoch rewards to an address aligned to 16",
+    "gets the epoch schedule to an address that is not aligned",
+    "gets the last restart slot to an address that is not aligned",
+    "compares memory, with the result at an address not aligned to 4",
+    "logs data, with the fields at an address that is not aligned",
+    "computes a modular power, with its parameters at an address that is not aligned",
+    "hashes with Poseidon, with the inputs at an address that is not aligned",
+    "hashes with SHA-256, with the inputs at an address that is not aligned",
+    "calls the system program, with the instruction at an address that is not aligned",
+    "calls the system program, with the signers' seeds at an address that is not aligned",
+    "calls the system program, with its accounts at an address that is not aligned",
 ];
 
 fn base58(s: &str) -> [u8; 32] {
@@ -332,6 +345,106 @@ fn main() {
         a.add(1, -256);
         for k in 2..6 {
             a.mov(k, 0);
+        }
+        a.call("sol_invoke_signed_c");
+        a.log_reg(0);
+        a.exit();
+    }
+    // pointers that are not aligned for the type the system call reads or writes there
+    for (name, off) in [("sol_get_rent_sysvar", -99), ("sol_get_epoch_rewards_sysvar", -120), ("sol_get_epoch_rewards_sysvar", -128),
+        ("sol_get_epoch_schedule_sysvar", -99), ("sol_get_last_restart_slot", -99)]
+    {
+        next(&mut a);
+        a.movr(1, 10);
+        a.add(1, off);
+        a.call(name);
+        a.log_reg(0);
+        a.exit();
+    }
+    next(&mut a); // memcmp's result is an i32
+    a.movr(1, 10);
+    a.add(1, -200);
+    a.movr(2, 10);
+    a.add(2, -184);
+    a.mov(3, 8);
+    a.movr(4, 10);
+    a.add(4, -98);
+    a.call("sol_memcmp_");
+    a.log_reg(0);
+    a.exit();
+    next(&mut a); // log_data's fields
+    a.seeds(-2047, 1, one, 1);
+    a.movr(1, 10);
+    a.add(1, -2047);
+    a.mov(2, 1);
+    a.call("sol_log_data");
+    a.log(b"after");
+    a.exit();
+    next(&mut a); // big_mod_exp's parameters: six zero words
+    for k in 0..6 {
+        a.stdw(10, -99 + 8 * k, 0);
+    }
+    a.movr(1, 10);
+    a.add(1, -99);
+    a.movr(2, 10);
+    a.add(2, -64);
+    a.call("sol_big_mod_exp");
+    a.log_reg(0);
+    a.exit();
+    next(&mut a); // poseidon: BN254 x5, big-endian, one input
+    a.seeds(-1023, 1, eight, 8);
+    a.mov(1, 0);
+    a.mov(2, 0);
+    a.movr(3, 10);
+    a.add(3, -1023);
+    a.mov(4, 1);
+    a.movr(5, 10);
+    a.add(5, -64);
+    a.call("sol_poseidon");
+    a.log_reg(0);
+    a.exit();
+    next(&mut a); // sha256
+    a.seeds(-1023, 1, eight, 8);
+    a.movr(1, 10);
+    a.add(1, -1023);
+    a.mov(2, 1);
+    a.movr(3, 10);
+    a.add(3, -64);
+    a.call("sol_sha256");
+    a.log_reg(0);
+    a.exit();
+    // calls to the system program, each with one thing not aligned: the instruction, the signers' seeds, the accounts
+    for (at, seeds_at, metas_at) in [(-255, 0, 0), (-256, -511, 0), (-256, 0, -511)] {
+        next(&mut a);
+        a.addr(7, system);
+        a.stxdw(10, at, 7);
+        if metas_at != 0 {
+            a.movr(7, 10);
+            a.add(7, metas_at as i32);
+            a.stxdw(10, at + 8, 7);
+            a.stdw(10, at + 16, 1);
+        } else {
+            a.stdw(10, at + 8, 0);
+            a.stdw(10, at + 16, 0);
+        }
+        a.stdw(10, at + 24, 0);
+        a.stdw(10, at + 32, 0);
+        a.movr(1, 10);
+        a.add(1, at as i32);
+        a.mov(2, 0);
+        a.mov(3, 0);
+        if seeds_at != 0 {
+            a.seeds(-767, 1, one, 1); // one signer, with one seed: the array of its seeds is at -767
+            a.movr(7, 10);
+            a.add(7, -767);
+            a.stxdw(10, seeds_at, 7);
+            a.stdw(10, seeds_at + 8, 1);
+            a.movr(4, 10);
+            a.add(4, seeds_at as i32);
+            a.mov(5, 1);
+        } else {
+            a.mov(4, 0);
+            a.mov(5, 0);
         }
         a.call("sol_invoke_signed_c");
         a.log_reg(0);

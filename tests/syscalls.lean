@@ -24,7 +24,20 @@ def modes : Array String := #[
   "reads the first byte of the read-only region", "reads a byte between the code and the constants",
   "reads the byte after the constants", "calls the upgradeable loader to write a buffer",
   "calls the upgradeable loader to upgrade", "calls the first BPF loader",
-  "calls the system program with 10,240 bytes of data", "calls the system program with 10,241 bytes of data"]
+  "calls the system program with 10,240 bytes of data", "calls the system program with 10,241 bytes of data",
+  "gets the rent to an address that is not aligned",
+  "gets the epoch rewards to an address aligned to 8 but not 16",
+  "gets the epoch rewards to an address aligned to 16",
+  "gets the epoch schedule to an address that is not aligned",
+  "gets the last restart slot to an address that is not aligned",
+  "compares memory, with the result at an address not aligned to 4",
+  "logs data, with the fields at an address that is not aligned",
+  "computes a modular power, with its parameters at an address that is not aligned",
+  "hashes with Poseidon, with the inputs at an address that is not aligned",
+  "hashes with SHA-256, with the inputs at an address that is not aligned",
+  "calls the system program, with the instruction at an address that is not aligned",
+  "calls the system program, with the signers' seeds at an address that is not aligned",
+  "calls the system program, with its accounts at an address that is not aligned"]
 
 def main : IO Unit := do
   let probe := key "syscall probe"

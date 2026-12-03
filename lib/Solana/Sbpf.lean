@@ -166,12 +166,16 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
     st := st.charge (call.data.size.toUInt64 / 250 + call.refs.size.toUInt64 * 34 / 250 + infos.size.toUInt64 * 80 / 250)
     -- addresses the caller can sign for because it derived them from seeds
     let mut derived : Array ByteArray := Array.emptyWithCapacity 2
+    if seedsLen > 0 && !(p.aligned seedsAddr 8) then
+      return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
     if seedsLen > 16 then
       return (st.stop invalidSeeds "too many signers", mem, input)
     for i in [0:seedsLen.toNat] do
       match readBytes p mem input (seedsAddr + 16 * i.toUInt64) 16 with
       | none => return (st.stop accessViolation "signer seeds are not readable", mem, input)
       | some pair =>
+        if Wire.u64 pair 8 > 0 && !(p.aligned (Wire.u64 pair 0) 8) then
+          return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
         match readSlices p mem input (Wire.u64 pair 0) (Wire.u64 pair 8) with
         | none => return (st.stop accessViolation "signer seeds are not readable", mem, input)
         | some seeds =>
@@ -678,7 +682,11 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             stackHigh := max stackHigh (stackReach dest 4)
             match readBytes p mem input a1 a3, readBytes p mem input a2 a3 with
             | some x, some y =>
-              if Wire.ok dest then
+              if Wire.ok dest && !(p.aligned a4 4) then
+                -- the result is an i32
+                status := runtimeError
+                detail := "ProgramFailedToComplete"
+              else if Wire.ok dest then
                 let mut diff : UInt64 := 0
                 for hi : i in [0:min x.size y.size] do
                   have : i < min x.size y.size := hi.upper
@@ -931,7 +939,8 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
               let baseLen := Wire.u64 params 8
               let expLen := Wire.u64 params 24
               let modLen := Wire.u64 params 40
-              if baseLen > 512 || expLen > 512 || modLen > 512 then
+              -- (the parameters are a typed value, aligned for 8)
+              if !(p.aligned a1 8) || baseLen > 512 || expLen > 512 || modLen > 512 then
                 status := runtimeError
                 detail := "ProgramFailedToComplete"
               else
@@ -971,7 +980,10 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
               units := units + 61 * count * count + 542
               let dest := writable p input a5 32
               stackHigh := max stackHigh (stackReach dest 32)
-              match readSlices p mem input a3 count with
+              if count > 0 && !(p.aligned a3 8) then
+                status := runtimeError
+                detail := "ProgramFailedToComplete"
+              else match readSlices p mem input a3 count with
               | none => status := accessViolation
               | some inputs =>
                 if !(Wire.ok dest) then
@@ -1006,10 +1018,14 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             units := units + 100 + bytes.size.toUInt64
             let dest := writable p input a1 bytes.size.toUInt64
             stackHigh := max stackHigh (stackReach dest (bytes.size.toUInt64).toNat)
-            if Wire.ok dest then
-              mem := bytes.copySlice 0 mem dest bytes.size
-            else
+            if !(Wire.ok dest) then
               status := accessViolation
+            else if !(p.aligned a1 (if id == sysEpochRewards then 16 else 8)) then
+              -- aligned as the type is on the validator: 8, and 16 for the epoch rewards (they hold a u128)
+              status := runtimeError
+              detail := "ProgramFailedToComplete"
+            else
+              mem := bytes.copySlice 0 mem dest bytes.size
           else if id == sysGetSysvar then
             -- part of a sysvar's serialized form: a1 names it, a2 is where to put it, a3 and r4 give offset and length
             let length := a4
@@ -1080,6 +1096,9 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             if units <= budget then
               if a2 > 0x1000000 || (a2 > 0 && !(Wire.ok (locate p input a1 (16 * a2).toNat false))) then
                 status := accessViolation
+              else if a2 > 0 && !(p.aligned a1 8) then
+                status := runtimeError
+                detail := "ProgramFailedToComplete"
               else
                 units := units + 100 * a2
                 if units <= budget then

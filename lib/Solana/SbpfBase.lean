@@ -1178,15 +1178,21 @@ def readSlices (p : Program) (mem : ByteArray) (input : Input) (addr count : UIn
       | some bytes => out := out.push bytes
   return some out
 
+/-- Whether `addr` is aligned for a value that needs `n`-byte alignment, as Agave checks the pointers a program
+passes to a system call (`check_aligned`); programs of the first loader are not checked. -/
+def Program.aligned (p : Program) (addr n : UInt64) : Bool := p.packed || addr % n == 0
+
 /-- The seeds a program passes to derive an address, read as Agave reads them
 (`translate_and_check_program_address_inputs`): the `count` (address, length) pairs at `addr` must be
-readable; then there may be at most 16 of them; then each in turn may be at most 32 bytes, and must be
+readable and aligned for 8; then there may be at most 16 of them; then each in turn may be at most 32 bytes, and must be
 readable. The first part of the result: 0 if all is well, 1 if something is not readable, 2 if there
-are too many seeds or one is too long (Agave's `BadSeeds`, which ends the program). -/
+are not aligned, too many, or one is too long (Agave's `UnalignedPointer` and `BadSeeds`, which end the program). -/
 def readSeeds (p : Program) (mem : ByteArray) (input : Input) (addr count : UInt64) : UInt64 × Array ByteArray := Id.run do
   let none_ : Array ByteArray := Array.emptyWithCapacity 0
   if count > 0x1000000 || (count > 0 && !(Wire.ok (locate p input addr (16 * count).toNat false))) then
     return (1, none_)
+  if count > 0 && !(p.aligned addr 8) then
+    return (2, none_)
   if count > 16 then
     return (2, none_)
   let mut out : Array ByteArray := Array.emptyWithCapacity 16
@@ -1234,6 +1240,9 @@ describe the same thing with different layouts:
   id inline. A vector is address, capacity, length. -/
 def readCall (p : Program) (mem : ByteArray) (input : Input) (addr : UInt64) (rust : Bool) : Option Call := Id.run do
   let mut refs : Array (ByteArray × UInt64) := Array.emptyWithCapacity 8
+  -- (Agave reads the instruction as a typed value, aligned for 8, and the C account entries as an array of them)
+  if !(p.aligned addr 8) then
+    return none
   if rust then
     match readBytes p mem input addr 80 with
     | none => return none
@@ -1252,7 +1261,7 @@ def readCall (p : Program) (mem : ByteArray) (input : Input) (addr : UInt64) (ru
   | none => return none
   | some head =>
     let count := Wire.u64 head 16
-    if count > 255 then
+    if count > 255 || (count > 0 && !(p.aligned (Wire.u64 head 8) 8)) then
       return none
     match readBytes p mem input (Wire.u64 head 0) 32, readBytes p mem input (Wire.u64 head 24) (Wire.u64 head 32) with
     | some programId, some data =>
@@ -1288,7 +1297,7 @@ structure Info where
   balance is reached through two pointers, and the data's address and length
   sit in the caller's heap, where a resize has to be written back. -/
 def readInfos (p : Program) (mem : ByteArray) (input : Input) (addr count : UInt64) (rust : Bool) : Option (Array Info) := Id.run do
-  if count > 255 then
+  if count > 255 || (count > 0 && !(p.aligned addr 8)) then
     return none
   let mut out : Array Info := Array.emptyWithCapacity count.toNat
   for i in [0:count.toNat] do
