@@ -1,0 +1,4 @@
+scenarios: 327
+steps compared: 17244
+votes the same: 2840, roots the same: 89
+scenarios that differ: 0

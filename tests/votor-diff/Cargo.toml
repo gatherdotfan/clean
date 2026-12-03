@@ -1,0 +1,25 @@
+# Agave's votor (4.3.2, from crates.io, as patch.sh prepares it) on the scenarios `make votor-diff` plays.
+[package]
+name = "votor-diff"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "votor-diff"
+path = "src/main.rs"
+
+[dependencies]
+agave-votor = { path = "../../build/votor-diff/agave-votor-4.3.2", features = ["agave-unstable-api", "diff-harness"] }
+
+# As Agave's own workspace builds it (agave v4.3.2, Cargo.toml [patch.crates-io]): solana-ledger needs
+# Anza's fork of rocksdb.
+[patch.crates-io]
+crossbeam-epoch = { git = "https://github.com/anza-xyz/crossbeam", rev = "5ee1c6ec671d94db14ed9238eb99e59a84555aad" }
+librocksdb-sys = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
+rocksdb = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
+
+[profile.release]
+debug = false
+
+[workspace]

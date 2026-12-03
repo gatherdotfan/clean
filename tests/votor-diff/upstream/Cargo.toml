@@ -1,0 +1,14 @@
+# Only fetches Agave's votor crate into the cargo registry, for patch.sh to copy.
+[package]
+name = "votor-upstream"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+agave-votor = "=4.3.2"
+
+[workspace]
