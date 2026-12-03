@@ -169,7 +169,21 @@ def fileCases : Array Case := #[
   ⟨1, "v1: a call before the code", #[(300, "fdffffff")]⟩,
   ⟨1, "allowed v1: a call to the last instruction", #[(300, "6d1e0000")]⟩,
   ⟨1, "v1: a call to just past the code", #[(300, "6e1e0000")]⟩,
-  ⟨2, "v2: a call to a system call no one provides", #[(65127, "78")]⟩]
+  ⟨2, "v2: a call to a system call no one provides", #[(65127, "78")]⟩,
+  ⟨0, "a .text at an address other than its offset", #[(1144, "8000000000000000"), (24, "8000000000000000")]⟩]
+
+/-- Programs put in place as if deployed long ago: loaded as the runtime loads them, then run. -/
+def runCases : Array Case := #[
+  ⟨0, "a read of the read-only region's first byte", #[(120, "1801000000000000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, "a read of the first byte of .text", #[(120, "1801000078000000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, "a read of the last byte of .text", #[(120, "180100000f040000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, "a read past the read-only sections", #[(120, "1801000010040000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, ".text at address 0x80, read there", #[(1144, "8000000000000000"), (24, "8000000000000000"), (120, "1801000080000000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, ".text at address 0x80, read below it", #[(1144, "8000000000000000"), (24, "8000000000000000"), (120, "1801000078000000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, ".text at an address past 4 GiB", #[(1144, "0800000001000000"), (24, "0800000001000000"), (120, "1801000000000000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, ".text ending at the length of the file", #[(1144, "5001000000000000"), (24, "5001000000000000"), (120, "1801000000000000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨0, ".text ending past the length of the file", #[(1144, "5801000000000000"), (24, "5801000000000000"), (120, "1801000000000000000000000100000071100000000000009500000000000000")]⟩,
+  ⟨1, "v1: .rodata placed over .text", #[(74552, "2001000000000000")]⟩]
 
 /-- `code` with the bytes `hex` at file offset `at_`. -/
 def patchBytes (code : ByteArray) (at_ : Nat) (hex : String) : ByteArray :=
@@ -233,3 +247,21 @@ def main : IO Unit := do
     let deployed ← deploy bank s!"deploy {c.what}" s!"file program {f}" code
     bank := deployed.1
     f := f + 1
+  -- programs put in place as if deployed long ago: loaded as the runtime loads them (not as a deployment
+  -- is checked), then run
+  let mut m := 0
+  for c in runCases do
+    let mut code := codes[c.file]!
+    for change in c.changes do
+      code := patchBytes code change.1 change.2
+    let program := key s!"run program {m}"
+    let (programData, _) := Sbpf.findProgramAddress #[program] loader
+    let header := Wire.putU64 (Wire.putU32 ByteArray.empty 3) 0 ++ Sbpf.zeros ByteArray.empty 33
+    bank := bank.set ⟨programData, loader, 1000000000, header ++ code, false⟩
+    bank := bank.set ⟨program, loader, 1141440, Wire.putU32 ByteArray.empty 2 ++ programData, true⟩
+    if (Sbpf.parse code).verified.error == "" then
+      IO.println s!"load {c.what}: loaded"
+      bank ← signed s!"run {c.what}" bank (Array.emptyWithCapacity 0) #[⟨program, Array.emptyWithCapacity 0, ByteArray.empty⟩]
+    else
+      IO.println s!"load {c.what}: refused"
+    m := m + 1

@@ -194,10 +194,11 @@ def fill (b : ByteArray) (at_ low high : Nat) (v : UInt8) : ByteArray := Id.run 
 
 /-- A loaded program. `syscalls[pc]` is the system call made by the `call`
 instruction at `pc` (or 0) and `calls[pc]` the function it calls by symbol
-(as target + 1, or 0). `elf` holds what the program can read: the byte at
-`elf[roFile + x - roLow]` is readable at address `programStart + x` for `x`
-in `[roLow, roHigh)`. For sBPF v3 that is the file itself; before v3 it is
-the relocated read-only sections laid out from address 0, zeros between. -/
+(as target + 1, or 0). The program's read-only memory is `elf`: the byte
+at `roFile + x - roLow` is readable at address `programStart + x` for `x`
+in `[roLow, roHigh)`. For sBPF v3 that is the file itself; for v0 to v2,
+the relocated read-only sections laid out at their addresses (`parseWith`),
+with `textOff` where `.text` lies in it. -/
 structure Program where
   elf : ByteArray
   textOff : Nat
@@ -838,18 +839,6 @@ def parseWith (image : ByteArray) (registry : Option (Array UInt64)) : Program :
   -- the code must lie below the stack in the address space
   if text.addr > programStart then
     return Program.failed elf "the .text section's address is too high"
-  -- everything read-only that a program can address: code and constants
-  let mut roLow := text.off
-  let mut roHigh := text.off + text.size
-  for name in #[".text", ".rodata", ".data.rel.ro", ".eh_frame"] do
-    let sec := findSection elf shoff shnum strOff name
-    if sec.size != 0 then
-      if sec.addr != sec.off.toUInt64 then
-        return Program.failed elf "unsupported layout: a section's address differs from its file offset"
-      if sec.off < roLow then
-        roLow := sec.off
-      if sec.off + sec.size > roHigh then
-        roHigh := sec.off + sec.size
   let count := text.size / 8
   let entryAddr := Wire.u64 elf 24
   if entryAddr < text.addr || entryAddr >= text.addr + text.size.toUInt64 || (entryAddr - text.addr) % 8 != 0 then
@@ -985,9 +974,46 @@ def parseWith (image : ByteArray) (registry : Option (Array UInt64)) : Program :
           syscalls := syscalls.set pc (0x100000000 + key) hp.upper
       else
         syscalls := syscalls.set pc (0x100000000 + key) hp.upper
-  let code := instructionWords elf text.off count
-  return ⟨elf, text.off, count, roLow, roHigh, entry.toNat, syscalls.toArray, calls.toArray, "", 32768,
-    version.toNat, roLow, programStart + text.off.toUInt64, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
+  -- 4. what the program can read (`parse_ro_sections`): every section named .text, .rodata, .data.rel.ro
+  -- or .eh_frame, as relocated, copied at its address into memory that is zeros from address 0 to the end
+  -- of the highest. Each must lie below the stack, and that end inside the length of the file. A program
+  -- being deployed must have each at its file offset, and none overlapping another.
+  let deploying := registry.isSome
+  let mut lowest : UInt64 := 0xFFFFFFFFFFFFFFFF
+  let mut highest : UInt64 := 0
+  let mut filled : UInt64 := 0
+  for i in [0:min shnum 65535] do
+    let h := shoff + 64 * i
+    let at_ := strOff + (Wire.u32 image h).toNat
+    if cstrIs image at_ ".text" || cstrIs image at_ ".rodata" || cstrIs image at_ ".data.rel.ro"
+        || cstrIs image at_ ".eh_frame" then
+      let addr := Wire.u64 image (h + 16)
+      if (deploying && addr != Wire.u64 image (h + 24)) || addr > programStart then
+        return Program.failed elf "a read-only section at an address it may not have"
+      -- (a section that takes no room in the file brings no bytes)
+      let size := if Wire.u32 image (h + 4) == 8 then 0 else Wire.u64 image (h + 32)
+      lowest := min lowest addr
+      highest := max highest (if overflows addr size then 0xFFFFFFFFFFFFFFFF else addr + size)
+      filled := if overflows filled size then 0xFFFFFFFFFFFFFFFF else filled + size
+  if deploying && (if overflows lowest filled then 0xFFFFFFFFFFFFFFFF else lowest + filled) > highest then
+    return Program.failed elf "read-only sections that overlap"
+  if highest > len then
+    return Program.failed elf "read-only sections that end past the length of the file"
+  let mut memory := Fast.pushZeros ByteArray.empty highest.toNat
+  for i in [0:min shnum 65535] do
+    let h := shoff + 64 * i
+    let at_ := strOff + (Wire.u32 image h).toNat
+    if Wire.u32 image (h + 4) != 8 && (cstrIs image at_ ".text" || cstrIs image at_ ".rodata"
+        || cstrIs image at_ ".data.rel.ro" || cstrIs image at_ ".eh_frame") then
+      -- (each lies inside the file, and its address and size inside the memory)
+      let off := min (Wire.u64 image (h + 24)).toNat elf.size
+      let size := min (Wire.u64 image (h + 32)).toNat elf.size
+      memory := elf.copySlice off memory (min (Wire.u64 image (h + 16)).toNat elf.size) size
+  -- the instructions run are those of the copy of .text in memory (`get_text_bytes`), which a section
+  -- loaded after it may overlap
+  let code := instructionWords memory (min text.addr.toNat elf.size) count
+  return ⟨memory, min text.addr.toNat elf.size, count, 0, memory.size, entry.toNat, syscalls.toArray, calls.toArray, "",
+    32768, version.toNat, 0, programStart + text.addr, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
 
 /-- Parses and relocates a deployed program (`parseWith`). -/
 def parse (image : ByteArray) : Program := parseWith image none
