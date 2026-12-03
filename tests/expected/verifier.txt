@@ -276,3 +276,36 @@ deploy v1: a call to just past the code: InstructionError(1, InvalidAccountData)
 deploy v2: a call to a system call no one provides: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
   signature 29C2ziGmr6U6o1keSJnCqvGVdCZZ9BGxANpgUwsLZSqXH4ju26ekBYuHh8ar9q7neYH9zkQ4JyuwcgcDdUZhdgMY
   payer 999984719560, alice 2000000000
+deploy a .text at an address other than its offset: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature GfBFeCQJsSfc9AdRSzNx85CP58dkJacQ4VYYDxJv1YTRT7qWyCpcYvrB4W9iSYej1vGWdAjScehUqDQKcH2UfHD
+  payer 999984709560, alice 2000000000
+load a read of the read-only region's first byte: loaded
+run a read of the read-only region's first byte: success, fee 5000, 3 units
+  signature 2DrJfVNT6ag3LPNDkX5JAzeHnmiWQQTywGBtxxUYK6VcV5pyNZrQE7coWqVFXfpd4dGF9zNGZUr9aVENtA8MQZMD
+  payer 999984704560, alice 2000000000
+load a read of the first byte of .text: loaded
+run a read of the first byte of .text: InstructionError(0, Custom(24)), fee 5000, 3 units
+  signature 5oP87wFXyAhtwBGnyg7jhYwixeq5gZKPUtPvPxy6QxLqPybdoe5eEyfQ76PMsuCuHR8hp9TDbr98CcuukyZrKqJA
+  payer 999984699560, alice 2000000000
+load a read of the last byte of .text: loaded
+run a read of the last byte of .text: success, fee 5000, 3 units
+  signature wfXSXZBgDZB4h1cxD4S6AVUHuUJXXm9jQdyYqR2wN8PGHBZEP8z8Ji4XonDSRKumg9oVvsw2ZdxQmeh3TfPhFKa
+  payer 999984694560, alice 2000000000
+load a read past the read-only sections: loaded
+run a read past the read-only sections: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+  signature 3TFTQBZRuA8pb5TXdNaw9j5BcfeCdezMeA48r44bJm4UNFPSZDv1NEqwck7ZScy1fJocTkAYd6BiyvdB66TFfUie
+  payer 999984689560, alice 2000000000
+load .text at address 0x80, read there: loaded
+run .text at address 0x80, read there: InstructionError(0, Custom(24)), fee 5000, 3 units
+  signature 53M7HWtxvtQX2cTCuptTHc9KnafBv1tTSDHhvJhTCqHJHdKUGz656qP6W9AAQxaHDwW2ZL2nGxDFZfJc8MrvSzH9
+  payer 999984684560, alice 2000000000
+load .text at address 0x80, read below it: loaded
+run .text at address 0x80, read below it: success, fee 5000, 3 units
+  signature oyLhFMJMw5E9i3Ycb1cXSw9GF7UoMmC5zeLMG8xrMKvSD8NgYKhq9ocVcvxaBUZ4epkN3sCFEaDzvnLVKozSHPK
+  payer 999984679560, alice 2000000000
+load .text at an address past 4 GiB: refused
+load .text ending at the length of the file: loaded
+run .text ending at the length of the file: success, fee 5000, 3 units
+  signature 3dwp3Utnq9FufFVEiBsb9tCHuumrfUgLEUdzzAFior6yNxKGyf5AuVYRBMbsE19KVgdhmhDpeiGuSScMf8XuVd9
+  payer 999984674560, alice 2000000000
+load .text ending past the length of the file: refused

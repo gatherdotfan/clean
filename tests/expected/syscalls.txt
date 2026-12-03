@@ -65,12 +65,13 @@ gets the clock to an address that is not aligned: InstructionError(0, ProgramFai
 derives an address, with the seeds at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 1528 units
   signature 46sVwc6hL4X1YCXCHR88Vn8aSUaKSDp1zpjDkuRVzyUTsqYCXZJ6RTLMGVv3bdVLkL4qJcVH34os7BRFXKhRuUU4
   payer 9999915000, alice 2000000000
-reads the first byte of the read-only region: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+reads the first byte of the read-only region: success, fee 5000, 129 units
   signature 435C82wiuXUig8tDyY85uxDSDGcNxDAdade57HouVKZxpzjEPbhbne4kgaNWoUaDDSiwU68vYGFMo55BM6kz1UM9
+  log: 0x0, 0x0, 0x0, 0x0, 0x0
   payer 9999910000, alice 2000000000
 reads a byte between the code and the constants: success, fee 5000, 130 units
   signature xAge1tZvayW3er9y623QkTvmBGYhcSWKmqVXaot6qfqGfswrP3st8NmWzXykvrLdLARMFKy5uPf6JKj5JayRKQr
-  log: 0x73, 0x0, 0x0, 0x0, 0x0
+  log: 0x0, 0x0, 0x0, 0x0, 0x0
   payer 9999905000, alice 2000000000
 reads the byte after the constants: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
   signature vpAPnGkC5ev7yuxoNNWUHy8ssvrCzQfPmtonG3aTbuKjMck8c1W5DQcW7VK1zyzixZn86zGvYwNmVdMvssD1wQz

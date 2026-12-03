@@ -820,6 +820,20 @@ const FILE_CASES: &[(usize, &str, &[(usize, &str)])] = &[
     (1, "allowed v1: a call to the last instruction", &[(300, "6d1e0000")]),
     (1, "v1: a call to just past the code", &[(300, "6e1e0000")]),
     (2, "v2: a call to a system call no one provides", &[(65127, "78")]),
+    (0, "a .text at an address other than its offset", &[(1144, "8000000000000000"), (24, "8000000000000000")]),
+];
+
+/// Programs put in place as if deployed long ago, for `verifier`: loaded as the runtime loads them, then run.
+const RUN_CASES: &[(usize, &str, &[(usize, &str)])] = &[
+    (0, "a read of the read-only region's first byte", &[(120, "1801000000000000000000000100000071100000000000009500000000000000")]),
+    (0, "a read of the first byte of .text", &[(120, "1801000078000000000000000100000071100000000000009500000000000000")]),
+    (0, "a read of the last byte of .text", &[(120, "180100000f040000000000000100000071100000000000009500000000000000")]),
+    (0, "a read past the read-only sections", &[(120, "1801000010040000000000000100000071100000000000009500000000000000")]),
+    (0, ".text at address 0x80, read there", &[(1144, "8000000000000000"), (24, "8000000000000000"), (120, "1801000080000000000000000100000071100000000000009500000000000000")]),
+    (0, ".text at address 0x80, read below it", &[(1144, "8000000000000000"), (24, "8000000000000000"), (120, "1801000078000000000000000100000071100000000000009500000000000000")]),
+    (0, ".text at an address past 4 GiB", &[(1144, "0800000001000000"), (24, "0800000001000000"), (120, "1801000000000000000000000100000071100000000000009500000000000000")]),
+    (0, ".text ending at the length of the file", &[(1144, "5001000000000000"), (24, "5001000000000000"), (120, "1801000000000000000000000100000071100000000000009500000000000000")]),
+    (0, ".text ending past the length of the file", &[(1144, "5801000000000000"), (24, "5801000000000000"), (120, "1801000000000000000000000100000071100000000000009500000000000000")]),
 ];
 
 fn verifier(files: &[String]) {
@@ -879,6 +893,29 @@ fn verifier(files: &[String]) {
             }
         }
         deploy(&mut chain, &format!("deploy {what}"), &format!("file program {n}"), &code);
+    }
+    // programs put in place as if deployed long ago: loaded as the runtime loads them (not as a deployment
+    // is checked), then run
+    for (n, (file, what, changes)) in RUN_CASES.iter().enumerate() {
+        let mut code = codes[*file].clone();
+        for (at, bytes) in changes.iter() {
+            for k in 0..bytes.len() / 2 {
+                code[at + k] = u8::from_str_radix(&bytes[2 * k..2 * k + 2], 16).unwrap();
+            }
+        }
+        let program = Address::new_from_array(hash(&format!("run program {n}")));
+        let (program_data, _) = Address::find_program_address(&[program.as_ref()], &LOADER);
+        let data = [&3u32.to_le_bytes()[..], &0u64.to_le_bytes(), &[0u8; 33], &code].concat();
+        chain.svm.set_account(program_data, Account { lamports: 1_000_000_000, data, owner: LOADER, ..Default::default() }).unwrap();
+        let data = [&2u32.to_le_bytes()[..], program_data.as_ref()].concat();
+        let account = Account { lamports: 1_141_440, data, owner: LOADER, executable: true, ..Default::default() };
+        match chain.svm.set_account(program, account) {
+            Ok(()) => {
+                println!("load {what}: loaded");
+                chain.signed(&format!("run {what}"), &[], &[Instruction { program_id: program, accounts: vec![], data: vec![] }]);
+            }
+            Err(_) => println!("load {what}: refused"),
+        }
     }
 }
 
