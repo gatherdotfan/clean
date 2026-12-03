@@ -1,4 +1,5 @@
 import Double
+import Encoding.Base58
 
 /-!
 # How long a slot lasts
@@ -85,6 +86,13 @@ def regimes (baseline : Regime) (activated : Array (Option UInt64)) (slotsPerEpo
     out := out.push (found[found.size - 1 - k]'(by omega))
   return out
 
+/-- The slot-time features' accounts, in the order of `reductions`. -/
+def keys : Array ByteArray := Id.run do
+  let mut out : Array ByteArray := Array.emptyWithCapacity reductions.size
+  for r in reductions do
+    out := out.push (Base58.decode r.1)
+  return out
+
 /-- The regime in force at `slot`. -/
 def at_ (rs : Array Regime) (slot : UInt64) : Regime := Id.run do
   let mut r := if h : 0 < rs.size then rs[0] else legacy
@@ -124,6 +132,17 @@ def years (rs : Array Regime) (start stop : UInt64) : UInt64 := Id.run do
       duration := Double.add duration (Double.div (Double.ofU64 (r.from_ - cursor)) (perYearAt rs cursor))
       cursor := r.from_
   return Double.add duration (Double.div (Double.ofU64 (stop - cursor)) (perYearAt rs cursor))
+
+/-- The regimes as Agave rebuilds them from a bank restored at `restoredAt`, whose fields say slots last
+`ns` and a year holds `perYear` (`snapshot_restore_slot_params_baseline`): from those, unless a reduction
+was in force there already; then what came before it is genesis's, which for mainnet, as for any cluster
+made with the defaults, is `legacy`. After a reduction is turned on later, at an epoch's first block, the
+same call gives what Agave's `refresh_slot_params` keeps: the baseline does not move. -/
+def restored (ns perYear restoredAt : UInt64) (activated : Array (Option UInt64)) (slotsPerEpoch firstNormalEpoch firstNormalSlot : UInt64) :
+    Array Regime :=
+  let reduced := regimes ⟨0, ns, perYear⟩ activated slotsPerEpoch firstNormalEpoch firstNormalSlot
+  if (at_ reduced restoredAt).from_ == 0 then reduced
+  else regimes legacy activated slotsPerEpoch firstNormalEpoch firstNormalSlot
 
 /-- Mainnet's regimes: 400 ms from genesis, then 350, 300, 250 and 200 ms from the epochs 1,020, 1,024,
 1,037 and 1,053. -/
