@@ -152,6 +152,7 @@ struct Node {
   int n2;
   Node *type;
   int flag;
+  struct Type *ltype; // a `let x := <number literals>`: the type a later use of x gave it (see elab.c, demand)
   // declaration context (for name resolution inside bodies)
   const char *ns;        // enclosing namespace ("" if none)
   const char **opens;    // opened namespaces
@@ -330,6 +331,8 @@ struct Var {
   bool is_mut;
   bool moved;  // some reference moves out of this variable
   bool hidden;
+  Node *lit;   // bound by `let x := <number literals>` with no type: Nat until a later use asks for another
+  Node *bad;   // ... whose `-` or `~~~` is an error unless such a use makes it other than a Nat
   int reg;     // the register that holds it for the whole function, or 0 (it lives in its frame slot)
   u64 uses;    // how often it is read or written, loops counting for more: decides who gets a register
 };
