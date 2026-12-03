@@ -1,0 +1,10 @@
+in turn: 100 101 101 101 105 105 · a shred of 90 taken
+one far ahead: 100 100 104 108 108 108 · a shred of 106 taken
+many far ahead: 100 100 100 100 104 108 · a shred of 106 taken
+one leader: 50 51 52 · a shred of 10 taken
+lower again: 100 100 100 · a shred of 60 taken
+late shred: 200 200 204 · a shred of 100 dropped
+two unscheduled, schedule: 100 100 104 104 104 104 · a shred of 106 taken
+two unscheduled, no schedule: 100 100 104 108 900000 · a shred of 106 dropped
+scheduled in turn: 100 100 104 · a shred of 90 taken
+ten leaders: 10 10 20 30 40 50 60 70 80 90 100 · a shred of 60 taken
