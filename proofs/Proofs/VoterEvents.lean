@@ -776,9 +776,9 @@ theorem js_wants (st : State) (b : Block) : JStep X st (st.wants b) := fun h =>
 
 /-- Deadlines set for a window found ready: in a timed run, each no earlier than the model's timeout. -/
 theorem js_startTimers (hw : X.P.window = 4) (st : State) (slot now : UInt64) (hp : ∃ p, ReadyAt X.r0 X.sn slot p)
-    (hk : X.clock = some now) (hlt : st.root < slot) (hrd : ∃ q, among (st.about slot).ready q = true) :
+    (ho : Origin X.r0 X.sn slot) (hk : X.clock = some now) (hlt : st.root < slot) (hrd : ∃ q, among (st.about slot).ready q = true) :
     JStep X st (st.startTimers slot now) := fun h => by
-  refine ⟨inv_startTimers _ _ _ h hp, fun m hc _ _ ht => ⟨[], ?_, ?_, .nil m⟩⟩
+  refine ⟨inv_startTimers _ _ _ h hp ho, fun m hc _ _ ht => ⟨[], ?_, ?_, .nil m⟩⟩
   · rw [startTimers_eq]; split
     · exact hc
     · exact core_congr hc rfl rfl rfl rfl
@@ -868,8 +868,8 @@ theorem js_tryWaiting (hw : X.P.window = 4) (st0 : State) : JStep X st0 st0.tryW
 /-! ## Parents ready: the Pool's `ParentReady` -/
 
 theorem js_parentReady (hw : X.P.window = 4) (st : State) (slot : UInt64) (p : Block) (now : UInt64)
-    (hp : st.root < slot → ReadyAt X.r0 X.sn slot p) (hk : X.clock = some now) :
-    JStep X st (st.parentReady slot p now) := by
+    (hp : st.root < slot → ReadyAt X.r0 X.sn slot p) (ho : st.root < slot → Origin X.r0 X.sn slot)
+    (hk : X.clock = some now) : JStep X st (st.parentReady slot p now) := by
   intro h
   unfold State.parentReady
   split
@@ -907,7 +907,7 @@ theorem js_parentReady (hw : X.P.window = 4) (st : State) (slot : UInt64) (p : B
       · rfl
       · exact put_root _ _
     have s2 := both hw s1 (js_tryWaiting hw _)
-    have s3 := both hw s2 (js_startTimers hw _ slot now ⟨p, hp hlt⟩ hk
+    have s3 := both hw s2 (js_startTimers hw _ slot now ⟨p, hp hlt⟩ (ho hlt) hk
       (by rw [(tryWaiting_keeps _).2, hrt]; exact hlt) ⟨p, by rw [tryWaiting_ready]; exact hr1⟩)
     generalize ((if among (st.about slot).ready p then st
       else st.put { st.about slot with ready := (st.about slot).ready.push p }).tryWaiting).startTimers slot now = s at s3 ⊢
@@ -1162,7 +1162,8 @@ theorem js_armFinal (hw : X.P.window = 4) (st0 : State) (b : Block) (now : UInt6
       have hheld : (⟨b, hh.parent⟩ : Held) ∈ X.sn.held := by
         rw [← e]; exact (h.about b.slot).held hh hm
       exact both hw hs (js_parentReady hw _ _ _ _ (fun _ => Or.inr
-        ⟨b, hb, hheld, UInt64.le_refl _, fun x h1 h2 => absurd h2 (UInt64.not_lt.mpr h1)⟩) hk)
+        ⟨b, hb, hheld, UInt64.le_refl _, fun x h1 h2 => absurd h2 (UInt64.not_lt.mpr h1)⟩)
+        (fun _ => Or.inr (Or.inl ⟨b, _, hb, hheld, rfl⟩)) hk)
     · exact hs
   · exact gs_refl h
 
@@ -1218,7 +1219,8 @@ theorem js_spread (hw : X.P.window = 4) (st0 : State) (from_ : UInt64) (parents 
       · show GS X st0 (if (p.2 % 4 == 0) = true then s.parentReady p.2 q now
           else s.put { s.about p.2 with ready := (s.about p.2).ready.push q })
         split
-        · refine both hw hs (js_parentReady hw _ _ _ _ (fun hlt => ?_) hk)
+        · rename_i h4
+          refine both hw hs (js_parentReady hw _ _ _ _ (fun hlt => ?_) (fun _ => Or.inl (by simpa using h4)) hk)
           rcases hp.2 q hq with hr | hz
           · exact hr
           · rw [hz] at hlt; exact absurd hlt (by simp [UInt64.lt_iff_toNat_lt])
@@ -1570,7 +1572,7 @@ theorem runs_justified (P : Alpenglow.Params) (hw : P.window = 4) (root : Block)
       { ids := (by simp [Seen.none]), cids := (by simp [Seen.none]), since := rfl, recs := (by simp [st0]),
         final := (by simp [st0]), marks := (by simp [st0]), timers := (by simp [st0]), root := Or.inl rfl }
     let X0 : Cx := ⟨P, root, Seen.none, ⟨none, []⟩, some now, T, now.toNat, Timed P T now []⟩
-    have g := js_parentReady (X := X0) hw st0 (root.slot + 1) root now (start_ready root) rfl h0
+    have g := js_parentReady (X := X0) hw st0 (root.slot + 1) root now (start_ready root) (fun _ => Or.inr (Or.inr rfl)) rfl h0
     have t0 : TI X0 st0 (initAt root.slot) := by
       intro hok
       refine ⟨⟨hok.1, hok.2.1, hok.2.2.1, fun n hn => by cases hn; rfl⟩, rfl, ?_, ?_⟩

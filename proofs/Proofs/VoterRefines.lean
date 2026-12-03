@@ -141,9 +141,15 @@ def SafeNotar (sn : Seen) (before : List Act) (b : Block) : Prop :=
 def SafeSkip (sn : Seen) (before : List Act) (s : UInt64) : Prop :=
   (∃ rep ∈ sn.reports, rep.slot = s ∧ skipStake rep) ∧ ∃ id, (⟨1, s, id⟩ : Act) ∈ before
 
+/-- Where a window is found ready, for its deadlines: at its first slot (by Definition 15, or the
+final-block departure), at the slot of a final block held here (the final-block rule, `armFinal`), or
+just after the block this validator started from (`start`). -/
+def Origin (r0 : Block) (sn : Seen) (w : UInt64) : Prop :=
+  w % 4 = 0 ∨ (∃ b p, isFinal sn b ∧ (⟨b, p⟩ : Held) ∈ sn.held ∧ b.slot = w) ∨ w = r0.slot + 1
+
 /-- Definition 17: a deadline is set for a window found ready, for a slot of it from the ready one on. -/
 def Deadline (r0 : Block) (sn : Seen) (t : Timer) : Prop :=
-  (∃ p, ReadyAt r0 sn t.ready p) ∧ first t.slot = first t.ready ∧ t.ready ≤ t.slot
+  (∃ p, ReadyAt r0 sn t.ready p) ∧ first t.slot = first t.ready ∧ t.ready ≤ t.slot ∧ Origin r0 sn t.ready
 
 /-- The event a vote is cast in: the time, if it is a tick, and the votes cast before it. -/
 structure Ctx where
@@ -968,17 +974,18 @@ theorem arm_mem (ts : Array Timer) (slot start T : UInt64) (t : Timer) (ht : t �
     · exact Or.inr ⟨rfl, k2 c2⟩
   · exact Or.inr ⟨rfl, k3 (by simpa using c3)⟩
 
-theorem inv_startTimers (st : State) (slot now : UInt64) (h : Inv r0 sn st) (hp : ∃ p, ReadyAt r0 sn slot p) :
-    Good r0 sn c st (st.startTimers slot now) := by
+theorem inv_startTimers (st : State) (slot now : UInt64) (h : Inv r0 sn st) (hp : ∃ p, ReadyAt r0 sn slot p)
+    (ho : Origin r0 sn slot) : Good r0 sn c st (st.startTimers slot now) := by
   rw [startTimers_eq]; split
   · exact good_refl h
   · refine good_frame _ _ h rfl rfl rfl rfl rfl rfl (fun t ht => ?_)
     rcases arm_mem _ _ _ _ t ht with ht | ⟨hr, hf, hle⟩
     · exact h.timers t ht
-    · exact ⟨by rw [hr]; exact hp, by rw [hr]; exact hf, by rw [hr]; exact hle⟩
+    · exact ⟨by rw [hr]; exact hp, by rw [hr]; exact hf, by rw [hr]; exact hle, by rw [hr]; exact ho⟩
 
 theorem inv_parentReady (st : State) (slot : UInt64) (p : Block) (now : UInt64) (h : Inv r0 sn st)
-    (hp : st.root < slot → ReadyAt r0 sn slot p) : Good r0 sn c st (st.parentReady slot p now) := by
+    (hp : st.root < slot → ReadyAt r0 sn slot p) (ho : st.root < slot → Origin r0 sn slot) :
+    Good r0 sn c st (st.parentReady slot p now) := by
   unfold State.parentReady
   split
   · exact good_refl h
@@ -998,7 +1005,7 @@ theorem inv_parentReady (st : State) (slot : UInt64) (p : Block) (now : UInt64) 
         · have := hr.ready q hq; rwa [about_slot] at this
         · exact hp hlt
     have h2 := good_trans h1 (inv_tryWaiting _ h1.1)
-    have h3 := good_trans h2 (inv_startTimers _ slot now h2.1 ⟨p, hp hlt⟩)
+    have h3 := good_trans h2 (inv_startTimers _ slot now h2.1 ⟨p, hp hlt⟩ (ho hlt))
     generalize ((if among (st.about slot).ready p then st else st.put { st.about slot with ready := (st.about slot).ready.push p }).tryWaiting).startTimers slot now = s at h3 ⊢
     exact good_trans h3 (good_frame _ _ h3.1 rfl rfl rfl rfl rfl rfl (fun t ht => h3.1.timers t ht))
 
@@ -1121,7 +1128,8 @@ theorem inv_armFinal (st0 : State) (b : Block) (now : UInt64) (h : Inv r0 sn st0
       have hheld : (⟨b, hh.parent⟩ : Held) ∈ sn.held := by
         rw [← e]; exact (h.about b.slot).held hh hm
       exact good_trans hs (inv_parentReady _ _ _ _ hs.1 (fun _ => Or.inr
-        ⟨b, hb, hheld, UInt64.le_refl _, fun x h1 h2 => absurd h2 (UInt64.not_lt.mpr h1)⟩))
+        ⟨b, hb, hheld, UInt64.le_refl _, fun x h1 h2 => absurd h2 (UInt64.not_lt.mpr h1)⟩)
+        (fun _ => Or.inr (Or.inl ⟨b, _, hb, hheld, rfl⟩)))
     · exact hs
   · exact good_refl h
 
@@ -1184,7 +1192,8 @@ theorem inv_spread (st0 : State) (from_ : UInt64) (parents : Array Block) (now :
       · show Good r0 sn c st0 (if (p.2 % 4 == 0) = true then s.parentReady p.2 q now
           else s.put { s.about p.2 with ready := (s.about p.2).ready.push q })
         split
-        · refine good_trans hs (inv_parentReady _ _ _ _ hs.1 (fun hlt => ?_))
+        · rename_i h4
+          refine good_trans hs (inv_parentReady _ _ _ _ hs.1 (fun hlt => ?_) (fun _ => Or.inl (by simpa using h4)))
           rcases hp.2 q hq with hr | hz
           · exact hr
           · rw [hz] at hlt; exact absurd hlt (by simp [UInt64.lt_iff_toNat_lt])
@@ -1658,8 +1667,12 @@ theorem inv_seen {a b : Seen} {st : State} (h : Inv r0 a st) (hle : a.le b)
   final := fun x hx => final_mono hle (h.final x hx)
   marks := h.marks
   timers := fun t ht => by
-    obtain ⟨⟨p, hp⟩, h2, h3⟩ := h.timers t ht
-    exact ⟨⟨p, readyAt_mono hle hp⟩, h2, h3⟩
+    obtain ⟨⟨p, hp⟩, h2, h3, h4⟩ := h.timers t ht
+    refine ⟨⟨p, readyAt_mono hle hp⟩, h2, h3, ?_⟩
+    rcases h4 with h4 | ⟨b, q, hb, hq, e⟩ | h4
+    · exact Or.inl h4
+    · exact Or.inr (Or.inl ⟨b, q, final_mono hle hb, hle.2.1 _ hq, e⟩)
+    · exact Or.inr (Or.inr h4)
   root := by
     rcases h.root with e | e
     · exact Or.inl e
@@ -1731,7 +1744,7 @@ theorem start_good (root : Block) (T now : UInt64) (c : Ctx) :
       0, T, 0, Array.emptyWithCapacity 8, false, 0, root.id⟩ : State) :=
     { ids := (by simp [Seen.none]), cids := (by simp [Seen.none]), since := rfl, recs := (by simp), final := (by simp),
       marks := (by simp), timers := (by simp), root := Or.inl rfl }
-  exact inv_parentReady _ _ _ _ h0 (start_ready root)
+  exact inv_parentReady _ _ _ _ h0 (start_ready root) (fun _ => Or.inr (Or.inr rfl))
 
 /-- **`Voter` refines Algorithm 1.** From `start`, after any events `es`, the next event `e` only appends
 to the acts, and every vote it appends meets the guard of its kind (`VoteOk`), given what was seen up to
