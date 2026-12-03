@@ -522,7 +522,7 @@ theorem cap_le (w : UInt64) : (if w > 3600000 then 3600000 else w) ≤ 3600000 :
   · rename_i h; exact UInt64.not_lt.mp h
 
 theorem delay_le (st : State) (slot : UInt64) : st.delay slot ≤ 3600000 := by
-  unfold State.delay
+  unfold State.delay roundUp
   exact cap_le _
 
 def runStep (slot : UInt64) (t : Timer) (r : Bool) : Id (ForInStep Bool) :=

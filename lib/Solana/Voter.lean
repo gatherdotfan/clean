@@ -344,14 +344,28 @@ def arm (timers : Array Timer) (slot start slotTime : UInt64) : Array Timer :=
   let t2 := if slot % 4 <= 1 then t1.push ⟨slot, slot + 2, start + 3 * slotTime⟩ else t1
   if slot % 4 == 0 then t2.push ⟨slot, slot + 3, start + 4 * slotTime⟩ else t2
 
+/-- 400 ms grown `n` times by 1.05 (200 times at most: past 187 the wait is an hour anyway), in units
+of 2⁻⁴⁰ ms: each step adds a twentieth, rounded down. The test of the size before each step never fails
+(the wait stays below 8.0 × 10¹⁸); it keeps the sum from overflowing. -/
+def grown (n : UInt64) : UInt64 := Id.run do
+  let mut wait : UInt64 := 439804651110400
+  for _ in [0:(if n > 200 then 200 else n).toNat] do
+    wait := if wait > 0x7000000000000000 then wait else wait + wait / 20
+  return wait
+
+/-- A wait in units of 2⁻⁴⁰ ms, rounded up to the millisecond, to an hour at most. -/
+def roundUp (wait : UInt64) : UInt64 :=
+  let ms := (wait + 0xFFFFFFFFFF) >>> 40
+  if ms > 3600000 then 3600000 else ms
+
 /-- How long after its parent is ready a slot is waited for, besides its own time: 400 ms, and while
-nothing is final a twentieth more for each window since the last final slot, to an hour at most. -/
-def State.delay (st : State) (slot : UInt64) : UInt64 := Id.run do
+nothing is final 1.05 times as long for each window since the last final slot, to an hour at most.
+As Agave's, which takes 400 ms × 1.05ⁿ to the nanosecond: `roundUp (grown n)` is ⌈400 × 1.05ⁿ⌉ ms
+exactly for every n up to 200 (the hour is reached at 187), so a deadline never falls before Agave's.
+(Grown in whole milliseconds, rounded down each window, it fell short by up to 4 ms.) -/
+def State.delay (st : State) (slot : UInt64) : UInt64 :=
   let windows := if st.stalled && slot > st.standstill then (slot - st.standstill) / 4 else 0
-  let mut wait : UInt64 := 400
-  for _ in [0:(if windows > 200 then 200 else windows).toNat] do
-    wait := wait * 105 / 100
-  return if wait > 3600000 then 3600000 else wait
+  roundUp (grown windows)
 
 /-- The deadlines of the slots from `slot` to the end of its window start to run at `now`, unless they already do. -/
 def State.startTimers (st : State) (slot now : UInt64) : State := Id.run do

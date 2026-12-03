@@ -444,66 +444,76 @@ theorem mem_arm (ts : Array Timer) (slot start T : UInt64) (t : Timer) (ht : t �
 
 /-! ## The wait: at least 400 ms -/
 
-theorem grow_bound (j : Nat) (hj : j ≤ 200) : 400 * 105 ^ j < 8000000 * 100 ^ j := by
-  have hbig : 400 * 105 ^ 200 < 8000000 * 100 ^ 200 := by decide
-  have e : 105 ^ 200 = 105 ^ j * 105 ^ (200 - j) := by rw [← Nat.pow_add]; congr 1; omega
-  have e2 : 100 ^ 200 = 100 ^ j * 100 ^ (200 - j) := by rw [← Nat.pow_add]; congr 1; omega
-  have hp : 100 ^ (200 - j) ≤ 105 ^ (200 - j) := Nat.pow_le_pow_left (by decide) _
-  have : 400 * 105 ^ j * 105 ^ (200 - j) < 8000000 * 100 ^ j * 105 ^ (200 - j) := by
-    calc 400 * 105 ^ j * 105 ^ (200 - j) = 400 * 105 ^ 200 := by rw [e, Nat.mul_assoc]
-    _ < 8000000 * 100 ^ 200 := hbig
-    _ = 8000000 * 100 ^ j * 100 ^ (200 - j) := by rw [e2, Nat.mul_assoc]
-    _ ≤ 8000000 * 100 ^ j * 105 ^ (200 - j) := Nat.mul_le_mul_left _ hp
-  exact Nat.lt_of_mul_lt_mul_right this
-
-theorem grow_loop (l : List Nat) (w : UInt64) (j : Nat) (hj : j + l.length ≤ 200) (h1 : 400 ≤ w.toNat)
-    (h2 : w.toNat * 100 ^ j ≤ 400 * 105 ^ j) :
-    400 ≤ (forIn (m := Id) l w (fun _ s => pure (ForInStep.yield (s * 105 / 100)))).toNat := by
-  induction l generalizing w j with
-  | nil => exact h1
+/-- The wait in units of 2⁻⁴⁰ ms only grows, from 400 ms, and stays below 9 × 2⁶⁰ (so nothing overflows). -/
+theorem grow_loop (l : List Nat) (w : UInt64) (h1 : 439804651110400 ≤ w.toNat)
+    (h2 : w.toNat < 10376293541461622784) :
+    439804651110400 ≤ (forIn (m := Id) l w (fun _ s =>
+        pure (ForInStep.yield (if s > 0x7000000000000000 then s else s + s / 20)))).toNat ∧
+      (forIn (m := Id) l w (fun _ s =>
+        pure (ForInStep.yield (if s > 0x7000000000000000 then s else s + s / 20)))).toNat
+        < 10376293541461622784 := by
+  induction l generalizing w with
+  | nil => exact ⟨h1, h2⟩
   | cons x rest ih =>
     rw [List.forIn_cons]
-    show 400 ≤ (forIn (m := Id) rest (w * 105 / 100) (fun _ s => pure (ForInStep.yield (s * 105 / 100)))).toNat
-    simp only [List.length_cons] at hj
-    have hk := grow_bound j (by omega)
-    have hw8 : w.toNat < 8000000 := by
-      have : w.toNat * 100 ^ j < 8000000 * 100 ^ j := Nat.lt_of_le_of_lt h2 hk
-      exact Nat.lt_of_mul_lt_mul_right this
-    have e : (w * 105 / 100).toNat = w.toNat * 105 / 100 := by
-      rw [UInt64.toNat_div, UInt64.toNat_mul]
-      have : w.toNat * (105 : UInt64).toNat < 18446744073709551616 := by
-        show w.toNat * 105 < 18446744073709551616; omega
-      rw [Nat.mod_eq_of_lt (by simpa using this)]; rfl
-    apply ih (w * 105 / 100) (j + 1) (by omega)
-    · rw [e]; omega
-    · rw [e]
-      calc w.toNat * 105 / 100 * 100 ^ (j + 1) = w.toNat * 105 / 100 * 100 * 100 ^ j := by
-            rw [Nat.pow_succ, Nat.mul_comm (100 ^ j) 100, Nat.mul_assoc]
-      _ ≤ w.toNat * 105 * 100 ^ j := Nat.mul_le_mul_right _ (Nat.div_mul_le_self _ _)
-      _ = 105 * (w.toNat * 100 ^ j) := by rw [Nat.mul_comm w.toNat 105, Nat.mul_assoc]
-      _ ≤ 105 * (400 * 105 ^ j) := Nat.mul_le_mul_left _ h2
-      _ = 400 * 105 ^ (j + 1) := by rw [Nat.pow_succ', Nat.mul_left_comm]
+    show 439804651110400 ≤ (forIn (m := Id) rest (if w > 0x7000000000000000 then w else w + w / 20)
+        (fun _ s => pure (ForInStep.yield (if s > 0x7000000000000000 then s else s + s / 20)))).toNat ∧
+      (forIn (m := Id) rest (if w > 0x7000000000000000 then w else w + w / 20)
+        (fun _ s => pure (ForInStep.yield (if s > 0x7000000000000000 then s else s + s / 20)))).toNat
+        < 10376293541461622784
+    by_cases hb : w > 0x7000000000000000
+    · simp only [hb, ↓reduceIte]
+      exact ih w h1 h2
+    · simp only [hb, ↓reduceIte]
+      have hle : w.toNat ≤ 8070450532247928832 := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hb)
+      have e : (w + w / 20).toNat = w.toNat + w.toNat / 20 := by
+        rw [UInt64.toNat_add, UInt64.toNat_div]
+        show (w.toNat + w.toNat / 20) % 18446744073709551616 = w.toNat + w.toNat / 20
+        exact Nat.mod_eq_of_lt (by omega)
+      apply ih
+      · rw [e]; omega
+      · rw [e]; omega
+
+/-- Rounded up to the millisecond, a wait of at least 400 ms is at least 400 ms. -/
+theorem round_ge (w : UInt64) (h1 : 439804651110400 ≤ w.toNat) (h2 : w.toNat < 10376293541461622784) :
+    400 ≤ ((w + 0xFFFFFFFFFF) >>> 40).toNat := by
+  have e : (w + 0xFFFFFFFFFF).toNat = w.toNat + 1099511627775 := by
+    rw [UInt64.toNat_add]
+    show (w.toNat + 1099511627775) % 18446744073709551616 = w.toNat + 1099511627775
+    exact Nat.mod_eq_of_lt (by omega)
+  rw [UInt64.toNat_shiftRight, e]
+  show 400 ≤ (w.toNat + 1099511627775) >>> (40 % 64)
+  rw [Nat.shiftRight_eq_div_pow]
+  show 400 ≤ (w.toNat + 1099511627775) / 1099511627776
+  exact (Nat.le_div_iff_mul_le (by decide)).mpr (by omega)
 
 theorem cap_ge (w : UInt64) (h : 400 ≤ w.toNat) : 400 ≤ (if w > 3600000 then 3600000 else w).toNat := by
   split
   · decide
   · exact h
 
+theorem grown_bounds (n : UInt64) :
+    439804651110400 ≤ (grown n).toNat ∧ (grown n).toNat < 10376293541461622784 := by
+  unfold grown
+  simp only [Id.run]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  exact grow_loop _ 439804651110400 (by decide) (by decide)
+
+theorem grown_zero : grown 0 = 439804651110400 := by
+  unfold grown
+  simp only [Id.run]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  rfl
+
+theorem roundUp_ge (w : UInt64) (h1 : 439804651110400 ≤ w.toNat) (h2 : w.toNat < 10376293541461622784) :
+    400 ≤ (roundUp w).toNat := by
+  unfold roundUp
+  exact cap_ge _ (round_ge w h1 h2)
+
 /-- `Voter` waits at least 400 ms past a window's readiness, besides the slot times. -/
 theorem delay_ge (st : State) (slot : UInt64) : 400 ≤ (st.delay slot).toNat := by
   unfold State.delay
-  simp only [Id.run, bind_pure_comp]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  generalize (if (st.stalled && decide (slot > st.standstill)) = true then (slot - st.standstill) / 4 else 0) = W
-  have hn : (if W > 200 then 200 else W) ≤ (200 : UInt64) := by
-    split
-    · exact UInt64.le_refl _
-    · exact UInt64.not_lt.mp ‹_›
-  generalize (if W > 200 then 200 else W) = n at hn ⊢
-  have hn' : n.toNat ≤ 200 := UInt64.le_iff_toNat_le.mp hn
-  have := grow_loop (List.range' [:n.toNat].start [:n.toNat].size [:n.toNat].step) 400 0
-    (by simp; omega) (by decide) (by decide)
-  exact cap_ge _ this
+  exact roundUp_ge _ (grown_bounds _).1 (grown_bounds _).2
 
 /-- And exactly 400 ms unless a stall was noted before the slot. -/
 theorem delay_calm (st : State) (slot : UInt64) (h : ¬ (st.stalled = true ∧ st.standstill < slot)) :
@@ -511,7 +521,10 @@ theorem delay_calm (st : State) (slot : UInt64) (h : ¬ (st.stalled = true ∧ s
   unfold State.delay
   have : (st.stalled && decide (slot > st.standstill)) = false := by
     cases hs : st.stalled <;> simp_all
-  simp [this]
+  simp only [this, Bool.false_eq_true, ↓reduceIte]
+  show roundUp (grown 0) = 400
+  rw [grown_zero]
+  decide
 
 /-! ## Justified events -/
 
