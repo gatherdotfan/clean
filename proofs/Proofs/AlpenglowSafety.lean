@@ -49,13 +49,25 @@ open Alpenglow
 
 variable {N H : Type}
 
+/-- The votes a node cast, each with the time it was cast: any set of them, finite or not. A node that
+keeps going casts infinitely many, so a list would not do for liveness (`Proofs.AlpenglowProgress`). -/
+structure VoteSet (H : Type) where
+  has : Vote H × Nat → Prop
+
+instance : Membership (Vote H × Nat) (VoteSet H) := ⟨fun s x => s.has x⟩
+
+/-- The votes of a list. -/
+def VoteSet.ofList (l : List (Vote H × Nat)) : VoteSet H := ⟨fun x => x ∈ l⟩
+
+@[simp] theorem VoteSet.mem_ofList {l : List (Vote H × Nat)} {x : Vote H × Nat} : x ∈ VoteSet.ofList l ↔ x ∈ l := Iff.rfl
+
 /-- The nodes, their stake and votes, and the blocks. -/
 structure Net (N H : Type) where
   nodes : List N
   stake : N → Nat
   correct : N → Bool
   /-- The votes each node cast, each with the time it was cast. -/
-  votes : N → List (Vote H × Nat)
+  votes : N → VoteSet H
   slotOf : H → Nat
   parent : H → H
   genesis : H
@@ -171,7 +183,7 @@ inductive Desc (a : H) : H → Prop
   | up {b : H} : Desc a (X.parent b) → Desc a b
 
 /-- What a correct node's votes satisfy (see the module doc). -/
-structure Honest (l : List (Vote H × Nat)) : Prop where
+structure Honest (l : VoteSet H) : Prop where
   one : ∀ x t y u, (x, t) ∈ l → (y, u) ∈ l → x.initial = true → y.initial = true → x.slot = y.slot → x = y
   finalAlone : ∀ s t y u, (Vote.final s, t) ∈ l → (y, u) ∈ l → y.slot = s → y.bad = false
   above : ∀ s h t, (Vote.notar s h, t) ∈ l → X.slotOf X.genesis < s
@@ -229,12 +241,12 @@ theorem someone (hA : X.A1) {t q : Nat} {ok : Vote H → Prop} (h : X.Backed t q
 section
 variable {X}
 
-theorem notar_notar {l : List (Vote H × Nat)} (hh : X.Honest l) {s : Nat} {h h' : H} {t u : Nat}
+theorem notar_notar {l : VoteSet H} (hh : X.Honest l) {s : Nat} {h h' : H} {t u : Nat}
     (h1 : (Vote.notar s h, t) ∈ l) (h2 : (Vote.notar s h', u) ∈ l) : h = h' := by
   have := hh.one _ _ _ _ h1 h2 rfl rfl rfl
   cases this; rfl
 
-theorem notar_skip {l : List (Vote H × Nat)} (hh : X.Honest l) {s : Nat} {h : H} {t u : Nat}
+theorem notar_skip {l : VoteSet H} (hh : X.Honest l) {s : Nat} {h : H} {t u : Nat}
     (h1 : (Vote.notar s h, t) ∈ l) (h2 : (Vote.skip s, u) ∈ l) : False := by
   have := hh.one _ _ _ _ h1 h2 rfl rfl rfl
   cases this

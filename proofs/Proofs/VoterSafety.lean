@@ -543,7 +543,7 @@ theorem voter_honest (X : Net N ByteArray) (r0 : Block) (hS : Setup X r0) (h1 : 
     (T now : UInt64) (es : List Event) (hids : ∀ x ∈ es, x.ids) (τ : Nat → Nat)
     (hτ : ∀ i j, i ≤ j → τ i ≤ τ j) (hsn : ∀ i, i ≤ es.length → SeenOk X (seenOf (es.take i)) (τ i))
     (L : List (Act × Nat)) (hL1 : L.map Prod.fst = (run (start r0 T now) es).acts.toList) (hL2 : TOk r0 es L) :
-    X.Honest (tv τ L) := by
+    X.Honest (VoteSet.ofList (tv τ L)) := by
   have hv := Paper.voter_votes r0 T now es hids
   have acts_mem : ∀ a i, (a, i) ∈ L → a ∈ (run (start r0 T now) es).acts.toList := fun a i hm => by
     rw [← hL1]; exact List.mem_map_of_mem (f := Prod.fst) hm
@@ -708,7 +708,7 @@ theorem voter_safety (X : Net N ByteArray) (hA : X.A1) (r0 : Block) (hS : Setup 
     (hrun : ∀ n ∈ X.nodes, X.correct n = true → ∃ (T now : UInt64) (es : List Event) (τ : Nat → Nat)
       (L : List (Act × Nat)), (∀ x ∈ es, x.ids) ∧ (∀ i j, i ≤ j → τ i ≤ τ j) ∧
       (∀ i, i ≤ es.length → SeenOk X (seenOf (es.take i)) (τ i)) ∧
-      L.map Prod.fst = (run (start r0 T now) es).acts.toList ∧ TOk r0 es L ∧ X.votes n = tv τ L)
+      L.map Prod.fst = (run (start r0 T now) es).acts.toList ∧ TOk r0 es L ∧ X.votes n = VoteSet.ofList (tv τ L))
     {t t' s s' : Nat} {b b' : ByteArray} (hf : X.Finalized t s b) (hf' : X.Finalized t' s' b') (hle : s ≤ s') :
     X.Desc b b' := by
   refine Net.safety hA (fun n hn hc => ?_) hf hf' hle
