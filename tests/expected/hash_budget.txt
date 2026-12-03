@@ -1,0 +1,6 @@
+three ranges, within the budget: success, 197 of 10000 units, the hash as expected: true
+no ranges: success, 100 of 10000 units, the hash as expected: true
+a range past the budget, then one that cannot be read: compute budget exceeded, 5000 of 5000 units
+a range that cannot be read: access violation, 93 of 5000 units
+20,001 ranges: access violation, 89 of 5000 units
+1,000 ranges of 32 KiB, the budget for a few: compute budget exceeded, 200000 of 200000 units
