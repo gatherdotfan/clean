@@ -4,6 +4,7 @@ import Proofs.VoterModel
 import Proofs.VoterEvents
 import Proofs.VoterSafety
 import Proofs.AlpenglowLive
+import Proofs.AlpenglowProgress
 import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
@@ -57,3 +58,10 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Events.deadline_exact
 #print axioms Voter.Events.delay_ge
 #print axioms Voter.Events.delay_calm
+-- a network of correct nodes keeps going, without timing (Lemmas 36 to 42)
+#print axioms Alpenglow.Safety.Live.skip_or_many
+#print axioms Alpenglow.Safety.Live.many_nf
+#print axioms Alpenglow.Safety.Live.window_cert
+#print axioms Alpenglow.Safety.Live.next_window
+#print axioms Alpenglow.Safety.Live.all_timeouts
+#print axioms Alpenglow.Safety.Live.progress
