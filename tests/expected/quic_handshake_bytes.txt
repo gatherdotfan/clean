@@ -1,0 +1,8 @@
+after the hello: stage 1, 661 bytes of transcript
+a certificate: stage 1, 923 bytes of transcript, the key is the client's: true
+the same again: failed (a second certificate)
+a certificate with no key: failed (the certificate holds no Ed25519 key)
+100 bytes after the hello: open
+bytes ending at 16384: open
+bytes ending one past it: closed: more than 16384 handshake bytes at one level
+bytes at the largest offset: closed: more than 16384 handshake bytes at one level

@@ -228,19 +228,27 @@ def Session.take (s : Session) (m seed identity : ByteArray) : Session × ByteAr
     let transcript := s.transcript ++ m
     let hs := handshakeSecret (X25519.multiply s.secret (share.extract 4 36))
     return ({ s with transcript := transcript, stage := 1, clientHandshake := derive hs "c hs traffic" transcript, serverHandshake := derive hs "s hs traffic" transcript, master := masterSecret hs }, nothing, nothing)
-  if kind == 8 && !s.server then
+  -- (each message below comes once, in this order: what a server says before its certificate, the
+  -- certificate, the signature, the closing hash; one out of place ends the handshake)
+  if kind == 8 && !s.server && s.peer.size == 0 then
     -- EncryptedExtensions: the protocol chosen and the server's transport parameters
     return ({ s with transcript := s.transcript ++ m, parameters := extensionIn (body.extract 2 body.size) 57 }, nothing, nothing)
-  if kind == 13 && !s.server then
+  if kind == 13 && !s.server && s.peer.size == 0 then
     -- CertificateRequest
     return ({ s with transcript := s.transcript ++ m, asked := true, context := body.extract 1 (1 + number body 0 1) }, nothing, nothing)
   if kind == 11 then
-    -- Certificate: a context, then a list whose first entry is the sender's own
+    -- Certificate: a context, then a list whose first entry is the sender's own; only one
+    if s.peer.size != 0 then
+      return (s.fail "a second certificate", nothing, nothing)
     let o := 1 + number body 0 1
-    let cert := body.extract (o + 6) (o + 6 + number body (o + 3) 3)
-    return ({ s with transcript := s.transcript ++ m, peer := keyIn cert, proven := false }, nothing, nothing)
+    let peer := keyIn (body.extract (o + 6) (o + 6 + number body (o + 3) 3))
+    if peer.size != 32 then
+      return (s.fail "the certificate holds no Ed25519 key", nothing, nothing)
+    return ({ s with transcript := s.transcript ++ m, peer := peer, proven := false }, nothing, nothing)
   if kind == 15 then
-    -- CertificateVerify: the sender's signature of everything up to its certificate
+    -- CertificateVerify: the sender's signature of everything up to its certificate; only one
+    if s.proven then
+      return (s.fail "a second signature", nothing, nothing)
     if number body 0 2 != 0x0807 || s.peer.size != 32
         || !(Ed25519.verify s.peer (body.extract 4 (4 + number body 2 2)) (toSign (!s.server) s.transcript)) then
       return (s.fail "the other side's signature does not hold", nothing, nothing)
