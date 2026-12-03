@@ -1083,9 +1083,14 @@ def Program.used (p : Program) : Program :=
   else if p.native == 0 then p.translated
   else { p with uses := if p.uses < 0xFFFFFFF0 then p.uses + 1 else p.uses }
 
-/-- Loads a program: parses it, and makes it ready to be translated as it runs, if this machine can run
-the translation. -/
-def load (image : ByteArray) : Program := (parse image).translated
+/-- Loads a program as the runtime loads a deployed one: parses it, refuses it if the verifier does
+(`Program.verified`, as `Bank.withPrograms` does), and makes it ready to be translated as it runs, if this
+machine can run the translation. -/
+def load (image : ByteArray) : Program := (parse image).verified.translated
+
+/-- `load` without the verifier, for tests that run arbitrary instructions on purpose (the machine code
+against the interpreter on random programs). Nothing the client runs loads a program this way. -/
+def loadUnverified (image : ByteArray) : Program := (parse image).translated
 
 -- ------------------------------------------------------------------- memory
 --
