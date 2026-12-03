@@ -193,12 +193,20 @@ def partition (seed key : ByteArray) (partitions : UInt64) : UInt64 :=
 /-- The years between two slots, as a double, under the regimes `rs` (`SlotTime`). -/
 def years (rs : Array SlotTime.Regime) (start stop : UInt64) : UInt64 := SlotTime.years rs start stop
 
+/-- Where inflation's years are counted from: the first slot of the epoch before the one inflation was
+turned on in (`start`, `Features.inflationStart`), as rewards started to accrue then (Agave's
+`inflation_start_slot_aligned_to_rewards`). On mainnet, full inflation was turned on in epoch 150, so this is
+slot 64,368,000. -/
+def inflationFrom (start slotsPerEpoch firstNormalEpoch firstNormalSlot : UInt64) : UInt64 :=
+  let e := SlotTime.epochOf slotsPerEpoch firstNormalEpoch firstNormalSlot start
+  SlotTime.firstSlot slotsPerEpoch firstNormalEpoch firstNormalSlot (if e == 0 then 0 else e - 1)
+
 /-- The most an epoch can pay in rewards: the inflation rate at its start (which has fallen by `taper` a
-year from `initial` since slot 64,368,000, and stops at `terminal`), times the supply, times the epoch's
-length in years, in double precision as the chain computes it. `inflation` is the snapshot manifest's:
-initial, terminal, taper, the foundation's share and its term. -/
-def budget (rs : Array SlotTime.Regime) (inflation : ByteArray) (epoch slotsPerEpoch supply : UInt64) : UInt64 :=
-  let year := years rs 64368000 (epoch * slotsPerEpoch)
+year from `initial` since slot `from_`, `inflationFrom`, and stops at `terminal`), times the supply, times
+the epoch's length in years, in double precision as the chain computes it. `inflation` is the snapshot
+manifest's: initial, terminal, taper, the foundation's share and its term. -/
+def budget (rs : Array SlotTime.Regime) (from_ : UInt64) (inflation : ByteArray) (epoch slotsPerEpoch supply : UInt64) : UInt64 :=
+  let year := years rs from_ (epoch * slotsPerEpoch)
   let tapered := Double.mul (Wire.u64 inflation 0) (Double.pow (Double.sub 0x3FF0000000000000 (Wire.u64 inflation 16)) year)
   let total := if tapered > Wire.u64 inflation 8 then tapered else Wire.u64 inflation 8
   let rate := if year < Wire.u64 inflation 32 then Double.sub total (Double.mul total (Wire.u64 inflation 24)) else total

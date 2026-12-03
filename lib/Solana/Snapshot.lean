@@ -171,12 +171,14 @@ structure Manifest where
   /-- the fee rate governor (33 bytes: the target lamports a signature and signatures a slot, the minimum
   and maximum, the burn percent); `lamportsPerSignature` is the bank's own number from it -/
   governor : ByteArray
+  /-- the slot inflation's years are counted from (`Epoch.inflationFrom`): 0 until the features are read -/
+  inflationFrom : UInt64
   deriving Inhabited
 
 def Manifest.failed (why : String) : Manifest :=
   ⟨why, 0, 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, ByteArray.empty,
     0, ByteArray.empty, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, ByteArray.empty,
-    0, 0, Array.emptyWithCapacity 0, ByteArray.empty⟩
+    0, 0, Array.emptyWithCapacity 0, ByteArray.empty, 0⟩
 
 /-- Reads a map of vote accounts (address, stake, account). Returns the offset after it, and the voters
 with stake if `keep` is set. An account is: lamports, data (length-prefixed), owner, executable, rent epoch. -/
@@ -358,6 +360,6 @@ def parse (b : ByteArray) : Manifest := Id.run do
   return ⟨"", slot, parentSlot, hash, parentHash, blockhash, blockHeight, (if epoch == 0 then counted else epoch), capitalization, accountsDataLen, transactionCount,
     signatureCount, tickHeight, ticksPerSlot, hashesPerTick, lamportsPerSignature, slotsPerEpoch, leaderScheduleOffset, warmup,
     firstNormalEpoch, firstNormalSlot, leader, blockhashes, queue, lastHashIndex, voteCount, delegations, epochStakes, ltHash, blockId, inflation, stakeKeys,
-    nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩], governor⟩
+    nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩], governor, 0⟩
 
 end Snapshot
