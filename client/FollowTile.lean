@@ -392,7 +392,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           let repair := snap.field row Nodes.fRepair
           if peers.size < 16 && repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
             peers := peers.push ⟨snap.keys.extract (32 * row) (32 * row + 32), addrIp repair, addrPort repair, 0⟩
-        let (got, asked) ← RunBlock.fetchFrom port cfg.seed cfg.pubkey peers s.slot 0 800 s.data s.last
+        let (got, asked) ← RunBlock.fetchFrom port cfg.seed cfg.pubkey peers s.slot 0 800 s.data s.last s.leader
         m.add M.blockRequests got.requests
         -- kept for next time: those that answered, unless some of what they were asked for never came
         let mut answered : Array RunBlock.Peer := Array.emptyWithCapacity 16
