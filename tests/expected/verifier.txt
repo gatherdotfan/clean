@@ -117,3 +117,90 @@ upgrade it to an opcode that is no instruction: InstructionError(0, InvalidAccou
   signature 2WcUmut9BX8DLAtcNWfbQwy3V1HANaJjcm8BrQyVVHBvThti64qGv98BrbXeS1JJbP4YyLYmeJ9TWJGbwxgG4RAN
   payer 999993629400, alice 2000000000
   program data: 9945840 lamports, 1301 bytes, owner BPFLoaderUpgradeab1e11111111111111111111111, data 8ytJ1RvjJkQKfrBMA28pJDTWk7uPHte2S2YDoL4BDZRt
+deploy a big-endian file: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4ateQRj8M2q86ppmg7YeGCYM8AbgaGmiiXVd2s8m2vcUNkrd1ZhANsJCcVeBgRShsmHc5JU8qVUvoY57YLCNBVck
+  payer 999993619400, alice 2000000000
+deploy a file of ELF version 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4eVgdyjLdr3dhWESz2qitR4EPQGq9komgHgg5BdH1e7n1HjBZQxozUBsHDG2x6e8kx3u2CwLGCy2gzJXAG9nmDZa
+  payer 999993609400, alice 2000000000
+deploy an operating system ABI: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3enmzxfv4vUEmeUqJkSPLunG8D7YKYCfr6mi4uokgb3zuT2mGXbvr8VykrGUiMH66LWSrrDR2AsBNm3GbtmdssCz
+  payer 999993599400, alice 2000000000
+deploy an executable, not a shared object: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5fwsgp5bMFgGtQ2tr14SGxFTmvvac1Rp9e1aYXueKx3q2ywm3KGNZTdcwKBe6L2dweq9NMBnxmAu6iUKGPKgGGNV
+  payer 999993589400, alice 2000000000
+deploy a header of version 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5Ag3gPqU2LaGQMqvtFwraECn6CdeyNfKpCqj7GyPXa79bhVrENR5HgjAPaJ9p5GkcQe6KPyLvicP9TGzSiepUpBc
+  payer 999993579400, alice 2000000000
+deploy a header 63 bytes long: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2vHh5xzHhTXNBTBSCRsaNzTfyDc6X9jPbPTef7kvVAdfpzLFS9uX2ZrcAbPKHNQh8pGKHuMEF8iwqPJHWYxezNKk
+  payer 999993569400, alice 2000000000
+deploy program headers 55 bytes long: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3AuDD5q6Wymuu42MfJTYwrvzPRYzMaWzHxwaaDjnLk6VNdBqEsWT7XVNNLkXLpDbgGZZQ2QJZo5sXNVTnHBi8ESb
+  payer 999993559400, alice 2000000000
+deploy section headers 65 bytes long: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature ft4UuUVgg3wqqFN78BDTSeqRaRPZiEPHZB4vY1kr9CYrkg1qnKiMG6nrRknNnj97rsAnmqHuenuDhYE7vJZDp8S
+  payer 999993549400, alice 2000000000
+deploy no section name table: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4rhjdR4CoFn4naGwLo9UahLc78nwWHrX9bpgFjvvWaCfvmkSMEmiWkX9WNdrCSYEZ2QyFKQ8t1MvgcNztUzGvu3k
+  payer 999993539400, alice 2000000000
+deploy program headers inside the file header: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2kJuw193BCQPbn2TZsohSFZPda6Yoa75FSxw8qMFtV3ZtnQ2RVt3VFqdmTEy2Hoevd3Ez3Y5ytvFbaitg1h1V7wT
+  payer 999993529400, alice 2000000000
+deploy a segment past the end of the file: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 26NSNQ1NNgk9xtmwE49ibDG1biGhBiXrK5gGQoRBCVhzGYBo79vm6bkhmuTrHEEV54tnqifNCkT19JZbUUR91tr5
+  payer 999993519400, alice 2000000000
+deploy a first section that is not the null section: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3MWvtSyWRLkh3MLqMdxE6p4ffZ43cXGJTp5MbarJFChJwEpZY7rWLP6fne3L1hJCe4cajw9Z2D7g4EWrN7Efzi9L
+  payer 999993509400, alice 2000000000
+deploy a section name with no end: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature ngat5qHgHgQdTXYR1KhKdThseaLVs1Jt3rpjnaYtV8MraW8Yu4CLntTtJt4S9hXG4sXTnwkkK2nCKw8iB1VnMwt
+  payer 999993499400, alice 2000000000
+deploy two .text sections: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature bgLxpci8LtKGTGEEUaywg2QLeiEpscuD2nG2Ay4sfyxgAGrPYFQf8PE1jHRJRvnTqn5MrcFF9S5L6evhpcdN9Wh
+  payer 999993489400, alice 2000000000
+deploy a section past the end of the file: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2A7jNmuc7zw3BZ3aBfxxj48M82f7RmUktuuHBSN2Xjah9P8EWx5Kpyfe27qQqqRZVQcUGNHdTxjZ8WoHY1Ra1Ckv
+  payer 999993479400, alice 2000000000
+deploy a .bss section: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 51Dccj8NqatZi7tgnJ2gQcGBzpjyt9TAkYCVXgUTpqC4CLWSGKtW63PJFTu6zUY7NNH82BbtWUFKwqn6mu7UAshY
+  payer 999993469400, alice 2000000000
+deploy allowed: machine 263: success, fee 10000, 2670 units
+  signature 5cNZA1LfRrdEu1tAo6f5pTVGgR8dLmoGqsUvpezbfYFZPXs9DjKkErtreANbqo4154yDPwHEoWKvvngDxkoRCKFX
+  payer 999992262280, alice 2000000000
+deploy v1: relocation entries 8 bytes long: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5kJnXvVV6zJmGyJKyrKfvZ3yVrdLmNUPTvLqLMUnez9fJa3AZsPUyaZ94dZhzoJHbgctQ67VfLiHJu8AYd13SdG8
+  payer 999992252280, alice 2000000000
+deploy v1: an empty relocation table: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5EHKHCGAAAHcdCJ5mv7Yyo2p6ohLju1HwYN4y5sZFJVtfiGAxo3Eh37S85Bok574Bg4BVqTvgjmS5UbgtKVdziH3
+  payer 999992242280, alice 2000000000
+deploy v1: dynamic symbols at no section's address: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2sNDfxeCm9X5KZYauRwFMhYdxYnWkksBmnkC6bcKwPvm9wMdBCKjkYmRYWCLwc8SZuazz5Vid8NmqKpBiXoJtUGD
+  payer 999992232280, alice 2000000000
+deploy v1: a writable .data section: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 35phRyF4MEw2dyfDPBJQK9eRkzAboS5X3wKkcG9H1XNcYZ4NA2TsvP8N2tdFeAJ2kQ8q7qX4nbqQPHvLe5fmCmK6
+  payer 999992222280, alice 2000000000
+deploy v3: machine 263: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5tjcNs2jWPKi4X6qZ9egNKwWGL7ja2NjcMMTfQqsdhrEABAnBdPhypcdjZXJfZJz9XA7DtwwP5ug7vcyTvEWWXvU
+  payer 999992212280, alice 2000000000
+deploy v3: an ABI version: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature J7hS9JmUoXGK4gY7uuPHwXe2u6Z5Q2mxUG9fXBZqQ3MhVCogLFJ8XEodbqyKDXjt9nnSpy6pNoFz5ke8feTZwtf
+  payer 999992202280, alice 2000000000
+deploy v3: padding that is not zero: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2qKZzrCJkWF3PTvrrDZeTbxKPxEN4q6JACHHBetHYtoLRQZ7LTqzeTMEYUeYjiA9zbL1yfeL9uewB62pr2jx7Pj9
+  payer 999992192280, alice 2000000000
+deploy v3: an operating system ABI: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 52uLHK7UVEpQHvwTRt4qw7p1vd9k7i4J5gVp8ffeTmAaTW2EQTqptxivQzeJSV9Yph8Vi7TahYdCgw95ucXLnXYC
+  payer 999992182280, alice 2000000000
+deploy v3: a header of version 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2X6MbCZHck4MvvCjraRwf4fTnoUW2W1MUZEtmwbF8rjfApERbcniQnZUgM8Po8QrSFwMtuDsoz6Lf7SZfz6SgZC1
+  payer 999992172280, alice 2000000000
+deploy v3: a header 63 bytes long: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 57oSJpggwGC4PBwiXsH7PbE5LTqpf9wW5LFbYyafWqyYn4mkjuUNz91FUZsW5noCKKaM1Qf8k5UBvm53p3MJRm3F
+  payer 999992162280, alice 2000000000
+deploy v3: a big-endian file: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2ztJSZaiUnfhtKbj5jJBbSDZFFYC6HMjpEt12hzHU864RDZHCNyg6S3dNdCDGmjqs3XQUFNVh2MuFUiMYN1HQF46
+  payer 999992152280, alice 2000000000
+deploy v3: a file of ELF version 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2RUbhjSiBypFuyjNr9dZo7mCC8TkaFJx94PpBfp6qhveMtGBXde2KCwLnmp4WvrLnUBy6LyATJYpyzmT2q3rBpcR
+  payer 999992142280, alice 2000000000

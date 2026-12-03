@@ -764,6 +764,40 @@ const VERIFIER_CASES: &[(usize, &str, &[(usize, &str)])] = &[
 /// Where each file's instructions begin.
 const VERIFIER_TEXT: [usize; 4] = [120, 288, 288, 3144];
 
+/// Files the loader must refuse, and one it must accept, for what is in their headers and tables: the same
+/// four files with bytes replaced, given as file offset and hex. The same table is in tests/verifier.lean.
+const FILE_CASES: &[(usize, &str, &[(usize, &str)])] = &[
+    (0, "a big-endian file", &[(5, "02")]),
+    (0, "a file of ELF version 0", &[(6, "00")]),
+    (0, "an operating system ABI", &[(7, "03")]),
+    (0, "an executable, not a shared object", &[(16, "0200")]),
+    (0, "a header of version 0", &[(20, "00000000")]),
+    (0, "a header 63 bytes long", &[(52, "3f00")]),
+    (0, "program headers 55 bytes long", &[(54, "3700")]),
+    (0, "section headers 65 bytes long", &[(58, "4100")]),
+    (0, "no section name table", &[(62, "0000")]),
+    (0, "program headers inside the file header", &[(32, "0800000000000000")]),
+    (0, "a segment past the end of the file", &[(96, "0010000000000000")]),
+    (0, "a first section that is not the null section", &[(1068, "01000000")]),
+    (0, "a section name with no end", &[(1192, "11000000")]),
+    (0, "two .text sections", &[(1192, "01000000")]),
+    (0, "a section past the end of the file", &[(1224, "0010000000000000")]),
+    (0, "a .bss section", &[(1047, "2e62737300")]),
+    (0, "allowed: machine 263", &[(18, "0701")]),
+    (1, "v1: relocation entries 8 bytes long", &[(67136, "0800000000000000")]),
+    (1, "v1: an empty relocation table", &[(67120, "0000000000000000")]),
+    (1, "v1: dynamic symbols at no section's address", &[(67168, "0100000000000000")]),
+    (1, "v1: a writable .data section", &[(74356, "00")]),
+    (3, "v3: machine 263", &[(18, "0701")]),
+    (3, "v3: an ABI version", &[(8, "01")]),
+    (3, "v3: padding that is not zero", &[(12, "01")]),
+    (3, "v3: an operating system ABI", &[(7, "03")]),
+    (3, "v3: a header of version 0", &[(20, "00000000")]),
+    (3, "v3: a header 63 bytes long", &[(52, "3f00")]),
+    (3, "v3: a big-endian file", &[(5, "02")]),
+    (3, "v3: a file of ELF version 0", &[(6, "00")]),
+];
+
 fn verifier(files: &[String]) {
     let mut svm = LiteSVM::new();
     let wallet = |lamports| Account { lamports, owner: SYSTEM, ..Default::default() };
@@ -813,6 +847,15 @@ fn verifier(files: &[String]) {
     chain.signed("upgrade it to an opcode that is no instruction", &[], &[tagged(LOADER, 3, &[],
         vec![w(program_data), w(program), w(buffer), w(payer), r(RENT), r(CLOCK), rs(payer)])]);
     chain.show("program data", &program_data);
+    for (n, (file, what, changes)) in FILE_CASES.iter().enumerate() {
+        let mut code = codes[*file].clone();
+        for (at, bytes) in changes.iter() {
+            for k in 0..bytes.len() / 2 {
+                code[at + k] = u8::from_str_radix(&bytes[2 * k..2 * k + 2], 16).unwrap();
+            }
+        }
+        deploy(&mut chain, &format!("deploy {what}"), &format!("file program {n}"), &code);
+    }
 }
 
 /// The report of tests/bls.lean, from blstrs: points, signatures, and when a certificate proves a block final.
