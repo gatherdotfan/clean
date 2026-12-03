@@ -23,7 +23,7 @@ def block : Array ByteArray × Nat := Id.run do
       firstEnd := i + 1
   return (data, firstEnd)
 
-def show (r : Block.Report) : String :=
+def say (r : Block.Report) : String :=
   if r.error != "" then r.error
   else s!"passes, {r.entries} entries, {r.hashes} hashes, linked {r.linked}, blockhash {Hex.encode (r.blockhash.extract 0 4)}"
 
@@ -43,6 +43,6 @@ def main : IO Unit := do
   for c in cases do
     let whole := Block.verifyWith data key 0 c.2 ByteArray.empty true
     let after := Block.verifyFrom data key 0 c.2 ByteArray.empty true pre
-    IO.println s!"{c.1}: {show after}; as checked from nothing: {same after whole}"
+    IO.println s!"{c.1}: {say after}; as checked from nothing: {same after whole}"
   let failedPre := { pre with error := "proof of history breaks at entry 1" }
-  IO.println s!"after a first batch that failed: {show (Block.verifyFrom data key 0 parentHash ByteArray.empty true failedPre)}"
+  IO.println s!"after a first batch that failed: {say (Block.verifyFrom data key 0 parentHash ByteArray.empty true failedPre)}"

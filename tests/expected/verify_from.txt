@@ -1,0 +1,5 @@
+96 shreds; the first batch, checked as it arrived: 3 entries, 2 hashes
+the parent's blockhash not known: passes, 9 entries, 8 hashes, linked false, blockhash cf93f581; as checked from nothing: true
+the parent's blockhash: passes, 9 entries, 9 hashes, linked true, blockhash cf93f581; as checked from nothing: true
+another blockhash: proof of history breaks at entry 0; as checked from nothing: true
+after a first batch that failed: proof of history breaks at entry 1
