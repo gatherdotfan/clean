@@ -560,6 +560,25 @@ def fileSize (fd : UInt64) : IO UInt64 := do
     return 0
   Mem.load64 (p + 24 + 48)
 
+/-- The size of an open file, or why it cannot be had: `(0, size)`, or `(errno, 0)`. -/
+def sizeOfFd (fd : UInt64) : IO (UInt64 × UInt64) := do
+  let st := scratch 144
+  let p := Unsafe.addr st
+  let r ← syscall 5 fd (p + 24) 0 0 0 0
+  if isErr r then
+    return (errno r, 0)
+  return (0, ← Mem.load64 (p + 24 + 48))
+
+/-- The size of the file at `path`, telling apart why it cannot be found: `(0, size)`, `(2, 0)` when there is
+no such file (ENOENT), and `(errno, 0)` when there is one that cannot be opened or looked at. -/
+def sizeOrWhy (path : String) : IO (UInt64 × UInt64) := do
+  let fd ← openFile path 0
+  if isErr fd then
+    return (errno fd, 0)
+  let r ← sizeOfFd fd
+  close fd
+  return r
+
 /-- A pipe: what is written to the second descriptor is read from the first. -/
 def pipe : IO (UInt64 × UInt64) := do
   let fds := scratch 8

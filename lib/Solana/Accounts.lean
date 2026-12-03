@@ -208,6 +208,20 @@ def create (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
   let table ← Sys.mapMemory (16 <<< bits.toUInt64)
   return ⟨table, bits, 0, seed, fd, 0, Sys.isErr fd || table == 0⟩
 
+/-- A new, empty shard, as `create`, whose log must be new or empty: one with bytes in it is never emptied, and
+the shard is failed instead (a run that goes on from its own saved state keeps its log here: see
+`Resume.bankStart`, which says why before this is reached). -/
+def createEmpty (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
+  -- (read and written, made if not there, never emptied)
+  let fd ← Sys.openFile (path dir "accounts" id) 0x42
+  let bits := 12
+  let table ← Sys.mapMemory (16 <<< bits.toUInt64)
+  let mut bad := Sys.isErr fd || table == 0
+  if !bad then
+    let (why, used) ← Sys.sizeOfFd fd
+    bad := why != 0 || used != 0
+  return ⟨table, bits, 0, seed, fd, 0, bad⟩
+
 /-- Writes the pending bytes to the log. The caller then starts a new, empty run of pending bytes. -/
 def flush (s : Shard) (pending : ByteArray) : IO Shard := do
   if pending.size == 0 then

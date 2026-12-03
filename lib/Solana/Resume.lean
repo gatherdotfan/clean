@@ -1,0 +1,106 @@
+import Solana.Wire
+
+/-!
+# Going on from a saved state
+
+What `leansol replay --live` (or `--resume`) finds in `STATE/live` when it starts, judged before anything there
+is written. A run with `--live` saves its state now and then (`RunReplay.checkpoint`): the accounts changed to the
+log of changes (`accounts-00.bin`), then `stake-keys.bin`, then `bank.bin`, which is what makes the log's new end
+count. An epoch's turn leaves `stakes-N.bin` and `rewards.bin` beside them.
+
+Each of these is read failing closed. Only a file that is not there (ENOENT, 2) may mean anything, and only where
+its absence is what a run leaves: no `bank.bin` is a first start, and no `stakes-N.bin` is an epoch not yet
+turned. Any other error, a file of the wrong size or tag, or one whose content does not fit stops the run, with
+what is wrong. Taking such a file for no file would start the run from the snapshot and empty the log of
+changes of a run that went on long after it.
+-/
+
+namespace Resume
+
+/-- The tag of `bank.bin` as `checkpoint` writes it; and of the one before, without the lamports a signature
+and the signatures. -/
+def bankMagic : ByteArray := "LSBANK02".toUTF8
+def bankMagicOld : ByteArray := "LSBANK01".toUTF8
+
+/-- The longest `bank.bin` read back (the longest written is 2,168 + 151 × 32 = 7,000 bytes). -/
+def bankMost : Nat := 16384
+
+/-- Whether `file` is a `bank.bin` as a checkpoint writes it: the tag, the fields (2,168 bytes; 2,152 with the
+older tag), and the recent blockhashes, 32 bytes each. -/
+def bankWhole (file : ByteArray) : Bool :=
+  if file.size >= 8 && file.extract 0 8 == bankMagic then file.size >= 2168 && (file.size - 2168) % 32 == 0
+  else if file.size >= 8 && file.extract 0 8 == bankMagicOld then file.size >= 2152 && (file.size - 2152) % 32 == 0
+  else false
+
+/-- What a start does with the state saved in `STATE/live`. `live`: the run goes on from it, and writes there
+(`--live`); `resume`: it only reads it (`--resume`). `why` and `file`: `bank.bin` as `Sys.readFileOrWhy` read it
+(asked for one byte more than `bankMost`; `why` 0 if it was read). `logWhy` and `logSize`: the log of changes
+there, as `Sys.sizeOrWhy` found it (`logWhy` 2 if there is none). Returns what is wrong ("" if nothing) and
+whether the run goes on from `bank.bin`.
+
+* A run with neither goes on from the snapshot, and does not look.
+* No `bank.bin`: with `--resume`, nothing to go on from, an error. With `--live`, a first start, from the
+  snapshot, with a new log; but only if there is no log there, or an empty one. A log with bytes in it and no
+  `bank.bin` beside it is not what a run leaves on its own unless it stopped before its first save (the log is
+  written before `bank.bin`, and nothing in it counts without one), and is also what a `bank.bin` lost or moved
+  away leaves: the run stops rather than empty it. Moving the log away too starts afresh.
+* A `bank.bin` that cannot be read, or is not one as a checkpoint writes it: an error, never a first start. -/
+def bankStart (live resume : Bool) (why : UInt64) (file : ByteArray) (logWhy logSize : UInt64) : String × Bool :=
+  if !live && !resume then ("", false)
+  else if why == 2 then
+    if !live then ("holds no saved state: there is no bank.bin", false)
+    else if logWhy != 0 && logWhy != 2 then
+      (s!"has no bank.bin, and its log of changes cannot be looked at (errno {logWhy})", false)
+    else if logWhy == 0 && logSize != 0 then
+      (s!"has no bank.bin, but a log of changes of {logSize} bytes: not emptying it to start from the snapshot (move accounts-00.bin away too to start afresh)", false)
+    else ("", false)
+  else if why != 0 then (s!"bank.bin cannot be read (errno {why})", false)
+  else if file.size > bankMost then (s!"bank.bin is longer than a saved state may be ({bankMost} bytes)", false)
+  else if file.size < 8 || (file.extract 0 8 != bankMagic && file.extract 0 8 != bankMagicOld) then
+    (s!"bank.bin is not a saved state ({file.size} bytes, without its tag)", false)
+  else if !bankWhole file then (s!"bank.bin is cut short or damaged ({file.size} bytes)", false)
+  else ("", true)
+
+/-- The stake accounts met since the snapshot, from `stake-keys.bin` as `Sys.readFileOrWhy` read it (asked for
+one byte more than `most`). A checkpoint writes it before every `bank.bin`, so with a `bank.bin` there it must be
+there too: no file is an error, as are a file that cannot be read, one longer than `most`, and one that is not
+whole addresses (32 bytes each). Returns what is wrong ("" if nothing) and the addresses. -/
+def stakeKeysOf (why : UInt64) (file : ByteArray) (most : Nat) : String × ByteArray :=
+  if why == 2 then ("stake-keys.bin is missing, which a saved state always has beside its bank.bin", ByteArray.empty)
+  else if why != 0 then (s!"stake-keys.bin cannot be read (errno {why})", ByteArray.empty)
+  else if file.size > most then (s!"stake-keys.bin is longer than it may be ({most} bytes)", ByteArray.empty)
+  else if file.size % 32 != 0 then (s!"stake-keys.bin is not whole addresses ({file.size} bytes)", ByteArray.empty)
+  else ("", file)
+
+/-- Whether `stakes-{epoch}.bin`, as `Sys.readFileOrWhy` read it (asked for one byte more than `most`), holds the
+stakes of `epoch`. No file is an epoch whose turn has not come yet: ("", false). Otherwise it must be read whole
+and be what an epoch's turn writes (`Snapshot.EpochStakes.toBytes`): the epoch, which must be `epoch`, the
+total, and 160 bytes for each validator. Returns what is wrong ("" if nothing) and whether it is there. -/
+def stakesOf (epoch : UInt64) (why : UInt64) (file : ByteArray) (most : Nat) : String × Bool :=
+  if why == 2 then ("", false)
+  else if why != 0 then (s!"stakes-{epoch}.bin cannot be read (errno {why})", false)
+  else if file.size > most then (s!"stakes-{epoch}.bin is longer than it may be ({most} bytes)", false)
+  else if file.size < 16 || (file.size - 16) % 160 != 0 then
+    (s!"stakes-{epoch}.bin is not an epoch's stakes ({file.size} bytes)", false)
+  else if Wire.u64 file 0 != epoch then
+    (s!"stakes-{epoch}.bin holds the stakes of epoch {Wire.u64 file 0}", false)
+  else ("", true)
+
+/-- The stake rewards still being paid, from `rewards.bin` as `Sys.readFileOrWhy` read it (asked for one byte
+more than `most`): read only when the EpochRewards sysvar says they are being paid, so it must be there (the
+epoch's turn writes it before any state after the turn is saved). It is what the turn writes: the count of
+shares, where each share starts, and the rewards, 56 bytes each. Returns what is wrong ("" if nothing). -/
+def rewardsOf (why : UInt64) (file : ByteArray) (most : Nat) : String :=
+  if why == 2 then "the epoch's stake rewards are being paid, but rewards.bin, which records them, is missing"
+  else if why != 0 then s!"rewards.bin cannot be read (errno {why})"
+  else if file.size > most then s!"rewards.bin is longer than it may be ({most} bytes)"
+  else if file.size < 8 then s!"rewards.bin is cut short ({file.size} bytes)"
+  else
+    let shares := Wire.u64 file 0
+    if shares > (file.size / 8).toUInt64 || 8 + 8 * shares.toNat > file.size then
+      s!"rewards.bin is cut short: {shares} shares, {file.size} bytes"
+    else if (file.size - 8 - 8 * shares.toNat) % 56 != 0 then
+      s!"rewards.bin is damaged: its rewards are not whole ({file.size - 8 - 8 * shares.toNat} bytes)"
+    else ""
+
+end Resume
