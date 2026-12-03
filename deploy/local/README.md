@@ -30,7 +30,7 @@ git clone --depth 1 --branch v4.3.2 https://github.com/anza-xyz/agave agave-4.3.
 AGAVE_SRC=$PWD/agave-4.3.2 TARGET=$PWD/agave-target deploy/local/build-agave.sh   # ~25 min
 make                                                                              # build/leansol
 export AGAVE=$PWD/agave-target/release AGAVE_SRC=$PWD/agave-4.3.2
-export SPOOL=/somewhere/with/40GB/free    # the node saves no blocks with less free than that
+export SPOOL=/somewhere    # where the node saves blocks; SPOOL_MIN_FREE (GB, default 2) is kept free
 
 deploy/local/cluster.sh netns
 deploy/local/cluster.sh genesis

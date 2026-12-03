@@ -29,8 +29,9 @@
 # Settings (environment): AGAVE (the directory of agave-validator, solana-genesis, solana-keygen and
 # solana, built from Agave's source: deploy/local/build-agave.sh), AGAVE_SRC (that source: genesis
 # reads which features it knows; default $AGAVE/../../agave-4.3.2), DATA (/var/tmp/lc-local; keep it
-# on a disk the validator can use), SPOOL (where the node saves blocks: it must have more than 40 GB
-# free, or the node saves none; default $DATA/spool), NS (lcnet).
+# on a disk the validator can use), SPOOL (where the node saves blocks; default $DATA/spool),
+# SPOOL_MIN_FREE (GB kept free on the spool's disk, below which the node saves no blocks and says so;
+# default 2, as a test VM's disk is small), NS (lcnet).
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -133,7 +134,7 @@ cmd_node() {  # (again after `snapshot`: it stops the node that runs and starts 
   local state=()
   [ -d "$DATA/state" ] && state=(--state "$DATA/state")
   started node "$BIN" --plain --entrypoint 127.0.0.1:$GOSSIP --identity "$DATA/keys/ours.key" \
-    --port $NODE_PORT --tvu-port $NODE_PORT --metrics $METRICS --spool "$SPOOL" \
+    --port $NODE_PORT --tvu-port $NODE_PORT --metrics $METRICS --spool "$SPOOL" --spool-min-free "${SPOOL_MIN_FREE:-2}" \
     --tpu-port $TPU_PORT --transactions $RING --vote-port $VOTE_PORT "${state[@]}"
 }
 

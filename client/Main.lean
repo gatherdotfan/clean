@@ -58,6 +58,8 @@ def usage : String :=
   "  --state DIR         a store loaded by `leansol snapshot`: the stakes in its manifest give the\n" ++
   "                      leader schedule, and each block must then be signed by its slot's leader\n" ++
   "  --spool DIR         save every block verified that way in DIR, for `leansol replay --live` to execute\n" ++
+  "  --spool-min-free GB keep this much free on the spool's disk: below it blocks are not saved (and the\n" ++
+  "                      node says so), and replay fetches them from validators (default 40)\n" ++
   "  --block-interval S  fetch a recent block from validators and verify it every S seconds\n" ++
   "                      (default 5; 0 = never)\n" ++
   "  --duration SECONDS  exit after this long (default: run until interrupted)\n" ++
@@ -205,6 +207,7 @@ def main : IO Unit := do
   let mut followTiles := 6
   let mut net := "uring"
   let mut spool := ""
+  let mut spoolMinFree := Spool.defaultMinFree
   let mut stateDir := ""
   let mut duration := 0
   let mut plain := !(← Sys.isTty 1)
@@ -261,6 +264,8 @@ def main : IO Unit := do
         stateDir := v
       else if a == "--spool" then
         spool := v
+      else if a == "--spool-min-free" then
+        spoolMinFree := (← numberArg a v).toUInt64 * 1000000000
       else if a == "--duration" then
         duration := ← numberArg a v
       else if a == "--json-file" then
@@ -377,7 +382,7 @@ def main : IO Unit := do
   let cfg : Config :=
     { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule, staked := staked, stakedNext := stakedNext,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
-      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool,
+      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool, spoolMinFree := spoolMinFree,
       stateDir := stateDir, net := netMode, tpuPort := tpuPort, transactions := transactions }
   -- the HTTP endpoint is opened here, before forking, so that a port that
   -- is already taken is reported instead of silently missing

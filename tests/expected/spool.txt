@@ -1,0 +1,27 @@
+large disk (keeping 40.0 GB free):
+  900.0 GB free: saved
+  850.0 GB free: saved
+  41.0 GB free: saved
+  in the end: saving
+small disk, default (keeping 40.0 GB free):
+  30.0 GB free: not saved — says: leansol: not saving verified blocks in /spool: only 30.0 GB free, and 40.0 GB is kept free (--spool-min-free); `leansol replay --live` fetches the blocks it lacks from validators instead, which is slower
+  30.0 GB free: not saved
+  29.0 GB free: not saved
+  in the end: not saving
+small disk, --spool-min-free 5 (keeping 5.0 GB free):
+  30.0 GB free: saved
+  29.0 GB free: saved
+  in the end: saving
+filling and freed (keeping 5.0 GB free):
+  7.0 GB free: saved
+  6.0 GB free: saved
+  5.0 GB free: not saved — says: leansol: not saving verified blocks in /spool: only 5.0 GB free, and 5.0 GB is kept free (--spool-min-free); `leansol replay --live` fetches the blocks it lacks from validators instead, which is slower
+  4.0 GB free: not saved
+  4.0 GB free: not saved
+  12.0 GB free: saved — says: leansol: saving verified blocks in /spool again: 12.0 GB free, more than the 5.0 GB kept free (--spool-min-free)
+  11.0 GB free: saved
+  in the end: saving
+unknown free space (keeping 5.0 GB free):
+  0.0 GB free: not saved — says: leansol: not saving verified blocks in /spool: its free space cannot be told, and 5.0 GB is kept free (--spool-min-free); `leansol replay --live` fetches the blocks it lacks from validators instead, which is slower
+  9.0 GB free: saved — says: leansol: saving verified blocks in /spool again: 9.0 GB free, more than the 5.0 GB kept free (--spool-min-free)
+  in the end: saving
