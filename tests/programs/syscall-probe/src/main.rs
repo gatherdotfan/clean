@@ -67,6 +67,10 @@ pub const MODES: &[&str] = &[
     "calls the secp256k1 precompile",
     "calls the secp256r1 precompile",
     "calls the fourth loader",
+    "divides by zero, with the divisor in a register",
+    "calls through a register to an address outside the code",
+    "calls itself through a register until the calls are too deep",
+    "calls a system call that does not exist",
 ];
 
 fn base58(s: &str) -> [u8; 32] {
@@ -89,6 +93,7 @@ enum Place {
     Rodata(usize),   // an offset in .rodata
     Dynstr(usize),   // an offset in .dynstr
     RodataEnd,       // the first byte after .rodata
+    Code(usize),     // an instruction, by its index
 }
 
 struct Asm {
@@ -492,6 +497,29 @@ fn main() {
         a.log_reg(0);
         a.exit();
     }
+    // faults of the machine itself, which cost a program all it has left (the verifier refuses the
+    // ones it can see: an unknown instruction, a division by the constant 0, a jump out of the code)
+    next(&mut a); // a division by a register that holds 0
+    a.mov(6, 0);
+    a.mov(7, 1);
+    a.put(insn(0x3f, 7, 6, 0, 0));
+    a.log(b"after");
+    a.exit();
+    next(&mut a); // callx to address 0
+    a.mov(7, 0);
+    a.put(insn(0x8d, 0, 0, 0, 7));
+    a.log(b"after");
+    a.exit();
+    next(&mut a); // callx to itself, without end
+    let here = a.code.len();
+    a.addr(7, Place::Code(here));
+    a.put(insn(0x8d, 0, 0, 0, 7));
+    a.log(b"after");
+    a.exit();
+    next(&mut a); // a system call by a name the runtime does not know
+    a.call("sol_no_such_call");
+    a.log(b"after");
+    a.exit();
     assert_eq!(m, MODES.len());
 
     // jumps
@@ -550,6 +578,7 @@ fn main() {
             Place::Rodata(o) => (rodata_off + o) as u64,
             Place::Dynstr(o) => (dynstr_off + o) as u64,
             Place::RodataEnd => rodata_end as u64,
+            Place::Code(pc) => (text_off + 8 * pc) as u64,
         };
         a.code[pc] = insn(0x18, (a.code[pc] >> 8 & 15) as u8, 0, 0, v as u32 as i32);
         a.code[pc + 1] = insn(0, 0, 0, 0, (v >> 32) as u32 as i32);

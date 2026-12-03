@@ -401,6 +401,10 @@ fn syscalls(file: &str) {
         "calls the secp256k1 precompile",
         "calls the secp256r1 precompile",
         "calls the fourth loader",
+        "divides by zero, with the divisor in a register",
+        "calls through a register to an address outside the code",
+        "calls itself through a register until the calls are too deep",
+        "calls a system call that does not exist",
     ];
     let probe = Address::new_from_array(hash("syscall probe"));
     let mut svm = LiteSVM::new();
