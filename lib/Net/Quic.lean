@@ -268,20 +268,37 @@ structure Space where
 def newSpace : Space :=
   ⟨noKeys, noKeys, 0, 0, Array.emptyWithCapacity 8, false, ByteArray.empty, 0, Array.emptyWithCapacity 2, ByteArray.empty, 0⟩
 
-/-- Handshake bytes arriving at `offset`: appended if they are next (and any waiting pieces after them), kept if early. -/
+/-- How many pieces that came early are kept waiting at a level, and how far past the bytes arrived they
+may reach. A handshake takes a few kilobytes at each level, sent in a few packets; a sender that runs
+further ahead than this is not waited for. -/
+def aheadPieces : Nat := 32
+def aheadReach : Nat := 65536
+
+/-- Handshake bytes arriving at `offset`: appended if they are next (and any waiting pieces after them), kept if early
+(within `aheadPieces` and `aheadReach`). Pieces are dropped once all their bytes have arrived. -/
 def Space.arrived (s : Space) (offset : Nat) (data : ByteArray) : Space := Id.run do
   let mut inbound := s.inbound
   let mut ahead := s.ahead
   if offset > inbound.size then
-    ahead := ahead.push (Fast.push64 ByteArray.empty offset.toUInt64 ++ data)
+    if ahead.size < aheadPieces && data.size <= aheadReach && offset - inbound.size <= aheadReach - data.size then
+      ahead := ahead.push (Fast.push64 ByteArray.empty offset.toUInt64 ++ data)
   else if offset + data.size > inbound.size then
     inbound := inbound ++ data.extract (inbound.size - offset) data.size
+  -- (each round takes every piece that now follows on; when one takes none, no later one would)
   for _ in [0:ahead.size] do
+    let before := inbound.size
     for piece in ahead do
       let at_ := (Fast.le64 piece 0).toNat
       if at_ <= inbound.size && at_ + piece.size - 8 > inbound.size then
         inbound := inbound ++ piece.extract (8 + inbound.size - at_) piece.size
-  return { s with inbound := inbound, ahead := ahead }
+    if inbound.size == before then
+      break
+  let mut waiting : Array ByteArray := Array.emptyWithCapacity ahead.size
+  for piece in ahead do
+    let at_ := (Fast.le64 piece 0).toNat
+    if at_ > inbound.size || at_ + piece.size - 8 > inbound.size then
+      waiting := waiting.push piece
+  return { s with inbound := inbound, ahead := waiting }
 
 -- ------------------------------------------------------------------- a connection
 
