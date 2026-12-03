@@ -218,7 +218,8 @@ entry's hash is taken on trust and the chain is checked from there.
 which this block's first set must name; empty if not known. With `checked`,
 every shred has already been verified against the leader's key (the first
 of `candidates`) as it arrived, and only what spans shreds is checked. `pre` is what has been checked of
-its entries already (`entriesFrom`, as its shreds arrived): they are checked from there on. -/
+its entries already (`entriesFrom`, as its shreds arrived): they are checked from there on, its first
+entry against `previous` too, and a `pre` that has failed fails the block. -/
 def verifyFrom (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) (previous previousRoot : ByteArray)
     (checked : Bool) (pre : Progress) : Report := Id.run do
   if empty : shreds.size = 0 then
@@ -266,7 +267,15 @@ def verifyFrom (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
   -- 4-6: entries, proof of history, transaction signatures (all of them, or what `pre` has not checked yet)
   if pre.shreds > shreds.size then
     return failed "the entries checked so far run past the block"
-  let st := entriesFrom shreds shreds.size (if pre.shreds == 0 then { pre with hash := previous } else pre) first
+  if pre.error != "" then
+    return failed pre.error
+  -- entries checked before the parent's blockhash was known took the first entry's hash on trust: it is
+  -- checked now, as `entriesFrom` checks the first entry when it starts from `previous`
+  if pre.entries != 0 && previous.size == 32 && Entry.expectedWith previous pre.firstCount pre.firstMixin != pre.firstHash then
+    return failed "proof of history breaks at entry 0"
+  let from_ := if pre.entries == 0 then { pre with hash := previous }
+    else if previous.size == 32 then { pre with hashes := pre.hashes + pre.firstCount } else pre
+  let st := entriesFrom shreds shreds.size from_ first
   if st.error != "" then
     return failed st.error
   let leader := if leaderAt < candidates.size then candidates.extract leaderAt (leaderAt + 32) else ByteArray.empty
