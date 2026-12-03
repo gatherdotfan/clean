@@ -391,6 +391,16 @@ fn syscalls(file: &str) {
         "calls the system program, with the instruction at an address that is not aligned",
         "calls the system program, with the signers' seeds at an address that is not aligned",
         "calls the system program, with its accounts at an address that is not aligned",
+        "calls the deprecated BPF loader",
+        "calls the native loader",
+        "calls the upgradeable loader to close an account",
+        "calls the upgradeable loader to set an authority, checked",
+        "calls the upgradeable loader to extend a program, checked",
+        "calls the upgradeable loader with no data",
+        "calls the Ed25519 precompile",
+        "calls the secp256k1 precompile",
+        "calls the secp256r1 precompile",
+        "calls the fourth loader",
     ];
     let probe = Address::new_from_array(hash("syscall probe"));
     let mut svm = LiteSVM::new();
