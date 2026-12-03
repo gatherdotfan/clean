@@ -71,13 +71,13 @@ reads a byte between the code and the constants: success, fee 5000, 130 units
 reads the byte after the constants: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
   signature vpAPnGkC5ev7yuxoNNWUHy8ssvrCzQfPmtonG3aTbuKjMck8c1W5DQcW7VK1zyzixZn86zGvYwNmVdMvssD1wQz
   payer 9999900000, alice 2000000000
-calls the upgradeable loader to write a buffer: InstructionError(0, MissingAccount), fee 5000, 982 units
+calls the upgradeable loader to write a buffer: InstructionError(0, ProgramFailedToComplete), fee 5000, 982 units
   signature 3vrWUcgop2av9P8KDGZHfGRigWb2tiUFFjw1X6SZFC6ezyocQiDWEDQ7EwMw27R7q9ACTcqvN7aEU6drsmCjT4vJ
   payer 9999895000, alice 2000000000
 calls the upgradeable loader to upgrade: InstructionError(0, MissingAccount), fee 5000, 983 units
   signature 5fPTUcP6UreXFNZioi4J6Z2zZoLB55ZDAKfoRURGtXQYvBGWZDibexzBrkY7eqHkVZYTyPfSYt9K11YHkjfuG7B
   payer 9999890000, alice 2000000000
-calls the first BPF loader: InstructionError(0, MissingAccount), fee 5000, 984 units
+calls the first BPF loader: InstructionError(0, ProgramFailedToComplete), fee 5000, 984 units
   signature YKjbed5CUNKdxmv3sdgNEYug1NxysJwXUekPfVWBNWTqLYVCQiH7LxxREyXKRLgo7S6BRbXn28shUxR3YZAcWEv
   payer 9999885000, alice 2000000000
 calls the system program with 10,240 bytes of data: InstructionError(0, MissingAccount), fee 5000, 1025 units
@@ -127,3 +127,33 @@ calls the system program, with the signers' seeds at an address that is not alig
 calls the system program, with its accounts at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 1000 units
   signature 31WAmUnbDC1uJHmiee5oNtr2nNSx6V5oVSshtFoJWHK6WWsXQvX5Ai5ax7z6Ww5LcqUa5XSTv6dbN6xnRsJXM4x8
   payer 9999810000, alice 2000000000
+calls the deprecated BPF loader: InstructionError(0, ProgramFailedToComplete), fee 5000, 1000 units
+  signature 4JzKHHY9ZCti4ypDZ6HVyrTP9zB4RsG9XKKukDmeCPGXVZRipTFfTyNrSz8knu1LLfdf3XqyDimaqouLiHAY7NYA
+  payer 9999805000, alice 2000000000
+calls the native loader: InstructionError(0, ProgramFailedToComplete), fee 5000, 1001 units
+  signature 2SdFiMRRFpqQuWXNZm18REYth4LGrdutJErfoVe2qP7Uh5RBu97r8euQDU9szXVrPTg9WwykC6nPbyZMrPHo6rG
+  payer 9999800000, alice 2000000000
+calls the upgradeable loader to close an account: InstructionError(0, MissingAccount), fee 5000, 1002 units
+  signature 3B3PRG9BTaF8Tn72C3h3Jidxac4xrueqycHuHPKku2K5SffyH1ox4TWJGFvGuCbry2tDJbdbDyXMYwwDjUYqAHwC
+  payer 9999795000, alice 2000000000
+calls the upgradeable loader to set an authority, checked: InstructionError(0, MissingAccount), fee 5000, 1003 units
+  signature 4TCyUQMffxcff2y1rArdiRPcXMfS1m1c32X63RKWBhBUnDYHoT7AFqQVSMKgQd2bcvZp4ff94k8nQzKSXoZndii6
+  payer 9999790000, alice 2000000000
+calls the upgradeable loader to extend a program, checked: InstructionError(0, ProgramFailedToComplete), fee 5000, 1004 units
+  signature qQjWY9YoSAGW3SNrmTqQ5MTKwEG1uGBZYS3ARDW5bNQqqhyQnGYavme19Thd6U8aaYqbfLR89UJH9LX1ETkohgz
+  payer 9999785000, alice 2000000000
+calls the upgradeable loader with no data: InstructionError(0, ProgramFailedToComplete), fee 5000, 1005 units
+  signature RwzwTFM3wxE8VQc8gk1WUgV9fc2qK25N9517U6R87LVTGXKQ2SyVJPUbv3y2sR52NdYdFDxHw7KyEZVR1MBHPs4
+  payer 9999780000, alice 2000000000
+calls the Ed25519 precompile: InstructionError(0, ProgramFailedToComplete), fee 5000, 1006 units
+  signature 2Vjuzv997tYFJYfzyMcrUx9DnqyKyqjbzLHhkZquuEc51xpScLi5LTtsdc1EBhv2w5SfzLXkguiXXABzDvDAPuDy
+  payer 9999775000, alice 2000000000
+calls the secp256k1 precompile: InstructionError(0, ProgramFailedToComplete), fee 5000, 1007 units
+  signature 3MFd9XWrewq3cSh8GX7Vn18dcrhTUaXJzzuWXGft2Z41pWkWHb1g39iMLcwiHrThqLMFaJZ2J3aCRkpLA6ZiDJ7L
+  payer 9999770000, alice 2000000000
+calls the secp256r1 precompile: InstructionError(0, ProgramFailedToComplete), fee 5000, 1008 units
+  signature FbiiDzZmnBfvaKzgie6cTk8usE523cTL7EtUh3QHRdDvJv4j1buksrkB9zSTnbqGfemoZgXsZ4T8MHySA5kaQMh
+  payer 9999765000, alice 2000000000
+calls the fourth loader: InstructionError(0, MissingAccount), fee 5000, 1009 units
+  signature 4jyUwrhuYUy2pHvjExWdTcx2y85C7Di96Evw8qi4TCr21a34hsRZys6aJo8cyYeJFkhGWKAPqf9LPd5k4JGaHNe4
+  payer 9999760000, alice 2000000000

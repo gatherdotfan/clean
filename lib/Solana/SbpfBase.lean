@@ -967,6 +967,20 @@ def loaderId : ByteArray := Base58.decode "BPFLoaderUpgradeab1e11111111111111111
 def loaderV2 : ByteArray := Base58.decode "BPFLoader2111111111111111111111111111111111"
 def loaderV1 : ByteArray := Base58.decode "BPFLoader1111111111111111111111111111111111"
 def nativeLoader : ByteArray := Base58.decode "NativeLoader1111111111111111111111111111111"
+def ed25519Program : ByteArray := Base58.decode "Ed25519SigVerify111111111111111111111111111"
+def secp256k1Program : ByteArray := Base58.decode "KeccakSecp256k11111111111111111111111111111"
+def secp256r1Program : ByteArray := Base58.decode "Secp256r1SigVerify1111111111111111111111111"
+
+/-- Whether a program may call `callee` with `data` (Agave's `check_authorized_program`). Not the
+loaders, save for the upgradeable loader's Upgrade (3), SetAuthority (4), Close (5) and
+SetAuthorityChecked (7); not the signature-checking precompiles. -/
+def mayInvoke (callee data : ByteArray) : Bool :=
+  if callee == nativeLoader || callee == loaderV2 || callee == loaderV1 then false
+  else if callee == loaderId then
+    let kind := Wire.u8 data 0
+    data.size > 0 && (kind == 3 || kind == 4 || kind == 5 || kind == 7)
+  else !(callee == ed25519Program || callee == secp256k1Program || callee == secp256r1Program)
+
 def computeBudgetProgram : ByteArray := Base58.decode "ComputeBudget111111111111111111111111111111"
 def sysvarOwner : ByteArray := Base58.decode "Sysvar1111111111111111111111111111111111111"
 def clockSysvar : ByteArray := Base58.decode "SysvarC1ock11111111111111111111111111111111"

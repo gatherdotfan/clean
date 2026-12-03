@@ -57,6 +57,16 @@ pub const MODES: &[&str] = &[
     "calls the system program, with the instruction at an address that is not aligned",
     "calls the system program, with the signers' seeds at an address that is not aligned",
     "calls the system program, with its accounts at an address that is not aligned",
+    "calls the deprecated BPF loader",
+    "calls the native loader",
+    "calls the upgradeable loader to close an account",
+    "calls the upgradeable loader to set an authority, checked",
+    "calls the upgradeable loader to extend a program, checked",
+    "calls the upgradeable loader with no data",
+    "calls the Ed25519 precompile",
+    "calls the secp256k1 precompile",
+    "calls the secp256r1 precompile",
+    "calls the fourth loader",
 ];
 
 fn base58(s: &str) -> [u8; 32] {
@@ -445,6 +455,38 @@ fn main() {
         } else {
             a.mov(4, 0);
             a.mov(5, 0);
+        }
+        a.call("sol_invoke_signed_c");
+        a.log_reg(0);
+        a.exit();
+    }
+    // programs a program may or may not call: the loaders (the upgradeable one only for some of its
+    // instructions) and the precompiles may not; the fourth loader may
+    let deprecated_loader = a.ro(&base58("BPFLoader1111111111111111111111111111111111"));
+    let native_loader = a.ro(&base58("NativeLoader1111111111111111111111111111111"));
+    let ed25519 = a.ro(&base58("Ed25519SigVerify111111111111111111111111111"));
+    let secp256k1 = a.ro(&base58("KeccakSecp256k11111111111111111111111111111"));
+    let secp256r1 = a.ro(&base58("Secp256r1SigVerify1111111111111111111111111"));
+    let fourth_loader = a.ro(&base58("LoaderV411111111111111111111111111111111111"));
+    let close = a.ro(&[5, 0, 0, 0]);
+    let set_authority_checked = a.ro(&[7, 0, 0, 0]);
+    let extend_checked = a.ro(&[9, 0, 0, 0, 0, 0, 0, 0]);
+    for (callee, data, len) in [(deprecated_loader, write, 16), (native_loader, write, 16), (upgradeable, close, 4),
+        (upgradeable, set_authority_checked, 4), (upgradeable, extend_checked, 8), (upgradeable, write, 0),
+        (ed25519, write, 16), (secp256k1, write, 16), (secp256r1, write, 16), (fourth_loader, write, 16)]
+    {
+        next(&mut a);
+        a.addr(7, callee);
+        a.stxdw(10, -256, 7);
+        a.stdw(10, -248, 0);
+        a.stdw(10, -240, 0);
+        a.addr(7, data);
+        a.stxdw(10, -232, 7);
+        a.stdw(10, -224, len);
+        a.movr(1, 10);
+        a.add(1, -256);
+        for k in 2..6 {
+            a.mov(k, 0);
         }
         a.call("sol_invoke_signed_c");
         a.log_reg(0);

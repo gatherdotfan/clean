@@ -182,6 +182,9 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
           match createProgramAddress seeds callerId with
           | none => return (st.stop invalidSeeds "", mem, input)
           | some address => derived := derived.push address
+    -- some programs may not be called from a program at all (a system call error: the budget is kept)
+    if !(mayInvoke call.programId call.data) then
+      return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
     -- the callee's account references, each checked against what the caller holds
     let mut metas : Array Meta := Array.emptyWithCapacity call.refs.size
     for ref in call.refs do
