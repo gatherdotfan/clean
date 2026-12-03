@@ -11,8 +11,7 @@ import Proofs.AlpenglowProgress
 model's `Live` is read off the runs:
 
 - a node holds a certificate from the time it is told it;
-- it sets the timeout of a slot above the start block, up to the `horizon`, when a deadline for that slot
-  is among its timers;
+- it sets the timeout of a slot above the start block when a deadline for that slot is among its timers;
 - its votes are its acts, each from the time it is among them.
 
 What a node's Pool holds of the other nodes' votes (`obs`) is the vote service's, not the rules': it is
@@ -35,11 +34,8 @@ def holds (sn : Seen) : Cert ByteArray → Prop
 def votesOf (R : Run) (τ : Nat → Nat) : VoteSet ByteArray :=
   ⟨fun p => ∃ i a, a ∈ (R.st i).acts.toList ∧ Paper.ofAct a = some p.1 ∧ τ i ≤ p.2⟩
 
-/-- How far the theorem reaches: the last slot of the window before `2³²` slots past the start block.
-`Voter`'s slots are 64-bit, and `spread` walks at most `2³²` slots, so the model's timeouts stop here. At
-200 ms a slot that is 27 years. Windows open at multiples of 4, so every window that opens at or below
-the horizon ends at or below it. -/
-def horizon (R : Run) : Nat := (R.r0.slot.toNat + 2 ^ 32) - (R.r0.slot.toNat + 2 ^ 32) % 4 - 1
+/-- How far the theorem reaches: the last slot `Voter` can name. Its slots are 64-bit. -/
+def horizon (_ : Run) : Nat := 18446744073709551615
 
 variable {N : Type}
 
@@ -48,8 +44,7 @@ def liveOf (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat) (obs :
     Live X where
   obs := obs
   held n t c := ∃ i, τ n i ≤ t ∧ holds ((R n).sn i) c
-  timeout n k t := ∃ i tm, τ n i ≤ t ∧ tm ∈ ((R n).st i).timers.toList ∧ tm.slot.toNat = k ∧ (R n).r0.slot < tm.slot ∧
-    k ≤ horizon (R n)
+  timeout n k t := ∃ i tm, τ n i ≤ t ∧ tm ∈ ((R n).st i).timers.toList ∧ tm.slot.toNat = k ∧ (R n).r0.slot < tm.slot
 
 /-! ## What the environment does -/
 
@@ -64,7 +59,12 @@ def Slots (X : Net N ByteArray) (R : Run) : Prop :=
 section
 variable {X : Net N ByteArray} {R : N → Run} {τ : N → Nat → Nat} {obs : N → Nat → N → Vote ByteArray → Prop}
 
-theorem Run.sn_mono (R : Run) {i j : Nat} (h : i ≤ j) : ∀ c ∈ (R.sn i).certs, c ∈ (R.sn j).certs := by
+/-- No timeout past the horizon: slots are 64-bit. -/
+theorem voter_bound {n : N} (s t : Nat) (ht : (liveOf X R τ obs).timeout n s t) : s ≤ horizon (R n) := by
+  obtain ⟨_, tm, _, _, hk, _⟩ := ht
+  have := tm.slot.toNat_lt; simp only [horizon]; omega
+
+theorem Run.certs_mono (R : Run) {i j : Nat} (h : i ≤ j) : ∀ c ∈ (R.sn i).certs, c ∈ (R.sn j).certs := by
   induction j with
   | zero => have : i = 0 := by omega
             subst this; exact fun _ hc => hc
@@ -94,7 +94,7 @@ theorem voter_tvote {n : N} (hids : (R n).Ids) (hclk : (R n).Clock) (hs : Slots 
     (hv : X.votes n = votesOf (R n) (τ n)) (s t : Nat) (ht : (liveOf X R τ obs).timeout n s t) :
     (∃ x u, (x, u) ∈ X.votes n ∧ x.initial = true ∧ x.slot = s) ∨
       ∃ b t', s < X.slotOf b ∧ (liveOf X R τ obs).FinH n t' b := by
-  obtain ⟨i, tm, _, hm, hk, hg, _⟩ := ht
+  obtain ⟨i, tm, _, hm, hk, hg⟩ := ht
   obtain ⟨j, now, hij, hev, hdue⟩ := hclk i tm hm
   rcases timer_voted hids hm hij hev hdue hg with ⟨a, ha, hsl, hkd⟩ | ⟨b, hb, hlt⟩
   · -- a vote in the slot
