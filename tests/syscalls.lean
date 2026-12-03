@@ -62,7 +62,8 @@ def modes : Array String := #[
   "calls the system program with its views in the instruction's data",
   "calls the system program from Rust with a true view of an account",
   "calls the system program from Rust with a second view whose cells are at address 0",
-  "calls the system program from Rust with a view whose data cell points at a copy"]
+  "calls the system program from Rust with a view whose data cell points at a copy",
+  "calls itself, which is not one of its accounts"]
 
 def inputAt : UInt64 := 0x400000000
 
