@@ -454,6 +454,30 @@ def syscallByHash (hash : UInt64) : UInt64 := Id.run do
       return syscallId (bytes.push 0) 0
   return sysUnknown
 
+/-- The key under which Agave's loader registers a function of a program of sBPF v0 to v2 that starts
+at instruction `pc` (`register_function_hashed_legacy`): the hash of `pc` written in 8 bytes. A call
+instruction names the function by this key once the program is relocated. -/
+def pcKey (pc : UInt64) : UInt64 := murmur3 (Wire.putU64 ByteArray.empty pc)
+
+/-- The instruction whose key (`pcKey`) is `key`. For an instruction below 2³² the hash undoes step by
+step (each step is invertible on 32 bits), so every key names exactly one instruction and two
+functions never share a key. -/
+def keyPc (key : UInt64) : UInt64 := Id.run do
+  let mask : UInt64 := 0xFFFFFFFF
+  let mut h := key &&& mask
+  h := h ^^^ (h >>> 16)
+  h := (h * 0x7ed1b41d) &&& mask
+  h := h ^^^ (h >>> 13) ^^^ (h >>> 26)
+  h := (h * 0xa5cb9243) &&& mask
+  h := h ^^^ (h >>> 16)
+  h := h ^^^ 8
+  for _ in [0:2] do
+    h := ((h - 0xe6546b64) * 0xcccccccd) &&& mask
+    h := ((h >>> 13) ||| (h <<< 19)) &&& mask
+  h := (h * 0x56ed309b) &&& mask
+  h := ((h >>> 15) ||| (h <<< 17)) &&& mask
+  return (h * 0xdee13bb1) &&& mask
+
 /-- Loads an sBPF v3 program. Version 3 files are stricter and simpler than
 the older ones. Program headers, in a fixed order and packed one after
 another, say where the constants (optional) and the code are; nothing is
@@ -775,8 +799,11 @@ def readElf (elf : ByteArray) : Elf := Id.run do
   return ⟨"", relOff, relCount, symOff, symCount, dynstr, text⟩
 
 /-- Parses and relocates an sBPF ELF file as written by Solana toolchains. Versions 0 to 2 share
-this loader; version 3 has its own. -/
-def parse (image : ByteArray) : Program := Id.run do
+this loader; version 3 has its own. `registry` is, when the program is being deployed, the hashes of
+the system calls it may name (`Features.deployRegistry`), and `none` when a deployed program is loaded:
+Agave refuses to deploy a program that names any other, but runs one deployed before (a call to a
+system call it lacks fails when it is made). -/
+def parseWith (image : ByteArray) (registry : Option (Array UInt64)) : Program := Id.run do
   let mut elf := image
   if elf.size < 64 || Wire.u32 elf 0 != 0x464c457f then
     return Program.failed elf "not an ELF file"
@@ -802,10 +829,14 @@ def parse (image : ByteArray) : Program := Id.run do
     return Program.failed elf "malformed section name table"
   let strOff := strOff64.toNat
   let text := findSection elf shoff shnum strOff ".text"
-  if text.size == 0 || text.size % 8 != 0 then
+  -- (a .text that takes no room in the file has no instructions, which the verifier refuses)
+  if text.size == 0 || text.size % 8 != 0 || Wire.u32 elf (min checked.text elf.size + 4) == 8 then
     return Program.failed elf "no .text section"
   if text.off > elf.size || text.size > elf.size - text.off then
     return Program.failed elf "the .text section is not inside the file"
+  -- the code must lie below the stack in the address space
+  if text.addr > programStart then
+    return Program.failed elf "the .text section's address is too high"
   -- everything read-only that a program can address: code and constants
   let mut roLow := text.off
   let mut roHigh := text.off + text.size
@@ -822,48 +853,143 @@ def parse (image : ByteArray) : Program := Id.run do
   let entryAddr := Wire.u64 elf 24
   if entryAddr < text.addr || entryAddr >= text.addr + text.size.toUInt64 || (entryAddr - text.addr) % 8 != 0 then
     return Program.failed elf "entry point is outside .text"
-  let mut syscalls := Vector.replicate count (0 : UInt64)
-  let mut calls := Vector.replicate count (0 : UInt64)
-  let rel := findSection elf shoff shnum strOff ".rel.dyn"
-  let syms := findSection elf shoff shnum strOff ".dynsym"
-  let names := findSection elf shoff shnum strOff ".dynstr"
-  for i in [0:rel.size / 16] do
-    let site64 := Wire.u64 elf (rel.off + 16 * i)
-    let info := Wire.u64 elf (rel.off + 16 * i + 8)
-    let kind := info &&& 0xFFFFFFFF
-    let sym := info >>> 32
-    if site64 < elf.size.toUInt64 && site64.toNat + 16 <= elf.size then
-      let site := site64.toNat
-      let pc := (site - text.off) / 8
-      let inText := site >= text.off && pc < count
-      let symValue := if sym < (syms.size / 24).toUInt64 then Wire.u64 elf (syms.off + 24 * sym.toNat + 8) else 0
-      if kind == 8 then
-        -- R_BPF_64_RELATIVE: an address that must be moved into the program region
-        if inText then
-          let lo := Wire.u32 elf (site + 4)
-          let va := lo ||| (Wire.u32 elf (site + 12) <<< 32)
-          let moved := if va < programStart then va + programStart else va
-          elf := storeAt elf (site + 4) 4 moved
-          elf := storeAt elf (site + 12) 4 (moved >>> 32)
-        else
-          elf := storeAt elf site 8 (programStart + Wire.u32 elf (site + 4))
-      else if kind == 1 && inText then
-        -- R_BPF_64_64: the address of a symbol, loaded by a two-slot instruction
-        let va := symValue + Wire.u32 elf (site + 4)
+  let entry := (entryAddr - text.addr) / 8
+  let len := elf.size.toUInt64
+  -- Relocation (`Executable::relocate`), in Agave's order. The functions it registers, by first
+  -- instruction: a call names one by its key (`pcKey`) once the program is relocated.
+  let mut known := Array.replicate count false
+  -- 1. every call by relative offset: it must land in the code, and its target is registered
+  for pc in [0:count] do
+    let o := text.off + 8 * pc
+    if Wire.u8 elf o == 0x85 && Wire.u32 elf (o + 4) != 0xFFFFFFFF then
+      let target := pc.toUInt64 + 1 + sext32 (Wire.u32 elf (o + 4))
+      if target >= count.toUInt64 then
+        return Program.failed elf "a call outside the code"
+      if h : target.toNat < known.size then
+        known := known.set target.toNat true h
+      elf := storeAt elf (o + 4) 4 (pcKey target)
+  -- 2. the relocations the dynamic table lists, read (with the symbols and their names) from the file
+  -- as it was, and applied to the file being relocated
+  let relOff := min checked.relOff elf.size
+  let symOff := min checked.symOff elf.size
+  let symCount := min checked.symCount elf.size
+  let dynstr := min checked.dynstr elf.size
+  let textEnd := text.addr + text.size.toUInt64
+  let entryHash := murmur3 "entrypoint".toUTF8
+  -- (the function a symbol named "entrypoint" registers, plus 1: its key is the hash of that name)
+  let mut named : UInt64 := 0
+  for i in [0:min checked.relCount elf.size] do
+    let r := relOff + 16 * i
+    let at_ := Wire.u64 image r
+    let kind := Wire.u64 image (r + 8) &&& 0xFFFFFFFF
+    let sym := Wire.u64 image (r + 8) >>> 32
+    let symAt := symOff + 24 * min sym.toNat symCount
+    let site := min at_.toNat elf.size
+    -- (a two-slot instruction's halves are 8 bytes apart; a relocation outside the file is refused)
+    let pair := !(overflows at_ 16) && at_ + 16 <= len
+    let word := !(overflows at_ 8) && at_ + 8 <= len
+    if kind == 1 then
+      -- R_BPF_64_64: a symbol's address plus the constant, loaded by a two-slot instruction
+      if !pair || sym >= symCount.toUInt64 then
+        return Program.failed elf "invalid relocation"
+      let value := Wire.u64 image (symAt + 8)
+      let addend := Wire.u32 elf (site + 4)
+      let va := if overflows value addend then 0xFFFFFFFFFFFFFFFF else value + addend
+      let moved := if va < programStart then va + programStart else va
+      elf := storeAt elf (site + 4) 4 moved
+      elf := storeAt elf (site + 12) 4 (moved >>> 32)
+    else if kind == 8 then
+      -- R_BPF_64_RELATIVE: an address to move into the program's region
+      if at_ >= text.off.toUInt64 && at_ < text.off.toUInt64 + text.size.toUInt64 then
+        if !pair then
+          return Program.failed elf "invalid relocation"
+        let va := Wire.u32 elf (site + 4) ||| (Wire.u32 elf (site + 12) <<< 32)
+        if va == 0 then
+          return Program.failed elf "a relocation to address 0"
         let moved := if va < programStart then va + programStart else va
         elf := storeAt elf (site + 4) 4 moved
         elf := storeAt elf (site + 12) 4 (moved >>> 32)
-      else if h : kind == 10 ∧ site >= text.off ∧ pc < count ∧ sym < (syms.size / 24).toUInt64 then
-        -- R_BPF_64_32: a call by name, to a function of the program or to a system call
-        let symInfo := Wire.u8 elf (syms.off + 24 * sym.toNat + 4)
-        let nameOff := (Wire.u32 elf (syms.off + 24 * sym.toNat)).toNat
-        if symInfo &&& 15 == 2 && symValue >= text.addr && symValue < text.addr + text.size.toUInt64 then
-          calls := calls.set pc ((symValue - text.addr) / 8 + 1) h.2.2.1
-        else if nameOff < names.size then
-          syscalls := syscalls.set pc (syscallId elf (names.off + nameOff)) h.2.2.1
+      else
+        if !word then
+          return Program.failed elf "invalid relocation"
+        elf := storeAt elf site 8 (programStart + Wire.u32 elf (site + 4))
+    else if kind == 10 then
+      -- R_BPF_64_32: a call by name, to a function of the program (a symbol of type function with an
+      -- address) or else to a system call
+      if sym >= symCount.toUInt64 || dynstr == 0 then
+        return Program.failed elf "a relocation names an unknown symbol"
+      let nameAt := Wire.u32 image symAt
+      let length := nameLength image dynstr nameAt 64
+      if length == 64 then
+        return Program.failed elf "a relocation names an unknown symbol"
+      -- (the name was found to lie inside the file)
+      let start := min (Wire.u64 image (dynstr + 24) + nameAt).toNat elf.size
+      let name := image.extract start (start + length.toNat)
+      let value := Wire.u64 image (symAt + 8)
+      let mut key : UInt64 := 0
+      if Wire.u8 image (symAt + 4) &&& 15 == 2 && value != 0 then
+        if value < text.addr || value >= textEnd then
+          return Program.failed elf "a call to a function outside .text"
+        let target := (value - text.addr) / 8
+        if length == 10 && cstrIs image start "entrypoint" then
+          if named != 0 && named != target + 1 then
+            return Program.failed elf "two functions named entrypoint"
+          named := target + 1
+          key := entryHash
+        else
+          if h : target.toNat < known.size then
+            known := known.set target.toNat true h
+          key := pcKey target
+      else
+        key := murmur3 name
+        match registry with
+        | some hashes =>
+          let mut offered := false
+          for hash in hashes do
+            if hash == key then
+              offered := true
+          if !offered then
+            return Program.failed elf s!"the program names a system call that is not offered (with hash {key})"
+        | none => pure ()
+      if !word then
+        return Program.failed elf "invalid relocation"
+      elf := storeAt elf (site + 4) 4 key
+    else
+      return Program.failed elf "unknown relocation type"
+  -- 3. what each call instruction calls, as the machine finds it by key when the call is made: a system
+  -- call, else a function of the program (the entry point under "entrypoint"), else nothing, which
+  -- fails when it is made (remembered by its key, as for sBPF v3)
+  let mut table : Array (UInt64 × UInt64) := #[]
+  for name in syscallNames do
+    table := table.push (murmur3 name.toUTF8, syscallId (name.toUTF8.push 0) 0)
+  let mut syscalls := Vector.replicate count (0 : UInt64)
+  let mut calls := Vector.replicate count (0 : UInt64)
+  for hp : pc in [0:count] do
+    let o := text.off + 8 * pc
+    if Wire.u8 elf o == 0x85 then
+      let key := Wire.u32 elf (o + 4)
+      let mut id := sysUnknown
+      for entryOf in table do
+        if entryOf.1 == key then
+          id := entryOf.2
+      let target := keyPc key
+      if id != sysUnknown then
+        syscalls := syscalls.set pc id hp.upper
+      else if key == entryHash then
+        calls := calls.set pc (entry + 1) hp.upper
+      else if h : target.toNat < known.size then
+        if known[target.toNat] then
+          calls := calls.set pc (target + 1) hp.upper
+        else
+          syscalls := syscalls.set pc (0x100000000 + key) hp.upper
+      else
+        syscalls := syscalls.set pc (0x100000000 + key) hp.upper
   let code := instructionWords elf text.off count
-  return ⟨elf, text.off, count, roLow, roHigh, ((entryAddr - text.addr) / 8).toNat, syscalls.toArray, calls.toArray, "", 32768,
+  return ⟨elf, text.off, count, roLow, roHigh, entry.toNat, syscalls.toArray, calls.toArray, "", 32768,
     version.toNat, roLow, programStart + text.off.toUInt64, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
+
+/-- Parses and relocates a deployed program (`parseWith`). -/
+def parse (image : ByteArray) : Program := parseWith image none
 
 /-- A point of Curve25519 from its 32 bytes, written the Edwards way (0) or the Ristretto way (1); and back. -/
 def curvePoint (written : UInt64) (b : ByteArray) : Option Ed25519.Point :=

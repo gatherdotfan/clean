@@ -145,7 +145,31 @@ def fileCases : Array Case := #[
   ⟨3, "v3: a header of version 0", #[(20, "00000000")]⟩,
   ⟨3, "v3: a header 63 bytes long", #[(52, "3f00")]⟩,
   ⟨3, "v3: a big-endian file", #[(5, "02")]⟩,
-  ⟨3, "v3: a file of ELF version 0", #[(6, "00")]⟩]
+  ⟨3, "v3: a file of ELF version 0", #[(6, "00")]⟩,
+  ⟨1, "v1: a relocation of type 2", #[(68008, "02")]⟩,
+  ⟨1, "v1: a relocation of type 0", #[(68008, "00")]⟩,
+  ⟨1, "allowed v1: a relocation of type 1", #[(68008, "01")]⟩,
+  ⟨1, "v1: a call naming symbol 18 of 18", #[(73404, "12000000")]⟩,
+  ⟨1, "v1: a call to a system call no one provides", #[(67719, "78")]⟩,
+  ⟨1, "v1: a call to sol_alloc_free_", #[(67869, "736f6c5f616c6c6f635f667265655f00")]⟩,
+  ⟨1, "v1: a call to sol_get_fees_sysvar", #[(67869, "736f6c5f6765745f666565735f737973766172")]⟩,
+  ⟨1, "v1: a function outside .text", #[(67288, "1000000000000000")]⟩,
+  ⟨1, "v1: a function at address 0", #[(67288, "0000000000000000")]⟩,
+  ⟨1, "v1: a function symbol of no type", #[(67284, "10")]⟩,
+  ⟨1, "allowed v1: a function named entrypoint", #[(67280, "0e000000")]⟩,
+  ⟨1, "v1: a function's name past its table", #[(67280, "36010000")]⟩,
+  ⟨1, "allowed v1: a function with an empty name", #[(67280, "35010000")]⟩,
+  ⟨1, "allowed v1: a call to the entry point by symbol", #[(73404, "02000000")]⟩,
+  ⟨1, "v1: two functions named entrypoint", #[(73404, "02000000"), (67280, "0e000000")]⟩,
+  ⟨1, "v1: a constant's address of 0", #[(556, "00000000"), (564, "00000000")]⟩,
+  ⟨1, "v1: a relocation outside the file", #[(68000, "00ffffff00000000")]⟩,
+  ⟨1, "allowed v1: a relocation in the file's last 8 bytes", #[(68000, "e024010000000000")]⟩,
+  ⟨1, "v1: a relocation in the file's last 4 bytes", #[(68000, "e424010000000000")]⟩,
+  ⟨1, "v1: a call past the code", #[(300, "ffffff7f")]⟩,
+  ⟨1, "v1: a call before the code", #[(300, "fdffffff")]⟩,
+  ⟨1, "allowed v1: a call to the last instruction", #[(300, "6d1e0000")]⟩,
+  ⟨1, "v1: a call to just past the code", #[(300, "6e1e0000")]⟩,
+  ⟨2, "v2: a call to a system call no one provides", #[(65127, "78")]⟩]
 
 /-- `code` with the bytes `hex` at file offset `at_`. -/
 def patchBytes (code : ByteArray) (at_ : Nat) (hex : String) : ByteArray :=

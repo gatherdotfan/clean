@@ -204,3 +204,75 @@ deploy v3: a big-endian file: InstructionError(1, InvalidAccountData), fee 10000
 deploy v3: a file of ELF version 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
   signature 2RUbhjSiBypFuyjNr9dZo7mCC8TkaFJx94PpBfp6qhveMtGBXde2KCwLnmp4WvrLnUBy6LyATJYpyzmT2q3rBpcR
   payer 999992142280, alice 2000000000
+deploy v1: a relocation of type 2: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3FqAHcz8124UrcN9uVbmRJVJkTzZswEqGg4jHz1vH1PdL7UG3VP7PbBJ8B84dQrGLp9KbexvFBGHw6f974zy5qpc
+  payer 999992132280, alice 2000000000
+deploy v1: a relocation of type 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4sJ9miLY4eL2sWJdkEuK7gmsxKqzcubkt5hzoLMmAJEqQ8Y8QEMEHJW6yzwLM639VJQQyN21tjskBgYEZLDnUMko
+  payer 999992122280, alice 2000000000
+deploy allowed v1: a relocation of type 1: success, fee 10000, 2670 units
+  signature 29mKsC2peukiLGrXBZxw4BfPrdo4iLPJ6EV8xCugTu9DUsPQtCiupi2nCSuVGfL4YWQT6z5n4rBn1vC8JK6ibbYu
+  payer 999990915160, alice 2000000000
+deploy v1: a call naming symbol 18 of 18: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2W6etTkVGXnF81T8G46XikRhmYKPcqmNAT6rGHyj7Z924f37ffhVYqQRREnr4CJLAYRqykLzau47HDyng1RpTKuv
+  payer 999990905160, alice 2000000000
+deploy v1: a call to a system call no one provides: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5LqP6pGjqLx4Cii6xGLnJ9Bcn4cHTBjsXrUgmKXYFifmR6bpRQb4UGmyMVFoSktQHAoBx4Yn812pKM6Hv1Phpk9R
+  payer 999990895160, alice 2000000000
+deploy v1: a call to sol_alloc_free_: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4CKTHTVR9D3GURoYjEQeNMujSNGUZPMJcD6j6RdR7cfciUxyKmYad6aAEcGjUMRMQ56Vr1mV424fWFdk9wMTA4oa
+  payer 999990885160, alice 2000000000
+deploy v1: a call to sol_get_fees_sysvar: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 9vJpHa4jzVTQZq56uaP6DSNQp56vb3PBS3SFwcQYj4GUJFzxzJ84h6GDGxiTv7wg3jX1VezQX2sGvfP3Di2JzHB
+  payer 999990875160, alice 2000000000
+deploy v1: a function outside .text: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2yb7w8LXoK8bTVn4FUNi98B9is1YF71KVSi8ms2dNqNrYzKhYMDDjTEVSmR9cdYRJhEYeWs2qg4zMMhEdPhnDo6y
+  payer 999990865160, alice 2000000000
+deploy v1: a function at address 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4QMvwrkaASPgjgba72kKyX2x3yWjbgNEDV5VZmfygXmprs6piACa4USWxF7z9LD7cHurJSFCRNQzCzJqTq7PnnM8
+  payer 999990855160, alice 2000000000
+deploy v1: a function symbol of no type: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2mon8ueifL5Cp6zRBK6aNaKybU3CEWPR2Tdq4tf7uJwkK7VuCxJeVCZupboygjz8D4UWnndXEEjBrpR17o1SLiKg
+  payer 999990845160, alice 2000000000
+deploy allowed v1: a function named entrypoint: success, fee 10000, 2670 units
+  signature XwdX5qYCB7j5Kvja9a4twkBizQtHDNBSq38DuVW4KZargszHSzaHTzxLrVoi47DreqMJa7bXgoL7Z4oRm5Z2oDr
+  payer 999989638040, alice 2000000000
+deploy v1: a function's name past its table: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 651Ce7LM9CVuStE8ytaS9qfEUms6bDQKGDLNqH3KQ4tjoh2NYFjcDPozdjfgGX5g3pcKCBxeEAJsuwhrThtQn3nt
+  payer 999989628040, alice 2000000000
+deploy allowed v1: a function with an empty name: success, fee 10000, 2670 units
+  signature 5Nie4u2VqV3eitGnnQp8H6zojV98dbP4gu57t65uk2SuxSAZzTxUajWpy3VUD9QMHdU1w8PbnQ9AoXYU1S66ZKu1
+  payer 999988420920, alice 2000000000
+deploy allowed v1: a call to the entry point by symbol: success, fee 10000, 2670 units
+  signature 2SYapKSyiXARCb36s8nS3RfS277cZMbDt82shP4kNkTSangcSUgRS7qgqYGx4tRBBNSjpzRnBBESpWTWDfWHShuW
+  payer 999987213800, alice 2000000000
+deploy v1: two functions named entrypoint: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5vuCBB9P1ruQrmXG7o2QcPRuxGcxqmQRmJA6h2z1DfascrvhjMvn2tk7ugFrDEbsKaG6wo9E9iU1rvM1ohrr9Ag6
+  payer 999987203800, alice 2000000000
+deploy v1: a constant's address of 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 21U9oFN1KtVozaLLtFg1xmVmWNffFqEH6mmf66twevBGnsjV4Harcx6grJ5pUAcgzb3grLtVLYsWYGwDqDzbydsg
+  payer 999987193800, alice 2000000000
+deploy v1: a relocation outside the file: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4fNnHZgD8zfsSzx4f2y16g4MERp7uu8WX1Yr9mdWSJ1RXR2FUJdnTbd5Tc3e23rAB3BupThT6wWuo1AjCgzUD4vq
+  payer 999987183800, alice 2000000000
+deploy allowed v1: a relocation in the file's last 8 bytes: success, fee 10000, 2670 units
+  signature 5EsxR6DG3zrm9cbfPc149vuCqP6ntZGpPShTdJTRkcvUehFJMCTZqmiu3DuwWa4BXBR7dp6empJLApudJruDJU3Y
+  payer 999985976680, alice 2000000000
+deploy v1: a relocation in the file's last 4 bytes: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 36uScyxvn5pUmJLXXF6VBjkk2SsGMa17pJqifENxtb7XV5jSskARp8qXqzVxAZ61ubmAFq5cZSq8emgCEyA8Rsp4
+  payer 999985966680, alice 2000000000
+deploy v1: a call past the code: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4Pf98DeYKXbtnBJ7NNoQvNhZCQe4oTsrGJ4iQsQanG8DSffMBNH6VbG21ajcm5iR5Ln888H4TkRV7JA6MVG6kz3e
+  payer 999985956680, alice 2000000000
+deploy v1: a call before the code: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2PdjoKrAyUhQgjVrR3ruxsHfmJ15pRqjv9Y2aVged6q5jX3cQvbuA7A9f1dBeWkA7b8r4HyTZqAf4fMUf7UoKwiT
+  payer 999985946680, alice 2000000000
+deploy allowed v1: a call to the last instruction: success, fee 10000, 2670 units
+  signature 5YPf3vYP2zsNg7mnmASMg777AWEzAS9sdaXeSQjMt2Sreh2JgXqTuziTHBvrSC6noMHghdggsTMuYv6xg9m4A6jv
+  payer 999984739560, alice 2000000000
+deploy v1: a call to just past the code: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4uUStJq9pKzgofmFtja4mcUpeWQz8W5TVNGQmG5mWpXLRbGJzH4KdrHWTDqqHhJWy7SViUCJpm9ePLJsFeD1mwbZ
+  payer 999984729560, alice 2000000000
+deploy v2: a call to a system call no one provides: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 29C2ziGmr6U6o1keSJnCqvGVdCZZ9BGxANpgUwsLZSqXH4ju26ekBYuHh8ar9q7neYH9zkQ4JyuwcgcDdUZhdgMY
+  payer 999984719560, alice 2000000000

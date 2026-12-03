@@ -698,7 +698,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       (Wire.putU64 (Wire.putU64 (Wire.putU32 ByteArray.empty 0) (m.rentMinimum size)) size.toUInt64 ++ loaderId)
     if created.status != finished then
       return created
-    if (parse code).verified.error != "" then
+    if (parseWith code (some (Features.deployRegistry m.features))).verified.error != "" then
       return programError created 4
     let programData := accountFor created (metaAt metas 1)
     let filled := code.copySlice 0 (withHeader programData (programDataHeader slot authority)).data 45 code.size
@@ -760,7 +760,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
     let bad := authorityError st metas (optionalKey programData.data 12) 6
     if bad != 0 then
       return programError st bad
-    if (parse code).verified.error != "" then
+    if (parseWith code (some (Features.deployRegistry m.features))).verified.error != "" then
       return programError st 4
     if loaderMay st (metaAt metas 0) != "" || loaderMay st (metaAt metas 2) != "" then
       return st.stop accountRule ruleReadOnly
@@ -872,7 +872,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
         return paid
     let grown := accountFor paid (metaAt metas 0)
     let bigger := zeros grown.data (size - grown.data.size)
-    if (parse (bigger.extract 45 size)).verified.error != "" then
+    if (parseWith (bigger.extract 45 size) (some (Features.deployRegistry m.features))).verified.error != "" then
       return programError paid 4
     return setAccount paid (metaAt metas 0) { grown with data := (programDataHeader slot authority).copySlice 0 bigger 0 45 }
   -- Migrate (to a loader that is not enabled), or unknown
