@@ -15,6 +15,8 @@ def usage : String :=
   "             alpenglow-v1 (the default when listening)\n" ++
   "  --listen   take connections instead, for N seconds (10), and send back every datagram received\n" ++
   "  --renew    (listening) renew this side's keys at every fourth datagram\n" ++
+  "  --retry    (listening) answer each first packet with a Retry, as the TPU tile does: the other side\n" ++
+  "             must show the token from it before a connection is opened\n" ++
   "  --streams  (listening) take a transaction on each stream the other side opens, as a TPU does, and\n" ++
   "             say what each is\n"
 
@@ -32,7 +34,7 @@ structure Peer where
 
 /-- Takes connections on a port for some seconds, as a validator's vote port does: says who connected,
 and sends every datagram received back to its sender. -/
-def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seconds : UInt64) (renew streams : Bool) : IO Unit := do
+def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seconds : UInt64) (renew streams retry : Bool) : IO Unit := do
   let sock ← Sys.udpSocket
   if Sys.isErr (← Sys.bind sock 0 port) then
     fail s!"cannot listen on UDP port {port}"
@@ -40,6 +42,7 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
   IO.println s!"listening on port {port} as {Base58.encode identity}, speaking {protocol}"
   let mut peers : Array Peer := Array.emptyWithCapacity 8
   let mut echoed : UInt64 := 0
+  let retrySecret ← IO.getRandomBytes 32
   let started ← Sys.nowMs
   repeat
     if (← Sys.nowMs) - started > 1000 * seconds then
@@ -65,8 +68,26 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
       if p.conn.ours == to || (long && p.ip == got.ip && p.port == got.port && !p.conn.established) then
         at_ := k
     if at_ >= peers.size then
+      -- (with --retry, a first packet without a token is answered with a Retry, and one with a token that
+      -- does not hold for its address is dropped)
+      let mut original := ByteArray.empty
+      if retry then
+        let (first, theirs, token) := Quic.initialIds d
+        if d.size < 1200 || first.size < 8 then
+          continue
+        let now ← Sys.nowMs
+        if token.size == 0 then
+          let id ← IO.getRandomBytes 8
+          let _ ← Sys.sendTo sock got.ip got.port (Quic.retry theirs id (Quic.retryToken retrySecret got.ip got.port now first) first)
+          IO.println s!"  {Ip.toString got.ip}:{got.port} asked to show a token"
+          continue
+        match Quic.tokenFirst retrySecret got.ip got.port now 10000 token with
+        | none =>
+          IO.println s!"  {Ip.toString got.ip}:{got.port} showed a token that does not hold"
+          continue
+        | some o => original := o
       let fresh ← IO.getRandomBytes 72
-      match Quic.acceptWith d (fresh.extract 0 32) (fresh.extract 32 64) (fresh.extract 64 72) seed identity protocol streams with
+      match Quic.acceptAfter d (fresh.extract 0 32) (fresh.extract 32 64) (fresh.extract 64 72) seed identity protocol streams original with
       | none => continue
       | some c => peers := peers.push ⟨c, got.ip, got.port, false⟩
     -- (it was found or has just been added)
@@ -109,6 +130,7 @@ def main : IO Unit := do
   let mut seconds : UInt64 := 10
   let mut renewKeys := false
   let mut streams := false
+  let mut retry := false
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -120,6 +142,9 @@ def main : IO Unit := do
       i := i + 2
     else if a == "--renew" then
       renewKeys := true
+      i := i + 1
+    else if a == "--retry" then
+      retry := true
       i := i + 1
     else if a == "--streams" then
       streams := true
@@ -143,7 +168,7 @@ def main : IO Unit := do
       fail s!"{identityFile} holds no identity key"
   let identity := Ed25519.publicKey seed
   if listenPort != 0 then
-    listen listenPort (if target == "" then "alpenglow-v1" else target) seed identity seconds renewKeys streams
+    listen listenPort (if target == "" then "alpenglow-v1" else target) seed identity seconds renewKeys streams retry
     return
   let sock ← Sys.udpSocket
   let _ ← Sys.bind sock 0 0

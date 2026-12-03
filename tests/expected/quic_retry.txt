@@ -1,0 +1,12 @@
+the tag of RFC 9001's Retry: 04a265ba2eff4d829058fb3f0f2496ba, as published: true
+a token of 33 bytes: from its address holds; 10 s later holds; 10 s and 1 ms later does not hold
+  from another port does not hold; from another address does not hold; before it was made does not hold
+  with a byte of its time changed does not hold; of its id does not hold; of its code does not hold
+  made under another secret does not hold; cut short does not hold
+the client's hello: 1201 bytes, to 20f5dc81a3c61535, from 3f1fefa629233836, showing a token of 0 bytes
+the server's Retry: 72 bytes, and nothing kept
+a Retry with its tag changed: 0 datagrams in answer
+the client's hello again: 1201 bytes, to the new id true, from the same id true, showing the token true
+its token holds, naming the id the client first used: true
+handshake: client established true, server established true; the server knows the client as true
+a transaction on a stream: 1 taken, as sent: true
