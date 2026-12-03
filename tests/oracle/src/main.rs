@@ -220,6 +220,23 @@ fn ed25519(signer: &Keypair, message: &[u8], claimed: &[u8]) -> Instruction {
     Instruction { program_id: ED25519, accounts: vec![], data }
 }
 
+/// An Ed25519 instruction with some of its bytes replaced, each patch an
+/// offset and the bytes to put there: two things wrong at once show which
+/// one the program checks first.
+fn patched(mut ix: Instruction, patches: &[(usize, &[u8])]) -> Instruction {
+    for (at, bytes) in patches {
+        ix.data[*at..*at + bytes.len()].copy_from_slice(bytes);
+    }
+    ix
+}
+
+/// 32 bytes that are not an Ed25519 point (y = 2 has no x).
+const NOT_A_POINT: [u8; 32] = {
+    let mut key = [0u8; 32];
+    key[0] = 2;
+    key
+};
+
 struct Chain {
     svm: LiteSVM,
     payer: Keypair,
@@ -335,6 +352,15 @@ fn transaction(probe_so: &str, counter_so: &str) {
     chain.run("a signature checked by the runtime", &[signed, probe_ix(2, vec![sysvar(instructions_sysvar)])]);
     let forged = ed25519(&chain.alice, b"hello", b"jello");
     chain.run("a signature that does not match", &[forged, transfer(&payer, &alice, 9)]);
+    // two faults in one signature: the error is the one Agave checks first
+    // (the key is at 16, the signature at 48, its last byte at 111; the key's offset is at 6, the message's at 10)
+    let signed = ed25519(&chain.alice, b"hello", b"hello");
+    chain.run("a signature with its top bits set, and its key out of range",
+        &[patched(signed.clone(), &[(111, &[0xFF]), (6, &[0xF0, 0xFF])]), transfer(&payer, &alice, 9)]);
+    chain.run("a key that is not a point, and the message out of range",
+        &[patched(signed.clone(), &[(16, &NOT_A_POINT), (10, &[0xF0, 0xFF])]), transfer(&payer, &alice, 9)]);
+    chain.run("a signature with its top bits set, and a key that is not a point",
+        &[patched(signed, &[(111, &[0xFF]), (16, &NOT_A_POINT)]), transfer(&payer, &alice, 9)]);
 
     // the compute budget
     chain.run("the same budget instruction twice", &[unit_limit(1_000), unit_limit(2_000), transfer(&payer, &alice, 11)]);

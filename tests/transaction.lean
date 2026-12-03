@@ -46,6 +46,24 @@ def ed25519 (seed message claimed : ByteArray) : Tx.Instruction := Id.run do
     data := Wire.putU16 data f
   return ⟨Bank.ed25519Program, none_, data ++ pk ++ Ed25519.sign seed pk message ++ claimed⟩
 
+/-- An Ed25519 instruction with some of its bytes replaced, each patch an
+offset and the bytes to put there: two things wrong at once show which one
+the program checks first. -/
+def patched (ix : Tx.Instruction) (patches : Array (Nat × ByteArray)) : Tx.Instruction := Id.run do
+  let mut data := ix.data
+  for patch in patches do
+    for i in [0:patch.2.size] do
+      data := data.set! (patch.1 + i) patch.2[i]!
+  return ⟨ix.program, ix.accounts, data⟩
+
+/-- 32 bytes that are not an Ed25519 point (y = 2 has no x). -/
+def notAPoint : ByteArray := Fast.pushZeros (ByteArray.empty.push 2) 31
+
+def topBits : ByteArray := ByteArray.empty.push 0xFF
+
+/-- 0xFFF0 as a little-endian u16: an offset past the end of the instruction. -/
+def farOff : ByteArray := (ByteArray.empty.push 0xF0).push 0xFF
+
 def readonly (address : String) : Tx.Key := ⟨Base58.decode address, false, false⟩
 
 /-- Serializes a transaction, parses it back, applies it, and reports. -/
@@ -144,6 +162,15 @@ def main : IO Unit := do
   bank ← run "a signature checked by the runtime" bank #[ed25519 (key "alice") "hello".toUTF8 "hello".toUTF8,
     ⟨probe, #[instructionsSysvar], ByteArray.empty.push 2⟩]
   bank ← run "a signature that does not match" bank #[ed25519 (key "alice") "hello".toUTF8 "jello".toUTF8, transfer payer alice 9]
+  -- two faults in one signature: the error is the one Agave checks first
+  -- (the key is at 16, the signature at 48, its last byte at 111; the key's offset is at 6, the message's at 10)
+  let signed := ed25519 (key "alice") "hello".toUTF8 "hello".toUTF8
+  bank ← run "a signature with its top bits set, and its key out of range" bank
+    #[patched signed #[(111, topBits), (6, farOff)], transfer payer alice 9]
+  bank ← run "a key that is not a point, and the message out of range" bank
+    #[patched signed #[(16, notAPoint), (10, farOff)], transfer payer alice 9]
+  bank ← run "a signature with its top bits set, and a key that is not a point" bank
+    #[patched signed #[(111, topBits), (16, notAPoint)], transfer payer alice 9]
 
   -- the compute budget
   bank ← run "the same budget instruction twice" bank #[unitLimit 1000, unitLimit 2000, transfer payer alice 11]
