@@ -10,10 +10,11 @@ functions it runs on what arrives:
   of 100 for a validator's connection, 200 a second for new handshakes). However the datagrams come,
   from a full bucket on at most `burst + rate × elapsed seconds` are let through.
 * `outbox_bounded`: no more than 250 messages ever wait to be sent; more are dropped and counted.
-* `rankFor_window`: a vote is counted only from a validator of its slot's epoch (whose identity the
-  connection's handshake proved), not this one's own, and only for a slot from 8 before the root to 40
-  past the highest slot ready to be built on. What is kept of votes is so bounded by the slots near the
-  root and the validators of the epoch, whatever anyone sends.
+* `rankFor_window`: a vote is counted only from a validator of its slot's epoch (as the cluster's
+  schedule lays epochs out; whose identity the connection's handshake proved), not this one's own, and
+  only for a slot from 8 before the root to 40 past the highest slot ready to be built on. What is kept
+  of votes is so bounded by the slots near the root and the validators of the epoch, whatever anyone
+  sends.
 -/
 
 namespace VoteService
@@ -125,10 +126,10 @@ theorem outbox_bounded (o : Outbox) (m : ByteArray) (h : o.waiting.size - o.next
 its slot is no more than 8 before the root and no more than 40 after the highest slot ready to be built
 on (or the root), and it came from one of the validators of that slot's epoch. So the votes kept are of
 a band of slots around the root, from known validators only, whatever arrives. -/
-theorem rankFor_window (epochs : Array Epoch) (self node : ByteArray) (slot root highest : UInt64)
-    (e : Epoch) (k : Nat) (h : rankFor epochs self node slot root highest = some (e, k)) :
+theorem rankFor_window (schedule : EpochSchedule.Schedule) (epochs : Array Epoch) (self node : ByteArray) (slot root highest : UInt64)
+    (e : Epoch) (k : Nat) (h : rankFor schedule epochs self node slot root highest = some (e, k)) :
     node ≠ self ∧ ¬ (slot + rewardDelay ≤ root) ∧ slot ≤ (if highest > root then highest else root) + 40 ∧
-      k < e.members.size ∧ find epochs (slot / slotsPerEpoch) = some e := by
+      k < e.members.size ∧ find epochs (schedule.epochOf slot) = some e := by
   unfold rankFor at h
   simp only [Id.run] at h
   by_cases hbad : (node == self || slot + rewardDelay ≤ root || slot > (if highest > root then highest else root) + 40) = true
@@ -136,7 +137,7 @@ theorem rankFor_window (epochs : Array Epoch) (self node : ByteArray) (slot root
   · rw [if_neg hbad] at h
     simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, not_or] at hbad
     obtain ⟨⟨hn, hr⟩, hs⟩ := hbad
-    cases hf : find epochs (slot / slotsPerEpoch) with
+    cases hf : find epochs (schedule.epochOf slot) with
     | none => rw [hf] at h; exact absurd h (by simp)
     | some e' =>
       rw [hf] at h

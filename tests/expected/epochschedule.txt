@@ -1,0 +1,11 @@
+mainnet: epoch, index, first slot, length and the last 30,000 as before for 12 slots: true
+mainnet: slot 475200100 is in epoch 1100, 100 in
+warm-up, slot:epoch+index: 0:0+0 31:0+31 32:1+0 95:1+63 96:2+0 223:2+127 224:3+0 4063:6+2047 4064:7+0 8159:7+4095 8160:8+0 16351:8+8191 16352:9+0 24544:10+0
+warm-up, epoch:first slot/length: 0:0/32 1:32/64 2:96/128 3:224/256 4:480/512 5:992/1024 6:2016/2048 7:4064/4096 8:8160/8192 9:16352/8192 10:24544/8192
+warm-up: each of slots 0 to 39,999 in its epoch's range: true
+written and read back: the same; 23 bytes of it: nothing; of no slots an epoch: nothing
+8192-slot epochs: a vote of slot 24581 from validator 4 (of epoch 3 only): counted as rank 2 of epoch 3; taking 432,000-slot epochs: not counted
+8192-slot epochs: a vote of slot 24571 from validator 0 (of epoch 2 only): counted as rank 0 of epoch 2
+8192-slot epochs: peers with the root 100 before epoch 3: 0 1 2 3 4; taking 432,000-slot epochs:
+8192-slot epochs: peers with the root at epoch 3's 8th slot: 0 1 2 3 4; at its 9th: 2 3 4
+the table's epochs, slot:epoch: 16383:none 16384:2 24575:2 24576:3 32767:3 32768:none

@@ -20,6 +20,9 @@ of the root or from outside its epoch. Each count must be 0. -/
 
 open VoteService
 
+/-- Mainnet's epochs: these tests are of a cluster laid out as mainnet is. -/
+def slotsPerEpoch : UInt64 := EpochSchedule.mainnet.slotsPerEpoch
+
 /-- xorshift64*: the next state. -/
 def mix (s : UInt64) : UInt64 :=
   let a := s ^^^ (s >>> 12)
@@ -154,7 +157,7 @@ def scenario (seed0 : UInt64) (events : Nat) (epochs : Array (Array Epoch)) (vot
       -- a vote arrives, on the connection of its signer, or now and then another's
       let (signer, m) := votes[(below r1 votes.size.toUInt64).toNat]!
       let on := if below r2 10 == 0 then (below r3 7).toNat else signer
-      match rankFor es (nodeOf self) (nodeOf on) m.slot root highest with
+      match rankFor EpochSchedule.mainnet es (nodeOf self) (nodeOf on) m.slot root highest with
       | none => t := { t with digest := fnvByte t.digest 0xEE }
       | some (e, rank) =>
         t := { t with counted := t.counted + 1, digest := fnv64 (fnv64 t.digest e.signers.epoch) rank.toUInt64 }
@@ -180,12 +183,12 @@ def scenario (seed0 : UInt64) (events : Nat) (epochs : Array (Array Epoch)) (vot
       let c2 : Votes.Message := ⟨kind, slot, if kind == 7 || kind == 11 then ByteArray.empty else blockOf slot (below r3 2),
         (votes[0]!).2.signature, Votes.bitmapOf roles⟩
       if below r3 3 == 0 then
-        let (p2, k) := pool.certificate es c2 version
+        let (p2, k) := pool.certificate EpochSchedule.mainnet es c2 version
         pool := p2
         t := t.bump k
         t := { t with digest := fnvByte t.digest k.toUInt8 }
       else
-        let (p2, k) := other.certificate es c2 version
+        let (p2, k) := other.certificate EpochSchedule.mainnet es c2 version
         other := p2
         t := t.bump k
         t := { t with digest := fnvByte t.digest k.toUInt8 }
@@ -228,7 +231,7 @@ def scenario (seed0 : UInt64) (events : Nat) (epochs : Array (Array Epoch)) (vot
   -- whom it speaks to, as the root turns around the epochs' edges
   for k in [0:6] do
     let r := base - 10 + mix (seed0 + k.toUInt64) % 20 + (if k >= 3 then slotsPerEpoch - 30005 else 0)
-    let ps := peers es r
+    let ps := peers EpochSchedule.mainnet es r
     t := { t with digest := fnv64 t.digest ps.size.toUInt64 }
     for p in ps do
       t := { t with digest := fnvBytes t.digest p }

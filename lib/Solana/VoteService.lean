@@ -1,5 +1,6 @@
 import Solana.Votes
 import Solana.Voter
+import Solana.EpochSchedule
 
 /-!
 # What the voting service decides
@@ -24,8 +25,6 @@ import Solana.Voter
 -/
 
 namespace VoteService
-
-def slotsPerEpoch : UInt64 := 432000
 
 /-- How many slots after a slot the block comes whose footer rewards those who voted in it. -/
 def rewardDelay : UInt64 := 8
@@ -94,14 +93,15 @@ def among (list : Array ByteArray) (x : ByteArray) : Bool := Id.run do
 
 /-- The identities votes are exchanged with when the root is `root` (spec 5.4): the validators of the
 root's epoch; in its first 8 slots also those of the epoch before, and in its last 30,000 those of the
-next; of each epoch only if its validators are known. -/
-def peers (epochs : Array Epoch) (root : UInt64) : Array ByteArray := Id.run do
-  let epoch := root / slotsPerEpoch
-  let into := root % slotsPerEpoch
+next; of each epoch only if its validators are known. Epochs are as the cluster's schedule lays them out. -/
+def peers (schedule : EpochSchedule.Schedule) (epochs : Array Epoch) (root : UInt64) : Array ByteArray := Id.run do
+  let epoch := schedule.epochOf root
+  let into := schedule.into root
+  let last := schedule.inLast 30000 root
   let mut out : Array ByteArray := Array.emptyWithCapacity 1024
   for e in epochs do
     let n := e.signers.epoch
-    if n == epoch || (n + 1 == epoch && into < 8) || (n == epoch + 1 && into >= slotsPerEpoch - 30000) then
+    if n == epoch || (n + 1 == epoch && into < 8) || (n == epoch + 1 && last) then
       -- (an epoch's identities are all different: only a second epoch's are compared with the first's)
       let first := out.size == 0
       for m in e.members do
@@ -167,10 +167,10 @@ def Outbox.due (o : Outbox) (now : UInt64) : Outbox × Array ByteArray := Id.run
 if the vote is to be counted (spec 7.3): not this validator's own (`self`); for a slot after the root
 (or less than eight before it, for the rewards of the block that many slots on), and at most 40 past
 the highest slot that has been ready to be built on; from a validator of the slot's epoch. -/
-def rankFor (epochs : Array Epoch) (self node : ByteArray) (slot root highest : UInt64) : Option (Epoch × Nat) := Id.run do
+def rankFor (schedule : EpochSchedule.Schedule) (epochs : Array Epoch) (self node : ByteArray) (slot root highest : UInt64) : Option (Epoch × Nat) := Id.run do
   if node == self || slot + rewardDelay <= root || slot > (if highest > root then highest else root) + 40 then
     return none
-  match find epochs (slot / slotsPerEpoch) with
+  match find epochs (schedule.epochOf slot) with
   | none => return none
   | some e =>
     let k := e.rank node
@@ -549,9 +549,9 @@ def Pool.rewards (p : Pool) (e : Epoch) (slot version : UInt64) : ByteArray := I
 /-- A certificate that arrived (spec 7.6): 1 if it is new and holds, for a slot from the root to 30,000
 past it, checked against the validators of the slot's epoch; 2 if it does not hold; 0 if it is passed
 over (known already, out of reach, or of an epoch whose validators are not known). -/
-def Pool.certificate (p : Pool) (epochs : Array Epoch) (m : Votes.Message) (version : UInt64) : Pool × Nat :=
+def Pool.certificate (p : Pool) (schedule : EpochSchedule.Schedule) (epochs : Array Epoch) (m : Votes.Message) (version : UInt64) : Pool × Nat :=
   if m.kind < 7 || m.slot < p.root || m.slot > p.root + 30000 || p.knows m.kind m.slot m.block then (p, 0)
-  else match find epochs (m.slot / slotsPerEpoch) with
+  else match find epochs (schedule.epochOf m.slot) with
     | none => (p, 0)
     | some e => if Votes.certified m e.signers version then ({ p with known := p.known.push ⟨m.kind, m.slot, m.block⟩ }, 1) else (p, 2)
 

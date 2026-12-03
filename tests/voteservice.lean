@@ -7,6 +7,9 @@ and the record of its own votes across a restart. -/
 
 open VoteService
 
+/-- Mainnet's epochs: these tests are of a cluster laid out as mainnet is. -/
+def slotsPerEpoch : UInt64 := EpochSchedule.mainnet.slotsPerEpoch
+
 def secretOf (k : Nat) : Array UInt64 := Alpenglow.blsKey (Sha256.hash s!"validator {k}".toUTF8)
 def nodeOf (k : Nat) : ByteArray := Sha256.hash s!"node {k}".toUTF8
 
@@ -39,7 +42,7 @@ def counted (p : Pool) (slot : UInt64) (kind : UInt8) (block : ByteArray) : UInt
 /-- Whether a vote of `slot` on validator `node`'s connection counts, to validator 3 with the root at
 `root` and the highest slot ready to be built on 3 later. -/
 def whose (epochs : Array Epoch) (node : ByteArray) (slot root : UInt64) : String :=
-  match rankFor epochs (nodeOf 3) node slot root (root + 3) with
+  match rankFor EpochSchedule.mainnet epochs (nodeOf 3) node slot root (root + 3) with
   | none => "not counted"
   | some (e, k) => s!"counted as rank {k} of epoch {e.signers.epoch}"
 
@@ -80,8 +83,8 @@ def main : IO Unit := do
     "at its 8th", "at its 9th", "at the end of 1101, the next epoch not known"]
   let roots := #[start - 200000, start - 30000, start - 30001, start, start + 7, start + 8, start + slotsPerEpoch - 1]
   for i in [0:whats.size] do
-    IO.println s!"peers with the root {whats[i]!}:{names (peers #[e0, e1] roots[i]!)}"
-  IO.println s!"sending: {sending false (peers #[e0, e1] start) (nodeOf 0)}, in shadow {sending true (peers #[e0, e1] start) (nodeOf 0)}, not admitted {sending false (peers #[e0, e1] (start + 8)) (nodeOf 0)}"
+    IO.println s!"peers with the root {whats[i]!}:{names (peers EpochSchedule.mainnet #[e0, e1] roots[i]!)}"
+  IO.println s!"sending: {sending false (peers EpochSchedule.mainnet #[e0, e1] start) (nodeOf 0)}, in shadow {sending true (peers EpochSchedule.mainnet #[e0, e1] start) (nodeOf 0)}, not admitted {sending false (peers EpochSchedule.mainnet #[e0, e1] (start + 8)) (nodeOf 0)}"
 
   -- how fast: 50 datagrams a second, as validators take them
   let mut o := Outbox.empty
@@ -152,13 +155,13 @@ def main : IO Unit := do
   | some c =>
     IO.println s!"the skip certificate holds: {Votes.certified c e0.signers version}"
     -- what is sent on: a certificate the first time it is seen, whether made here or received
-    IO.println s!"the same certificate received: {(p.certificate es c version).2} (known: not used or sent again)"
+    IO.println s!"the same certificate received: {(p.certificate EpochSchedule.mainnet es c version).2} (known: not used or sent again)"
     let fresh := { p with known := Array.emptyWithCapacity 4 }
-    let (q, v) := fresh.certificate es c version
-    IO.println s!"received where it is not known: {v} (it holds: used and sent on); again: {(q.certificate es c version).2}"
+    let (q, v) := fresh.certificate EpochSchedule.mainnet es c version
+    IO.println s!"received where it is not known: {v} (it holds: used and sent on); again: {(q.certificate EpochSchedule.mainnet es c version).2}"
     let wrong := { c with signature := (vote 0 3 slot ByteArray.empty).signature }
-    IO.println s!"with another signature: {(fresh.certificate es wrong version).2} (does not hold)"
-    IO.println s!"for the slot before the root: {(fresh.certificate es { c with slot := root - 1 } version).2}; 30,001 past it: {(fresh.certificate es { c with slot := root + 30001 } version).2}"
+    IO.println s!"with another signature: {(fresh.certificate EpochSchedule.mainnet es wrong version).2} (does not hold)"
+    IO.println s!"for the slot before the root: {(fresh.certificate EpochSchedule.mainnet es { c with slot := root - 1 } version).2}; 30,001 past it: {(fresh.certificate EpochSchedule.mainnet es { c with slot := root + 30001 } version).2}"
   IO.println s!"after the root moves past the first slot: {(p.prune (slot + 1)).tallies.size} slots of votes, {(p.prune (slot + 1)).known.size} certificates; past it by eight: {(p.prune (slot + 8)).tallies.size} slots of votes"
 
   -- the reward certificates the leader eight slots on puts in its footer, of the votes heard
