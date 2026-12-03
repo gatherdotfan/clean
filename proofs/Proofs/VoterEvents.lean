@@ -1214,12 +1214,11 @@ theorem js_spread (hw : X.P.window = 4) (st0 : State) (from_ : UInt64) (parents 
     (hp : ∀ q ∈ parents.toList, ReadyAt X.r0 X.sn from_ q ∨ from_ = 0) (hk : X.clock = some now) :
     JStep X st0 (st0.spread from_ parents now) := by
   intro h
-  unfold State.spread
-  simp only [Id.run]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  rw [spread_flat]
   refine (forIn_value (fun p : State × UInt64 => GS X st0 p.1 ∧ ∀ q ∈ parents.toList, ReadyAt X.r0 X.sn p.2 q ∨ p.2 = 0)
     _ (st0, from_) _ ?_ ⟨gs_refl h, hp⟩).1
   intro _ p hp
+  dsimp only [spreadStep]
   rw [← Array.forIn_toList]
   have inner := forIn_mem (fun s => GS X st0 s) parents.toList p.1
     (fun q s => if (!among (s.about p.2).ready q) = true then

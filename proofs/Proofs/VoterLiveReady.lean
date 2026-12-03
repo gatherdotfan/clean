@@ -1099,11 +1099,10 @@ theorem step_finalized (st0 : State) (b : Block) (now : UInt64) : Step st0 (st0.
 
 theorem step_spread (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) :
     Step st0 (st0.spread from_ parents now) := by
-  unfold State.spread
-  simp only [Id.run]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  rw [spread_flat]
   refine forIn_value (fun p : State × UInt64 => Step st0 p.1) _ (st0, from_) _ ?_ (step_refl _)
   intro _ p hp
+  dsimp only [spreadStep]
   rw [← Array.forIn_toList]
   have inner := forIn_value (fun s => Step st0 s) parents.toList p.1
     (fun q s => if (!among (s.about p.2).ready q) = true then
@@ -1511,14 +1510,13 @@ theorem skipCert_last (st : State) (y : UInt64) (h : (st.about y).skipCert = tru
   · have := lastSlot_ge st _ e; rw [about_slot] at this; exact this
 
 theorem spread_eq (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) :
-    ∃ n, n = (if st0.lastSlot - from_ > 0xFFFFFFFF then 0xFFFFFFFF else st0.lastSlot - from_).toNat + 2 ∧
+    ∃ n, n = 18446744073709551612 ∧
       st0.spread from_ parents now = (forIn (m := Id) (List.range' 0 n) (st0, from_) (fun _ p => walkB parents.toList now p)).1 := by
-  unfold State.spread
-  simp only [Id.run]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  refine ⟨[:(if st0.lastSlot - from_ > 0xFFFFFFFF then 0xFFFFFFFF else st0.lastSlot - from_).toNat + 2].size,
-    by simp [Std.Legacy.Range.size], ?_⟩
-  simp only [walkB, ← Array.forIn_toList]
+  refine ⟨_, rfl, ?_⟩
+  rw [spread_flat]
+  refine congrArg Prod.fst (congrArg (forIn (m := Id) (List.range' 0 18446744073709551612) (st0, from_))
+    (funext fun _ => funext fun p => ?_))
+  simp only [spreadStep, walkB, ← Array.forIn_toList]
   rfl
 
 theorem spread_root (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) :
@@ -1527,40 +1525,22 @@ theorem spread_root (st0 : State) (from_ : UInt64) (parents : Array Block) (now 
   rw [e]; exact (walk_step _ _ _ _).2
 
 /-- **The walk reaches.** Each parent is ready at every slot from `from_` up to one after a run of slots certified
-skipped (shorter than 2³² slots), from a state whose root is before `from_`. -/
+skipped (of at most 2⁶⁴ - 5 slots), from a state whose root is before `from_`. -/
 theorem spread_clo (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) (g : Good0 st0) {x : UInt64}
     (hr : st0.root < from_) (hx : from_ ≤ x) (hsk : ∀ y, from_ ≤ y → y < x → (st0.about y).skipCert = true)
-    (hb : x.toNat - from_.toNat ≤ 4294967295) :
+    (hb : x.toNat - from_.toNat ≤ 18446744073709551611) :
     ∀ q ∈ parents.toList, q ∈ ((st0.spread from_ parents now).about x).ready.toList := by
   obtain ⟨n, hn, e⟩ := spread_eq st0 from_ parents now
   rw [e]
   refine walk_reach parents.toList now x _ st0 from_ g hr hx hsk ?_
   rw [List.length_range', hn]
-  rcases UInt64.lt_or_eq_of_le hx with hlt | heq
-  · -- the slot before `x` is certified skipped, so it has a record: the walk is long enough
-    have hpred : (x - 1).toNat = x.toNat - 1 := by
-      have : (1 : UInt64) ≤ x := by
-        rw [UInt64.le_iff_toNat_le]; have := UInt64.lt_iff_toNat_lt.mp hlt; simp; omega
-      rw [UInt64.toNat_sub_of_le _ _ this]; rfl
-    have hf : from_ ≤ x - 1 := by
-      rw [UInt64.le_iff_toNat_le, hpred]; have := UInt64.lt_iff_toNat_lt.mp hlt; omega
-    have hlast := skipCert_last st0 (x - 1) (hsk _ hf (by
-      rw [UInt64.lt_iff_toNat_lt, hpred]; have := UInt64.lt_iff_toNat_lt.mp hlt; omega))
-    have hl := UInt64.le_iff_toNat_le.mp hlast
-    rw [hpred] at hl
-    have hfl : from_ ≤ st0.lastSlot := UInt64.le_trans hf hlast
-    have hgap : (st0.lastSlot - from_).toNat = st0.lastSlot.toNat - from_.toNat := UInt64.toNat_sub_of_le _ _ hfl
-    have hfx := UInt64.le_iff_toNat_le.mp hfl
-    split
-    · simp; omega
-    · rw [hgap]; omega
-  · subst heq; simp
+  omega
 
 /-! ## What the rules know of what they were told -/
 
-/-- A run of slots certified skipped from just after `q`'s up to `x` (shorter than 2³² slots). -/
+/-- A run of slots certified skipped from just after `q`'s up to `x` (of at most 2⁶⁴ - 5 slots). -/
 def Chain (sn : Seen) (q : Block) (x : UInt64) : Prop :=
-  q.slot < x ∧ (∀ y, q.slot < y → y < x → isSkipped sn y) ∧ x.toNat - q.slot.toNat ≤ 4294967296
+  q.slot < x ∧ (∀ y, q.slot < y → y < x → isSkipped sn y) ∧ x.toNat - q.slot.toNat ≤ 18446744073709551612
 
 /-- A block readiness is walked from: the root's, or one certified after the root. -/
 def Src (sn : Seen) (st : State) (q : Block) : Prop :=
@@ -3055,12 +3035,17 @@ theorem readyOf (R : Run) (hids : R.Ids) {i : Nat} {t : Timer} (ht : t ∈ (R.st
   · exact Or.inr (Or.inr (Or.inl h))
 
 /-- **The rule for readiness** (`ready`). A window's first slot `w`, after the block the validator started
-from, ready at some point of the run by Definition 15 (on a parent less than 2³² slots before it): every slot of
+from, ready at some point of the run by Definition 15: every slot of
 the window has a deadline at some point of the run, or a block final at or after it. -/
 theorem ready_covers (R : Run) (hids : R.Ids) {i : Nat} {w : UInt64} {p : Block} (hR : Ready R.r0 (R.sn i) w p)
-    (hw : w % 4 = 0) (hlt : R.r0.slot < w) (hb : w.toNat - p.slot.toNat ≤ 4294967296) :
+    (hw : w % 4 = 0) (hlt : R.r0.slot < w) :
     ∀ k, first k = w → (∃ j, ∃ t ∈ (R.st j).timers.toList, t.slot = k) ∨ ∃ j b, isFinal (R.sn j) b ∧ k ≤ b.slot := by
   have hfw : first w = w := first_of_mod hw
+  -- a window's first slot is at most 2⁶⁴ - 4, so any parent is close enough for the walk
+  have hwb : w.toNat ≤ 18446744073709551612 := by
+    have e : w.toNat % 4 = 0 := by
+      have := congrArg UInt64.toNat hw; rw [UInt64.toNat_mod] at this; simpa using this
+    have := w.toNat_lt; omega
   suffices H : R.CovW i w by
     intro k hk
     have hwk : w ≤ k := by rw [← hk]; exact first_le k
@@ -3073,7 +3058,7 @@ theorem ready_covers (R : Run) (hids : R.Ids) {i : Nat} {w : UInt64} {p : Block}
     obtain ⟨_, hc, _⟩ := Run.post hids i
     have src : ∃ q, Src (R.sn i) (R.st i) q ∧ Chain (R.sn i) q w := by
       by_cases hq : (R.st i).root < p.slot
-      · refine ⟨p, Or.inr ⟨?_, hq⟩, hpw, hsk, hb⟩
+      · refine ⟨p, Or.inr ⟨?_, hq⟩, hpw, hsk, by omega⟩
         rcases hp with h | rfl
         · exact h
         · exact absurd (UInt64.lt_of_le_of_lt hge hq) (UInt64.lt_irrefl _)
@@ -3081,7 +3066,7 @@ theorem ready_covers (R : Run) (hids : R.Ids) {i : Nat} {w : UInt64} {p : Block}
         refine ⟨⟨(R.st i).root, (R.st i).rootId⟩, Or.inl rfl, hrt,
           fun y h1 h2 => hsk y (UInt64.lt_of_le_of_lt hq' h1) h2, ?_⟩
         have := UInt64.le_iff_toNat_le.mp hq'
-        show w.toNat - (R.st i).root.toNat ≤ 4294967296
+        show w.toNat - (R.st i).root.toNat ≤ 18446744073709551612
         omega
     obtain ⟨q, hsq, hch⟩ := src
     obtain ⟨q', hq'⟩ := hc q hsq w hrt hch
