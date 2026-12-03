@@ -1,3 +1,4 @@
+import Solana.FeeRate
 import Encoding.Zstd
 import Encoding.Tar
 import Encoding.Base58
@@ -124,6 +125,7 @@ def main : IO Unit := do
   IO.println s!"supply {m.capitalization} lamports · {m.accountsDataLen} bytes of account data · {m.transactionCount} transactions so far, {m.signatureCount} signatures in this slot"
   IO.println s!"ticks: {m.ticksPerSlot} per slot, height {m.tickHeight}, {m.hashesPerTick} hashes each · {m.lamportsPerSignature} lamports per signature"
   IO.println s!"slots: {m.nsPerSlot} ns each, {m.perYear} a year (a double)"
+  IO.println s!"fee rate governor: {Wire.u64 m.governor 0} lamports at {Wire.u64 m.governor 8} signatures a slot, from {Wire.u64 m.governor 16} to {Wire.u64 m.governor 24}, burn {m.governor.get! 32}% · the next bank's lamports per signature {FeeRate.derive (FeeRate.ofBytes m.governor) m.lamportsPerSignature m.signatureCount}"
   IO.println s!"epochs: {m.slotsPerEpoch} slots, leader schedule {m.leaderScheduleOffset} slots ahead, warm-up {m.warmup}, first normal epoch {m.firstNormalEpoch} at slot {m.firstNormalSlot}"
   IO.println s!"stakes: {m.voteAccounts} vote accounts, {m.delegations} delegations"
   for e in m.epochStakes do

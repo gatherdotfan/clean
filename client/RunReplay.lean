@@ -11,6 +11,7 @@ import Solana.LtHash
 import Solana.LeaderSchedule
 import Solana.Alpenglow
 import Solana.Epoch
+import Solana.FeeRate
 import Solana.Turbine
 import Solana.Leader
 import Solana.Table
@@ -781,7 +782,11 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
     data := data.set 80 0 h.right
   return (writes.push { record with data := data }, created)
 
-def bankMagic : ByteArray := "LSBANK01".toUTF8
+/-- The tag of `bank.bin` as `checkpoint` writes it; and of the one before, without the lamports a
+signature and the signatures (read as 5,000 and 0: what that version assumed, and what gives 5,000 on
+mainnet next). -/
+def bankMagic : ByteArray := "LSBANK02".toUTF8
+def bankMagicOld : ByteArray := "LSBANK01".toUTF8
 
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
@@ -820,13 +825,17 @@ structure Chain where
   /-- (with `Options.cache`) the status cache: of each of the last 151 blocks, oldest first, the transactions
   processed that named a recent blockhash, by `Leader.key` -/
   processed : Array (Array UInt64)
+  /-- what the bank registered with its blockhash (`FeeRate.derive`), and the signatures it processed: the
+  next bank's number follows from both -/
+  lamportsPerSignature : UInt64
+  signatures : UInt64
 
 def epochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
   if m.slotsPerEpoch == 0 then 0 else m.firstNormalEpoch + (slot - m.firstNormalSlot) / m.slotsPerEpoch
 
 /-- Saves the state as of the final chain `c` for a later run to go on from: the changed accounts to the
 log, then `bank.bin` beside it (a tag, the slot, the length of the log, the bank hash, the blockhash, the
-lattice hash, the supply, the block height, the recent blockhashes), which is what makes the log's new end
+lattice hash, the supply, the block height, the lamports a signature and the signatures, the recent blockhashes), which is what makes the log's new end
 count; before it `stake-keys.bin`, the stake accounts met since the snapshot. (An epoch's turn leaves two
 more files there: the stakes it worked out, and the rewards being paid.) The blocks executed since `from_`
 are no longer needed. This survives the process being killed at any moment. -/
@@ -838,7 +847,7 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
     let log := saved.overlays[0]'(by omega)
     Sys.sync log.fd
     let _ ← Sys.writeFileAtomic s!"{dir}/stake-keys.bin" saved.stakeKeys
-    let bank := bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ c.recent
+    let bank := bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ u64 c.lamportsPerSignature ++ u64 c.signatures ++ c.recent
     if log.failed || !(← Sys.writeFileAtomic s!"{dir}/bank.bin" bank) then
       fail s!"cannot save the state in {dir}"
   let mut s := from_ + 1
@@ -1328,6 +1337,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut rankedOrder := c.ranked
   let mut rankedEpoch := c.rankedEpoch
   let mut pool := pool0
+  -- what this bank registers with its blockhash, from its parent's and the signatures the parent processed;
+  -- what a durable nonce records as it advances is the parent's, registered with the latest blockhash
+  let lamportsPerSignature := FeeRate.derive (FeeRate.ofBytes manifest.governor) c.lamportsPerSignature c.signatures
   -- (the signature checkers start on the block at once, each reading it for itself)
   for fd in askChecker do
     let _ ← Sys.writeFully fd (u64 slot)
@@ -1421,7 +1433,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     for v in current.voters do
       packed := Wire.putU64 (packed ++ v.vote) v.stake
     machine := { machine with stakes := packed }
-  machine := { machine with clock := clock, blockhash := latest, lamportsPerSignature := 5000, sysvars := sysvars }
+  machine := { machine with clock := clock, blockhash := latest, lamportsPerSignature := c.lamportsPerSignature, sysvars := sysvars }
   -- (with workers: each is told of the block, and which transaction waits for which is planned now)
   let parallel := pool.size != 0 && !o.choose && !o.lines && o.trace == Sbpf.notFound
   if parallel then
@@ -1555,7 +1567,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               for a in fresh2 do
                 world := world.keep a false
               -- (the programs whose code was read are registered here too, which versions the code workers hold)
-              machine := ((⟨machine, accounts2, latest, 5000⟩ : Bank.Bank).withPrograms keys2 false).machine
+              machine := ((⟨machine, accounts2, latest, c.lamportsPerSignature⟩ : Bank.Bank).withPrograms keys2 false).machine
               -- the code of the programs this worker lacks goes with it (kept in memory once read: the other
               -- workers will want it too)
               let (lacking, codes) := pool[wi].lacks machine accounts2
@@ -1648,7 +1660,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       mark := now
     let traced := t == o.trace && (if o.traceSlot == 0 then firstBlock else slot == o.traceSlot)
     let capped := if traced then o.cap else 0
-    let bank : Bank.Bank := ⟨{ machine with cap := capped }, accounts, (if known then msg.blockhash else latest), 5000⟩
+    let bank : Bank.Bank := ⟨{ machine with cap := capped }, accounts, (if known then msg.blockhash else latest), c.lamportsPerSignature⟩
     -- (as a leader: at most 64 accounts, not processed before, and room for its entry)
     let key := if o.cache || o.choose then Leader.key tx else 0
     let size := if o.choose then raw.size.toUInt64 + 56 else 0
@@ -1703,7 +1715,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           let program := keys[ix.program]'hp
           if program == Bank.ed25519Program || program == Bank.secp256k1Program || program == Bank.secp256r1Program then
             paidFor := paidFor + Wire.u8 ix.data 0
-      signatureFees := signatureFees + 5000 * paidFor
+      signatureFees := signatureFees + FeeRate.perSignature * paidFor
     -- what it changed is kept (each as it was, and as it is now)
     let mut balances := ""
     let mut changes : Array (Sbpf.Account × Sbpf.Account) := Array.emptyWithCapacity 8
@@ -1752,7 +1764,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     -- worker is running does not use it, or it would have waited for this one.)
     if again then
       let (_, keysNow, accountsNow, _, _) ← gather world machine latest c.recent tx false
-      machine := ((⟨machine, accountsNow, latest, 5000⟩ : Bank.Bank).withPrograms keysNow true).machine
+      machine := ((⟨machine, accountsNow, latest, c.lamportsPerSignature⟩ : Bank.Bank).withPrograms keysNow true).machine
       for wi in [0:pool.size] do
         if hw : wi < pool.size then
           let mut others : Array ByteArray := Array.emptyWithCapacity 64
@@ -1943,7 +1955,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       closing := closing.push { account with data := data }
   -- the block's hash joins the recent blockhashes
   let oldRecent ← world.get recentBlockhashesSysvar
-  closing := closing.push { oldRecent with data := recentBlockhashesWith oldRecent.data block.blockhash 5000 }
+  closing := closing.push { oldRecent with data := recentBlockhashesWith oldRecent.data block.blockhash lamportsPerSignature }
   -- the fees: half of what was paid per signature is burned, the rest goes to whoever collects for the leader
   let burned := signatureFees * 50 / 100
   let deposit := (fees - signatureFees) + (signatureFees - burned)
@@ -2032,7 +2044,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- the programs' machine code, kept within its budget (`Sbpf.Machine.trim`)
   machine := machine.trim codeBudget slot
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
-    leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push world.top, processed⟩
+    leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push world.top, processed,
+    lamportsPerSignature, signatures⟩
   return ⟨next, "", signatures, bad, kept, stream, pool⟩
 
 /-- Position in `tree` of the chain of block `id` of `slot`, or `Sbpf.notFound`. -/
@@ -2369,6 +2382,8 @@ def main : IO Unit := do
   let mut latest := manifest.blockhash
   let mut supply := manifest.capitalization
   let mut height := manifest.blockHeight
+  let mut lamportsPerSignature := manifest.lamportsPerSignature
+  let mut signatures := manifest.signatureCount
   -- (the manifest keeps the recent blockhashes in no order, each with its number)
   let mut recent := ByteArray.emptyWithCapacity (40 * 512)
   for back in [0:151] do
@@ -2378,7 +2393,8 @@ def main : IO Unit := do
   let dir := s!"{stateDir}/{if live then "live" else "replay"}"
   Sys.mkdir dir
   let saved ← Sys.readFile s!"{stateDir}/live/bank.bin" 16384
-  let resumed := (live || resume) && saved.size >= 2152 && saved.extract 0 8 == bankMagic
+  let current := saved.size >= 2168 && saved.extract 0 8 == bankMagic
+  let resumed := (live || resume) && (current || (saved.size >= 2152 && saved.extract 0 8 == bankMagicOld))
   if resume && !resumed then
     fail s!"{stateDir}/live holds no saved state"
   -- (the log of changes: the one --live keeps, or a new one, over that one if resuming)
@@ -2397,7 +2413,9 @@ def main : IO Unit := do
     sum := LtHash.ofBytes (saved.extract 88 2136)
     supply := Wire.u64 saved 2136
     height := Wire.u64 saved 2144
-    recent := saved.extract 2152 saved.size
+    lamportsPerSignature := if current then Wire.u64 saved 2152 else 5000
+    signatures := if current then Wire.u64 saved 2160 else 0
+    recent := saved.extract (if current then 2168 else 2152) saved.size
   let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
   -- the stake rewards of the epoch that ended, while they are being paid (see `turn`)
   let mut owing := ByteArray.empty
@@ -2447,7 +2465,7 @@ def main : IO Unit := do
   -- the last block known to be final, and the blocks executed since that are not yet known to be
   let mut final : Chain := ⟨slot, ByteArray.empty, 0, ByteArray.empty, bankHash, sum, latest, recent, supply, height, machine, manifest,
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, owing, owingFrom, Array.emptyWithCapacity 0,
-    Array.emptyWithCapacity 151⟩
+    Array.emptyWithCapacity 151, lamportsPerSignature, signatures⟩
   let mut tree : Array Chain := Array.emptyWithCapacity 16
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks

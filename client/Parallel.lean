@@ -687,7 +687,7 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
         else
           let started ← Sys.nowUs
           let tx := (Tx.parseAt raw 0).1
-          let bank : Bank.Bank := (⟨machine, accounts, blockhash, 5000⟩ : Bank.Bank).withPrograms again true
+          let bank : Bank.Bank := (⟨machine, accounts, blockhash, machine.lamportsPerSignature⟩ : Bank.Bank).withPrograms again true
           let receipt := bank.process tx false
           machine := { receipt.bank.machine with clock := machine.clock }
           send hear (answer receipt accounts)
