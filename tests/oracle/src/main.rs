@@ -837,6 +837,22 @@ const RUN_CASES: &[(usize, &str, &[(usize, &str)])] = &[
     (1, "v1: .rodata placed over .text", &[(74552, "2001000000000000")]),
 ];
 
+/// For `verifier`: a chain like `LiteSVM::new()`'s, with mainnet's features and the one that allows only sBPF v3
+/// programs to be deployed. (agave-feature-set is a dependency of oracle-next only; the older oracle uses
+/// mainnet's features alone, and its output for that part is not a reference.)
+#[cfg(feature = "vote")]
+fn only_v3_chain() -> LiteSVM {
+    let mut features = LiteSVM::mainnet_feature_set();
+    features.activate(&agave_feature_set::disable_sbpf_v0_v1_v2_deployment::id(), 0);
+    LiteSVM::default().with_feature_set(features).with_builtins().with_lamports(1_000_000_000_000_000)
+        .with_sysvars().with_feature_accounts().with_default_programs().with_sigverify(true).with_blockhash_check(true)
+}
+
+#[cfg(not(feature = "vote"))]
+fn only_v3_chain() -> LiteSVM {
+    LiteSVM::new()
+}
+
 fn verifier(files: &[String]) {
     let mut svm = LiteSVM::new();
     let wallet = |lamports| Account { lamports, owner: SYSTEM, ..Default::default() };
@@ -917,6 +933,47 @@ fn verifier(files: &[String]) {
             }
             Err(_) => println!("load {what}: refused"),
         }
+    }
+    // a chain like mainnet's but with the feature that allows only sBPF v3 programs to be deployed: no other
+    // version may be deployed or upgraded to, nor an older program made immutable; extending one still works
+    let mut svm = only_v3_chain();
+    svm.warp_to_slot(0);
+    svm.set_account(Keypair::new_from_array(hash("payer")).pubkey(), wallet(1_000_000_000_000)).unwrap();
+    svm.set_account(Keypair::new_from_array(hash("alice")).pubkey(), wallet(2_000_000_000)).unwrap();
+    let mut chain = Chain { svm, payer: Keypair::new_from_array(hash("payer")), alice: Keypair::new_from_array(hash("alice")) };
+    let alice = chain.alice.pubkey();
+    for (n, code) in codes.iter().enumerate() {
+        deploy(&mut chain, &format!("only v3: deploy {}", ["counter.so", "the v1 probe", "the v2 probe", "the v3 probe"][n]),
+            &format!("v3-only program {n}"), code);
+    }
+    // programs deployed before, with the payer as their authority
+    let place = |chain: &mut Chain, name: &str, code: &[u8], room: usize| {
+        let program = Address::new_from_array(hash(name));
+        let (program_data, _) = Address::find_program_address(&[program.as_ref()], &LOADER);
+        let mut data = [&3u32.to_le_bytes()[..], &0u64.to_le_bytes(), &[1], payer.as_ref(), code].concat();
+        data.resize(45 + room, 0);
+        chain.svm.set_account(program_data, Account { lamports: 1_000_000_000, data, owner: LOADER, ..Default::default() }).unwrap();
+        let data = [&2u32.to_le_bytes()[..], program_data.as_ref()].concat();
+        // (the older oracle cannot load the v3 program)
+        let _ = chain.svm.set_account(program, Account { lamports: 1_141_440, data, owner: LOADER, executable: true, ..Default::default() });
+        (program, program_data)
+    };
+    let (old0, old0_data) = place(&mut chain, "an old v0 program", &codes[0], codes[3].len());
+    let (_, old1_data) = place(&mut chain, "an old v1 program", &codes[1], codes[1].len());
+    let (old2, old2_data) = place(&mut chain, "an old v2 program", &codes[2], codes[2].len());
+    let (_, old3_data) = place(&mut chain, "an old v3 program", &codes[3], codes[3].len());
+    chain.svm.warp_to_slot(2);
+    for (n, (what, code)) in [("upgrade the old v0 program to v0", &codes[0]), ("upgrade the old v0 program to v3", &codes[3])].iter().enumerate() {
+        let buffer = buffer_with(&mut chain, &format!("v3-only upgrade {n}"), code);
+        chain.signed(what, &[], &[tagged(LOADER, 3, &[], vec![w(old0_data), w(old0), w(buffer), w(payer), r(RENT), r(CLOCK), rs(payer)])]);
+    }
+    chain.signed("make the old v1 program immutable", &[], &[tagged(LOADER, 4, &[], vec![w(old1_data), rs(payer)])]);
+    chain.signed("hand the old v1 program to alice", &[], &[tagged(LOADER, 4, &[], vec![w(old1_data), rs(payer), r(alice)])]);
+    chain.signed("make the old v3 program immutable", &[], &[tagged(LOADER, 4, &[], vec![w(old3_data), rs(payer)])]);
+    chain.signed("extend the old v2 program", &[], &[tagged(LOADER, 6, &[&10_240u32.to_le_bytes()],
+        vec![w(old2_data), w(old2), r(SYSTEM), ws(payer)])]);
+    for (name, account) in [("old v0 program data", old0_data), ("old v1 program data", old1_data), ("old v3 program data", old3_data)] {
+        chain.show(name, &account);
     }
 }
 
