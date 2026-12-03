@@ -9,6 +9,7 @@ import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
 import Proofs.VoterLive
+import Proofs.VoterNetReady
 import Proofs.VoterLiveFire
 import Proofs.VoterLiveReady
 
@@ -78,3 +79,8 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Stream.ready_covers
 #print axioms Voter.Stream.final_covers
 #print axioms Voter.Stream.readyOf
+-- the same rules in the liveness model's terms, for the `Live` read off the runs
+#print axioms Voter.Stream.voter_start
+#print axioms Voter.Stream.voter_ready
+#print axioms Voter.Stream.voter_final
+#print axioms Voter.Stream.voter_readyOf
