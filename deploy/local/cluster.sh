@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# =================================================================================================
+#  A private Alpenglow cluster on loopback: one Agave validator and this client, in a network
+#  namespace that has nothing but `lo`. Nothing here can reach another machine.
+# =================================================================================================
+#
+#   deploy/local/cluster.sh netns      # make the namespace (once per boot) and check it has no way out
+#   deploy/local/cluster.sh genesis    # keys, and a genesis like mainnet's (see below); wipes nothing
+#   deploy/local/cluster.sh agave      # start the Agave validator
+#   deploy/local/cluster.sh node       # start this client's node (gossip, shreds, repair, TPU)
+#   deploy/local/cluster.sh snapshot   # load the validator's newest snapshot into a store of ours
+#   deploy/local/cluster.sh node       # again: the node restarts with the store (the leader schedule)
+#   deploy/local/cluster.sh replay     # execute the chain from it, block by block (`replay --live`)
+#   deploy/local/cluster.sh vote       # this client's vote service, sending (it has stake)
+#   deploy/local/cluster.sh transfer   # a few transfers through Agave's RPC, for blocks with transactions
+#   deploy/local/cluster.sh status     # one screen: slots, blocks, bank hashes, votes
+#   deploy/local/cluster.sh stop       # stop everything started here
+#
+# The genesis is made to look like mainnet's to this client, which implements mainnet's rules:
+#  - Alpenglow from the first slot;
+#  - every feature Agave knows on, except those lib/Solana/Features.lean lists as not on mainnet;
+#  - 64 ticks of 3.125 ms a slot, so slots are 200 ms from slot 0, as on mainnet (where a feature
+#    made them so; a feature turned on at genesis takes effect only from epoch 1, 432,000 slots on);
+#  - epochs of 432,000 slots and a fee of 5,000 lamports a signature, as on mainnet (and as this
+#    client assumes: lib/Solana/VoteService.lean, client/RunReplay.lean);
+#  - two validators: Agave's with 9/10 of the stake and this client's with 1/10, so the cluster
+#    makes progress with Agave alone and this client's votes count without being needed.
+#
+# Settings (environment): AGAVE (the directory of agave-validator, solana-genesis, solana-keygen and
+# solana, built from Agave's source: deploy/local/build-agave.sh), AGAVE_SRC (that source: genesis
+# reads which features it knows; default $AGAVE/../../agave-4.3.2), DATA (/var/tmp/lc-local; keep it
+# on a disk the validator can use), SPOOL (where the node saves blocks: it must have more than 40 GB
+# free, or the node saves none; default $DATA/spool), NS (lcnet).
+set -uo pipefail
+
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BIN="$REPO/build/leansol"
+AGAVE=${AGAVE:?set AGAVE to the directory with agave-validator, solana-genesis, solana-keygen, solana}
+DATA=${DATA:-/var/tmp/lc-local}
+SPOOL=${SPOOL:-$DATA/spool}
+NS=${NS:-lcnet}
+GOSSIP=8000; RPC=8899; NODE_PORT=9001; TPU_PORT=9007; VOTE_PORT=9004; EVENTS_PORT=9005; METRICS=127.0.0.1:9184
+RING=/dev/shm/lc-local-tx
+
+mkdir -p "$DATA/run"
+say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
+in_ns() {  # runs a command as this user in the namespace, once the namespace is checked to have no way out
+  cmd_netns > /dev/null || exit 1
+  sudo ip netns exec "$NS" sudo -u "$(id -un)" env HOME="$HOME" PATH="$PATH" "$@"
+}
+started() {  # started NAME CMD...: runs CMD in the namespace, in the background, its log in run/NAME.log
+  local name=$1; shift
+  setsid "$0" _in_ns "$@" >> "$DATA/run/$name.log" 2>&1 < /dev/null &
+  echo $! > "$DATA/run/$name.pid"
+  say "$name started (log $DATA/run/$name.log)"
+}
+key_json() { echo "$DATA/keys/$1.json"; }
+pubkey() { "$AGAVE/solana-keygen" pubkey "$(key_json "$1")"; }
+
+cmd_netns() {
+  ip netns list 2>/dev/null | grep -qw "$NS" || sudo ip netns add "$NS"
+  sudo ip netns exec "$NS" ip link set lo up
+  local links routes
+  links=$(sudo ip netns exec "$NS" ip -o link | awk -F': ' '{print $2}' | tr '\n' ' ')
+  routes=$(sudo ip netns exec "$NS" sh -c 'ip route; ip -6 route' | wc -l)
+  [ "$links" = "lo " ] || { say "netns $NS has links besides lo: $links"; exit 1; }
+  [ "$routes" -le 1 ] || { say "netns $NS has routes:"; sudo ip netns exec "$NS" ip route; exit 1; }
+  if sudo ip netns exec "$NS" timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null; then
+    say "netns $NS reached 1.1.1.1: refusing"; exit 1
+  fi
+  say "netns $NS: only lo, no routes, 1.1.1.1:443 unreachable"
+}
+
+cmd_genesis() {
+  [ -f "$AGAVE_SRC/feature-set/src/lib.rs" ] || { say "set AGAVE_SRC to Agave's source"; exit 1; }
+  [ ! -e "$DATA/ledger" ] || { say "$DATA/ledger exists: move it aside for a new cluster"; exit 1; }
+  mkdir -p "$DATA/keys"
+  for k in agave agave-vote agave-stake ours ours-vote ours-stake faucet; do
+    [ -f "$(key_json $k)" ] || "$AGAVE/solana-keygen" new --no-bip39-passphrase --silent -o "$(key_json $k)"
+  done
+  # this client's identity file is the keypair's 32-byte seed
+  python3 -c "import json,sys; open(sys.argv[2],'wb').write(bytes(json.load(open(sys.argv[1]))[:32]))" \
+    "$(key_json ours)" "$DATA/keys/ours.key"
+  chmod 600 "$DATA/keys/ours.key"
+  local bls_agave bls_ours
+  bls_agave=$("$AGAVE/solana-keygen" bls_pubkey "$(key_json agave)")
+  bls_ours=$("$AGAVE/solana-keygen" bls_pubkey "$(key_json ours)")
+  cat > "$DATA/keys/validators.yml" <<EOF
+validator_accounts:
+  - balance_lamports: 10000000000
+    stake_lamports: 100000000000000
+    identity_account: $(pubkey ours)
+    vote_account: $(pubkey ours-vote)
+    stake_account: $(pubkey ours-stake)
+    bls_pubkey: $bls_ours
+EOF
+  # the features this client knows mainnet has not turned on, as far as this Agave knows them too
+  local off=() id
+  for id in $(sed -n '/^def ids/,/]/p' "$REPO/lib/Solana/Features.lean" | grep -oE '"[1-9A-HJ-NP-Za-km-z]{32,44}"' | tr -d '"'); do
+    if grep -rq "declare_id!(\"$id\")" "$AGAVE_SRC/feature-set/src/lib.rs" 2>/dev/null; then off+=(--deactivate-feature "$id"); fi
+  done
+  # Alpenglow's fast leader handover: this client has no rules for it (Features.lean: no key for it on mainnet)
+  id=$(sed -n '/pub mod alpenglow_fast_leader_handover/,/}/p' "$AGAVE_SRC/feature-set/src/lib.rs" | grep -oE 'declare_id!\("[^"]+"' | cut -d'"' -f2)
+  [ -n "$id" ] && off+=(--deactivate-feature "$id")
+  say "deactivating $(( ${#off[@]} / 2 )) features"
+  "$AGAVE/solana-genesis" --ledger "$DATA/ledger" --cluster-type development --alpenglow \
+    --bootstrap-validator "$(pubkey agave)" "$(pubkey agave-vote)" "$(pubkey agave-stake)" \
+    --bootstrap-validator-bls-pubkey "$bls_agave" \
+    --bootstrap-validator-stake-lamports 900000000000000 \
+    --validator-accounts-file "$DATA/keys/validators.yml" \
+    --faucet-pubkey "$(pubkey faucet)" --faucet-lamports 500000000000000000 \
+    --ticks-per-slot 64 --target-tick-duration 3125 --hashes-per-tick sleep --slots-per-epoch 432000 \
+    --target-lamports-per-signature 5000 --target-signatures-per-slot 0 \
+    "${off[@]}" | tail -25
+}
+
+cmd_agave() {
+  started agave "$AGAVE/agave-validator" --identity "$(key_json agave)" --vote-account "$(pubkey agave-vote)" \
+    --ledger "$DATA/ledger" --bind-address 127.0.0.1 --gossip-port $GOSSIP --rpc-port $RPC \
+    --dynamic-port-range 8100-8400 --allow-private-addr --no-port-check --no-os-network-limits-test \
+    --full-snapshot-interval-slots 100 --no-incremental-snapshots --limit-ledger-size 50000000 \
+    --no-wait-for-vote-to-start-leader --no-xdp --full-rpc-api --log "$DATA/run/agave-validator.log"
+}
+
+cmd_node() {  # (again after `snapshot`: it stops the node that runs and starts one with the store)
+  local pid
+  if [ -f "$DATA/run/node.pid" ] && pid=$(cat "$DATA/run/node.pid") && kill -0 "$pid" 2>/dev/null; then
+    sudo kill -TERM -- "-$pid"
+    while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+    say "node stopped"
+  fi
+  mkdir -p "$SPOOL"
+  local state=()
+  [ -d "$DATA/state" ] && state=(--state "$DATA/state")
+  started node "$BIN" --plain --entrypoint 127.0.0.1:$GOSSIP --identity "$DATA/keys/ours.key" \
+    --port $NODE_PORT --tvu-port $NODE_PORT --metrics $METRICS --spool "$SPOOL" \
+    --tpu-port $TPU_PORT --transactions $RING --vote-port $VOTE_PORT "${state[@]}"
+}
+
+cmd_snapshot() {
+  in_ns "$BIN" snapshot --from 127.0.0.1:$RPC --accounts "$DATA/state" --nodes $METRICS --workers 4 --replace
+}
+
+cmd_replay() {
+  started replay "$BIN" replay --state "$DATA/state" --blocks "$SPOOL" --live --node $METRICS \
+    --transactions $RING --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2
+}
+
+cmd_vote() {
+  started vote "$BIN" vote --identity "$DATA/keys/ours.key" --vote-account "$(pubkey ours-vote)" \
+    --state "$DATA/state" --node $METRICS --port $VOTE_PORT --events $EVENTS_PORT
+}
+
+cmd_transfer() {
+  local to i
+  to=$(pubkey ours)
+  for i in 1 2 3 4 5; do
+    in_ns "$AGAVE/solana" -u http://127.0.0.1:$RPC transfer --from "$(key_json faucet)" \
+      --fee-payer "$(key_json faucet)" "$to" "0.0$i" --allow-unfunded-recipient 2>&1 | grep -E 'Signature|rror'
+  done
+}
+
+cmd_status() {
+  local rpc='{"jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"finalized"}]}'
+  say "agave finalized slot: $(in_ns curl -s -H 'content-type: application/json' -d "$rpc" http://127.0.0.1:$RPC | grep -oE '"result":[0-9]+' | cut -d: -f2)"
+  [ -f "$DATA/run/node.log" ] && say "node: $(tail -1 "$DATA/run/node.log" | cut -c1-220)"
+  if [ -f "$DATA/run/replay.log" ]; then
+    # (live, it says each block's hash only when it differs; the summary lines count the ones that match)
+    say "replay: $(grep -E '^slot [0-9]+: [0-9]+ blocks executed' "$DATA/run/replay.log" | tail -1)"
+    say "replay: $(grep -cE '\(differs\)|differs from' "$DATA/run/replay.log") bank hashes differed; $(grep -cE '^slot [0-9]+: led' "$DATA/run/replay.log") blocks led"
+  fi
+  [ -f "$DATA/run/vote.log" ] && say "vote: $(grep -E '^root' "$DATA/run/vote.log" | tail -1 | cut -c1-300)"
+}
+
+cmd_stop() {  # TERM, to each one's process group: none handles INT, and a script's background jobs ignore it
+  local name pid
+  for name in vote replay node agave; do
+    [ -f "$DATA/run/$name.pid" ] || continue
+    pid=$(cat "$DATA/run/$name.pid")
+    if kill -0 "$pid" 2>/dev/null; then sudo kill -TERM -- "-$pid"; say "$name stopped"; fi
+  done
+}
+
+AGAVE_SRC=${AGAVE_SRC:-$(cd "$AGAVE/../../agave-4.3.2" 2>/dev/null && pwd)}
+case "${1:-}" in
+  _in_ns) shift; in_ns "$@" ;;
+  netns|genesis|agave|node|snapshot|replay|vote|transfer|status|stop) "cmd_$1" ;;
+  *) sed -n '7,19p' "$0"; exit 1 ;;
+esac
