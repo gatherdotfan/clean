@@ -1201,6 +1201,21 @@ def readSeeds (p : Program) (mem : ByteArray) (input : Input) (addr count : UInt
       | some bytes => out := out.push bytes
   return (0, out)
 
+/-- Whether `[a, a + an)` and `[b, b + bn)` overlap: Agave's `is_nonoverlapping`, negated. -/
+def overlaps (a an b bn : UInt64) : Bool :=
+  if a > b then a - b < bn else b - a < an
+
+/-- Whether any two of the buffers a system call writes overlap, as Agave checks them (`translate_mut!`,
+which then ends the program with `CopyOverlapping`): a buffer of no bytes overlaps nothing. -/
+def anyOverlap (buffers : Array (UInt64 × UInt64)) : Bool := Id.run do
+  for hi : i in [0:buffers.size] do
+    for hj : j in [0:i] do
+      let (a, an) := buffers[i]'hi.upper
+      let (b, bn) := buffers[j]'(Nat.lt_trans hj.upper hi.upper)
+      if an != 0 && bn != 0 && overlaps a an b bn then
+        return true
+  return false
+
 /-- The instruction a program wants to send: callee, account references (each an address, and flags
 with bit 1 = signer, bit 2 = writable), data. -/
 structure Call where
