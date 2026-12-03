@@ -63,6 +63,7 @@ def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
   s := s ++ s!"  \"uptimeSeconds\": {← uptimeSeconds sh},\n"
   s := s ++ s!"  \"tipSlot\": {← m.get M.tipSlot},\n"
   s := s ++ s!"  \"tipReporters\": {← m.get M.tipReporters},\n"
+  s := s ++ s!"  \"shredTip\": {← m.get M.shredTip},\n"
   s := s ++ s!"  \"nodeCount\": {← m.get M.nodes},\n"
   -- how far `leansol replay --live` has executed the chain, if it is running beside this node
   let replay ← if cfg.spool != "" then Sys.readFile s!"{cfg.spool}/replay.json" 4096 else pure ByteArray.empty
@@ -193,7 +194,9 @@ def prometheus (sh : Shared) (cfg : Config) : IO String := do
   s := s ++ sample "leansol_uptime_seconds" "gauge" "Seconds since the node started." (← uptimeSeconds sh)
   s := s ++ sample "leansol_nodes" "gauge" "Nodes with a signature-checked ContactInfo." (← m.get M.nodes)
   s := s ++ sample "leansol_tip_slot" "gauge"
-    "Third-highest snapshot slot announced in gossip: at least three signers vouch for it." (← m.get M.tipSlot)
+    "The chain's tip: the third-highest snapshot slot announced in gossip (three signers vouch for it), or the newest slot whose shreds its scheduled leader signed, whichever is higher." (← m.get M.tipSlot)
+  s := s ++ sample "leansol_shred_tip_slot" "gauge"
+    "Newest slot a shred was taken of whose root the slot's scheduled leader signed." (← m.get M.shredTip)
   s := s ++ sample "leansol_tip_reporters" "gauge" "Nodes that have announced a snapshot slot."
     (← m.get M.tipReporters)
   s := s ++ sample "leansol_records_stored" "gauge" "Distinct records currently remembered." (← m.get M.stored)

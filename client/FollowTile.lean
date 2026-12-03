@@ -538,6 +538,9 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
                     port.send (addrIp addr) (addrPort addr) copy
                     m.add M.shredsRetransmitted 1
                 port.flush
+            -- the chain is at least here, if the slot's scheduled leader signed this shred's root (`Tip`)
+            if s.scheduled then
+              m.raise M.shredTip h.slot
             if h.isData then
               s := put s h.index.toNat p h.flags
             else if hc : (h.parentOffset == 32 && h.flags == 32) ∧ h.size.toNat < 32 then

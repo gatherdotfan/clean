@@ -1,0 +1,7 @@
+large cluster: vouched 1100 by 5 reporters, shreds 1302, tip 1302
+two nodes: vouched 0 by 1 reporters, shreds 612, tip 612
+no snapshots: vouched 0 by 0 reporters, shreds 57, tip 57
+one far snapshot: vouched 0 by 2 reporters, shreds 612, tip 612
+unscheduled signer: vouched 0 by 0 reporters, shreds 612, tip 612
+out of order: vouched 0 by 0 reporters, shreds 701, tip 701
+snapshots ahead: vouched 2000 by 3 reporters, shreds 10, tip 2000
