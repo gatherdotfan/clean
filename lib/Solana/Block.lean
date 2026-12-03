@@ -184,6 +184,23 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
   return ⟨upTo, hash, entries, ticks, transactions, signatures, hashes, bytes, parentId, bankHash, producer,
     firstCount, firstMixin, firstHash, ""⟩
 
+/-- How far a block's data shreds, arriving out of order, can be checked yet (`entriesFrom`). The shreds
+`[done, scan)` are known to be here, none of them completing a batch except as `done` already says. Looks on
+from there, at each shred once, up to the first that has not arrived. Returns where that is, the next call's
+`scan`, and the end of the last batch completed on the way, `done` if none was. Across the arrival of a whole
+block, each shred is looked at once, however its leader marks (or does not mark) the ends of its batches. -/
+def readyFrom (shreds : Array ByteArray) (done scan : Nat) : Nat × Nat := Id.run do
+  let mut upTo := done
+  let mut next := shreds.size
+  for hi : i in [max done scan:shreds.size] do
+    let p := shreds[i]'hi.upper
+    if p.size == 0 then
+      next := i
+      break
+    if (Shred.parse p).flags &&& Shred.flagDataComplete != 0 then
+      upTo := i + 1
+  return (next, upTo)
+
 /-- Checks a block. `shreds` are the data shreds of one slot, in order from
 index 0, none missing. `candidates` are the keys the leader may be (back to
 back) and `hint` the offset of the likeliest. `previous` is the blockhash
