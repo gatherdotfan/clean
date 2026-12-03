@@ -584,6 +584,14 @@ fn upload(chain: &mut Chain, name: &str, code: &[u8]) -> Address {
 
 fn builtins(counter_so: &str, noop_so: &str) {
     let mut svm = LiteSVM::new();
+    // the stake, config and lookup table programs are bytecode: run the builds in programs/, as the Lean test
+    // does (the newer LiteSVM bundles newer builds of two and no config program), from slot 0 (it starts near
+    // mainnet's slot, which a lookup table records)
+    svm.warp_to_slot(0);
+    for (program, name) in [(STAKE, "Stake11111111111111111111111111111111111111"),
+            (CONFIG, "Config1111111111111111111111111111111111111"), (LOOKUP_TABLE, "AddressLookupTab1e1111111111111111111111111")] {
+        svm.add_program(program, &std::fs::read(format!("programs/{name}.so")).unwrap()).unwrap();
+    }
     let wallet = |lamports| Account { lamports, owner: SYSTEM, ..Default::default() };
     let payer_keys = Keypair::new_from_array(hash("payer"));
     let alice_keys = Keypair::new_from_array(hash("alice"));

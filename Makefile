@@ -102,8 +102,8 @@ oracle:
 	cargo build --release --quiet --manifest-path tests/oracle-next/Cargo.toml --target-dir build/oracle-next
 	awk '/^--- not yet checked against Agave/ {exit} {print}' tests/expected/transaction.txt > build/oracle/transaction-agave.txt
 	build/oracle/release/oracle transaction $(P)/sysvar_probe.so $(P)/counter.so | diff - build/oracle/transaction-agave.txt
-	awk '/^--- not yet checked against Agave/ {exit} {print}' tests/expected/builtins.txt > build/oracle/builtins-agave.txt
-	build/oracle/release/oracle builtins $(P)/counter.so $(P)/noop.so | diff - build/oracle/builtins-agave.txt
+	awk '/^--- not yet checked against Agave/ {exit} {print}' tests/expected/builtins.txt > build/oracle-next/builtins-agave.txt
+	build/oracle-next/release/oracle-next builtins $(P)/counter.so $(P)/noop.so | diff - build/oracle-next/builtins-agave.txt
 	build/oracle-next/release/oracle-next anchor $(P)/anchor_vault.so $(P)/anchor_vault_v3.so | diff - tests/expected/anchor.txt
 	build/oracle-next/release/oracle-next versions $(P)/sysvar_probe.so $(P)/sysvar_probe_v1.so $(P)/sysvar_probe_v2.so $(P)/sysvar_probe_v3.so | diff - tests/expected/versions.txt
 	build/oracle-next/release/oracle-next verifier $(P)/counter.so $(P)/sysvar_probe_v1.so $(P)/sysvar_probe_v2.so $(P)/sysvar_probe_v3.so | diff - tests/expected/verifier.txt

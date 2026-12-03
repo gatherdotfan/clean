@@ -8,8 +8,9 @@ used to be native and are bytecode today, and run here from the files in
 `programs/` exactly as they run on mainnet: config, address lookup tables,
 stake.
 
-`tests/oracle` runs the same transactions on Agave; `make oracle` requires
-the two reports to be identical. -/
+`tests/oracle` runs the same transactions on Agave 4.3 (`oracle-next
+builtins`), with the same files from `programs/`; `make oracle` requires the
+two reports to be identical. -/
 
 def key (name : String) : ByteArray := Sha256.hash name.toUTF8
 def u64le (v : UInt64) : ByteArray := Wire.putU64 (ByteArray.emptyWithCapacity 8) v
