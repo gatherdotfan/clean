@@ -1,4 +1,5 @@
 import Proofs.Ask
+import Proofs.VoterPaper
 import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
@@ -30,3 +31,6 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.votes_refine_start
 #print axioms Voter.Ask.one_per_slot
 #print axioms Voter.Ask.final_alone
+-- the votes `Voter` casts, in the paper's terms
+#print axioms Voter.Paper.voter_votes
+#print axioms Voter.Paper.voter_final_notarized
