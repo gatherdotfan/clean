@@ -189,6 +189,9 @@ def create : IO Metrics := do
   let base ← Sys.mmapShared 65536
   return ⟨base⟩
 
+/-- Sets counter `i` to `new` if it holds `old`, atomically; returns what it held. -/
+def cas (m : Metrics) (i : Nat) (old new : UInt64) : IO UInt64 := Mem.cas64 (m.base + i.toUInt64 * 8) old new
+
 def add (m : Metrics) (i : Nat) (v : UInt64) : IO Unit := do
   let _ ← Mem.xadd64 (m.base + i.toUInt64 * 8) v
   pure ()

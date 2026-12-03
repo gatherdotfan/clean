@@ -101,6 +101,8 @@ usage: leansol [options]
   --state DIR         a store loaded by `leansol snapshot`: the stakes in its manifest give the
                       leader schedule, and each block must then be signed by its slot's leader
   --spool DIR         save every block verified that way in DIR, for `leansol replay --live` to execute
+  --spool-min-free GB keep this much free on the spool's disk: below it blocks are not saved (and the
+                      node says so), and replay fetches them from validators (default 40)
   --tpu-port N        take transactions over QUIC on UDP port N (named in gossip, for wallets and RPC
                       nodes to send to the leaders ahead), and pass those valid on their own to the
                       executor (--transactions), for the blocks this node leads

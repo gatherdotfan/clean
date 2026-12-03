@@ -4,6 +4,7 @@ import Directory
 import Solana.Block
 import RunBlock
 import Solana.Turbine
+import Solana.Spool
 
 /-!
 # Following the chain
@@ -226,7 +227,7 @@ def settle (s : Slot) : Slot × UInt64 × UInt64 := Id.run do
 reports it. The block is checked on its own at once; its link to its parent is
 checked through the shared table, now if the parent has been verified
 already, or when the parent is (by whichever tile verifies it). -/
-def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (s : Slot) (candidates : ByteArray) : IO Slot := do
+def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (minFree : UInt64) (s : Slot) (candidates : ByteArray) : IO Slot := do
   if s.done then
     return s
   if !s.unchecked && s.pre.error != "" then
@@ -263,10 +264,22 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (s : Slot) (ca
       IO.eprintln s!"leansol: slot {s.slot} failed verification: {r.error}"
     return closed
   remember seenBase r (Block.rootOf (if h : shreds.size ≠ 0 then shreds[shreds.size - 1] else ByteArray.empty))
-  -- (saved for the process that executes blocks, unless the disk is nearly full: it fetches what it lacks)
-  if spool != "" && (← Sys.freeSpace spool) > 40000000000 then
-    let unknown := Sbpf.zeros ByteArray.empty 32
-    let _ ← Sys.writeFileMode s!"{spool}/{s.slot}.block" (RunBlock.pack r unknown unknown shreds) 0x1a4
+  -- (saved for the process that executes blocks, unless the disk is nearly full: it fetches what it lacks,
+  -- and the node says so once when saving stops and once when it starts again)
+  if spool != "" then
+    let free ← Sys.freeSpace spool
+    let state ← m.get M.spoolFull
+    let (save, change) := Spool.step state free minFree
+    match change with
+    | some now =>
+      if (← m.cas M.spoolFull state now) == state then
+        IO.eprintln (Spool.says spool (now == 0) free minFree)
+    | none => pure ()
+    if save then
+      let unknown := Sbpf.zeros ByteArray.empty 32
+      let _ ← Sys.writeFileMode s!"{spool}/{s.slot}.block" (RunBlock.pack r unknown unknown shreds) 0x1a4
+    else
+      m.add M.spoolSkipped 1
   m.add M.blocksOk 1
   m.add M.blocksFollowed 1
   if s.scheduled then
@@ -432,7 +445,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           let settled := { settled0 with bytes := settled0.bytes + shreds * Shred.dataPayload.toUInt64 }
           m.add M.shredsRecovered shreds
           m.add M.setsRecovered sets
-          next ← finish m sh.seenBase cfg.spool settled (leaders ++ known)
+          next ← finish m sh.seenBase cfg.spool cfg.spoolMinFree settled (leaders ++ known)
           if next.done then
             m.add M.slotsRepaired 1
             next := { next with asked := true }
@@ -561,7 +574,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
               s := { ahead with checkUs := ahead.checkUs + (t1 - t0) }
             else
               s := ahead
-            s ← finish m sh.seenBase cfg.spool s (leaders ++ known)
+            s ← finish m sh.seenBase cfg.spool cfg.spoolMinFree s (leaders ++ known)
             if h.slot > newest then
               newest := h.slot
             -- kept: a new record takes the place of the oldest when there are 48

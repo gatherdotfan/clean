@@ -87,6 +87,10 @@ def blockLeader : Nat := 204
 /-- 4 words: its blockhash. -/
 def blockHash : Nat := 208
 def blockRequests : Nat := 212
+/-- Verified blocks not saved in the spool because its disk had too little room (`Spool`), and whether
+blocks are being saved now (0) or not (1). (Free slots of the page, between the block counters and the shreds'.) -/
+def spoolSkipped : Nat := 213
+def spoolFull : Nat := 214
 -- The turbine tile: shreds that arrive unasked, relayed by validators.
 def shredsRx : Nat := 216
 def shredsData : Nat := 217
@@ -164,6 +168,8 @@ structure Config where
   net : String
   /-- Where every verified block is saved for `leansol replay --live` to execute; empty for nowhere. -/
   spool : String
+  /-- The bytes kept free on the spool's disk: below that, blocks are not saved (`Spool`). -/
+  spoolMinFree : UInt64
   /-- The UDP port transactions are taken on over QUIC (advertised in gossip), or 0 for none; and the file of
   the ring they are passed on in (`Ipc.Ring.openFile`, `leansol replay --live --transactions`), or "" for none. -/
   tpuPort : UInt16
