@@ -175,4 +175,15 @@ def offered (set : UInt64) (id : UInt64) : Bool :=
   else if id == Sbpf.sysBigModExp then has set bigModExp
   else true
 
+/-- The hashes of the system calls a program being deployed may name (`Sbpf.parseWith`): Agave relocates
+it against the system calls offered under `set`, less `sol_alloc_free_`, which programs deployed before
+keep but new ones may not name. -/
+def deployRegistry (set : UInt64) : Array UInt64 := Id.run do
+  let mut hashes : Array UInt64 := #[]
+  for name in Sbpf.syscallNames do
+    let bytes := name.toUTF8
+    if name != "sol_alloc_free_" && offered set (Sbpf.syscallId (bytes.push 0) 0) then
+      hashes := hashes.push (Sbpf.murmur3 bytes)
+  return hashes
+
 end Features

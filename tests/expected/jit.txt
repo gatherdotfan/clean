@@ -32,7 +32,7 @@ program 30: success, 42 units, data 16231272327968672803
 program 31: unsupported instruction: at instruction 26, 150 units, data 531581752746508381
 program 32: unsupported instruction: at instruction 49, 69 units, data 531581752746508381
 program 33: unsupported instruction: at instruction 39, 700 units, data 531581752746508381
-program 34: call depth exceeded, 150 units, data 531581752746508381
+program 34: unsupported system call: the program makes a system call this machine does not provide: with hash 4294967295, 150 units, data 531581752746508381
 program 35: access violation: at address 0xc77a64df873dcc8e, instruction 13, 72 units, data 531581752746508381
 program 36: unsupported instruction: at instruction 75, 700 units, data 531581752746508381
 program 37: unsupported instruction: at instruction 9, 150 units, data 531581752746508381
@@ -58,13 +58,13 @@ program 56: custom error 65535, 22 units, data 531581752746508381
 program 57: unsupported instruction: at instruction 1, 700 units, data 531581752746508381
 program 58: success, 11 units, data 531581752746508381
 program 59: unsupported instruction: at instruction 54, 46 units, data 531581752746508381
-1500 programs: 330 finished, 369 ran out of budget, the rest failed otherwise
-all outcomes, units and data together: 9944150464341136691
+1500 programs: 330 finished, 363 ran out of budget, the rest failed otherwise
+all outcomes, units and data together: 14261401208170187546
 machine code and interpreter differ on 0
 translated exactly where it should be: true
-1500 v2 programs: 324 finished; all outcomes, units and data together: 819321827901403615
+1500 v2 programs: 324 finished; all outcomes, units and data together: 7025847798730191227
 v2: machine code and interpreter differ on 0; translated where it should be: true
-1500 programs calling on memory: 28 finished; all outcomes, units and data together: 9895427873686415372
+1500 programs calling on memory: 28 finished; all outcomes, units and data together: 1010176060698731058
 memory calls: machine code and interpreter differ on 0
 mov r0, 0; exit: a way in of 330 bytes (dispatch at 237, out at 275); the run from 0: 4983c7024c3b7d680f8732800000bb00000000488b45704885c00f843180000048ffc848894570488d144048c1e2044c8b9415400200004c8b9c15480200004c8ba415500200004c8bac1558020000488b841560020000488945504981ee00100000488b841568020000e93ef0ffff, and apart: 4983ef0248c7455800000000e98270ffff4983ef0148c7455801000000e97170ffff
 counter.so: 115 instructions; a run from each: 19339 bytes, ba5faa3054c5ec48fb194a0e9824b45ab46e406b3d2529e965ff86b3ccb0656e
