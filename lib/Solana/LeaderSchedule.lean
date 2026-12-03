@@ -185,6 +185,18 @@ def leaderAt (t : ByteArray) (slot : UInt64) : ByteArray := Id.run do
     o := Wire.skipN t picks (slots / run.toUInt64) 2
   return ByteArray.empty
 
+/-- The epoch of `slot`, as the part of the table that covers it names it (`none` if no part does): the
+table's epochs are laid out as the bank's schedule has them, so this needs no epoch length of its own. -/
+def epochAt (t : ByteArray) (slot : UInt64) : Option UInt64 := Id.run do
+  let mut o := 0
+  while t.size >= 32 && o <= t.size - 32 do
+    let first := Wire.u64 t (o + 8)
+    let slots := Wire.u64 t (o + 16)
+    if slot >= first && slot < first + slots then
+      return some (Wire.u64 t o)
+    o := Wire.skipN t (Wire.skipN t (o + 32) (Wire.u64 t (o + 24)) 32) (slots / run.toUInt64) 2
+  return none
+
 /-- The first slot and the slot after the last that the table covers (0 and 0 if it is empty). -/
 def covers (t : ByteArray) : UInt64 × UInt64 := Id.run do
   let mut o := 0

@@ -12,6 +12,7 @@ import Solana.LeaderSchedule
 import Solana.Alpenglow
 import Solana.Epoch
 import Solana.FeeRate
+import Solana.EpochSchedule
 import Solana.Turbine
 import Solana.Leader
 import Solana.Table
@@ -382,6 +383,9 @@ def keyIndex (keys : Array ByteArray) (key : ByteArray) : Nat := Id.run do
       return i
   return Sbpf.notFound
 
+/-- The cluster's epochs, as the bank records them. -/
+def scheduleOf (m : Snapshot.Manifest) : EpochSchedule.Schedule := ⟨m.slotsPerEpoch, m.firstNormalEpoch, m.firstNormalSlot⟩
+
 /-- The stakes recorded for an epoch, or none. -/
 def stakesOf (m : Snapshot.Manifest) (epoch : UInt64) : Snapshot.EpochStakes := Id.run do
   for e in m.epochStakes do
@@ -482,7 +486,7 @@ def next (waiting : Array Waiting) (slot : UInt64) (id : ByteArray) (proven : Bo
 
 /-- The validators who can certify `slot`: those of its epoch, worked out anew only when the epoch changes. -/
 def signersFor (m : Snapshot.Manifest) (known : Alpenglow.Signers) (slot : UInt64) : Alpenglow.Signers :=
-  let epoch := if m.slotsPerEpoch == 0 then 0 else slot / m.slotsPerEpoch
+  let epoch := (scheduleOf m).epochOf slot
   if known.epoch == epoch && known.keys.size != 0 then known else Alpenglow.signers epoch (stakesOf m epoch).voters
 
 /-- A process that fetches blocks. For every slot number it is sent it asks validators for that slot's
@@ -831,7 +835,7 @@ structure Chain where
   signatures : UInt64
 
 def epochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
-  if m.slotsPerEpoch == 0 then 0 else m.firstNormalEpoch + (slot - m.firstNormalSlot) / m.slotsPerEpoch
+  (scheduleOf m).epochOf slot
 
 /-- Saves the state as of the final chain `c` for a later run to go on from: the changed accounts to the
 log, then `bank.bin` beside it (a tag, the slot, the length of the log, the bank hash, the blockhash, the
@@ -1035,7 +1039,7 @@ def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt
     slots := slots.push (if s == Features.off || s <= since then Features.off else s)
   let at_ := if h : Features.doubleDisinflation < slots.size then slots[Features.doubleDisinflation] else 0
   let at_ := if at_ == Features.off then 0 else at_
-  return Features.inflation m.inflation slots (Epoch.years m.regimes 64368000 (epochOf m at_ * m.slotsPerEpoch))
+  return Features.inflation m.inflation slots (Epoch.years m.regimes 64368000 ((scheduleOf m).firstSlot (epochOf m at_)))
 
 /-- The features' accounts, in the order of `Features.keys`. -/
 def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
@@ -1887,11 +1891,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut leaderReward : UInt64 := 0
   let mut leaderCredited := "nobody"
   let genesis ← world.get genesisCertificate
-  let migrationEpoch := if genesis.data.size >= 8 && manifest.slotsPerEpoch != 0 then Wire.u64 genesis.data 0 / manifest.slotsPerEpoch else 0xFFFFFFFFFFFFFFFE
+  let migrationEpoch := if genesis.data.size >= 8 && manifest.slotsPerEpoch != 0 then (scheduleOf manifest).epochOf (Wire.u64 genesis.data 0) else 0xFFFFFFFFFFFFFFFE
   for pass in [0:2] do
     let about := if pass == 0 then certs.rewardSlot else certs.finalSlot
     if about != 0 then
-      let stakes := stakesOf manifest (if manifest.slotsPerEpoch == 0 then 0 else about / manifest.slotsPerEpoch)
+      let stakes := stakesOf manifest ((scheduleOf manifest).epochOf about)
       -- (the validators in order: the same for every block of an epoch)
       if stakes.epoch != rankedEpoch || rankedOrder.size == 0 then
         rankedOrder := Alpenglow.ranks stakes.voters
@@ -2495,6 +2499,9 @@ def main : IO Unit := do
     Sys.mkdir s!"{stateDir}/replay"
     -- (the vote service counts its deadlines in slots as long as these)
     let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/slot-ms.bin" (u64 (SlotTime.nsAt manifest.regimes slot / 1000000))
+    -- (and how the cluster's epochs go, from the bank: the vote service counts the epochs of slots by it)
+    if !(← Sys.writeFileAtomic s!"{stateDir}/replay/epochs.bin" (EpochSchedule.toBytes (scheduleOf manifest))) then
+      fail s!"cannot write to {stateDir}/replay"
     for e in manifest.epochStakes do
       if e.epoch >= epochOf manifest slot then
         announce sock votes stateDir manifest e.epoch
