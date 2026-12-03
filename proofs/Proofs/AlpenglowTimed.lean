@@ -1,4 +1,5 @@
 import Proofs.AlpenglowProgress
+import Proofs.VoterEvents
 
 /-!
 # A correct leader's blocks are finalized after GST: Theorem 2
@@ -386,3 +387,246 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
 end TLive
 
 end Alpenglow.Safety
+
+/-! ## The hypotheses hold together
+
+A check that `theorem2` is not true for want of a network to apply to: one correct node, holding all the
+stake, leads every slot; slots from 1 on are one window, built on the genesis block `0`. It sends block `k`
+of slot `k` at time `2 k`, which it holds from then on; it votes to notarize it then and to finalize the
+slot just after. Its Pool holds a vote from the time after it was cast, and a certificate once the votes
+for it are there. It finds the genesis block ready for slot 1 at time 0 and sets the timeouts then.
+GST is 0, Δ is 0, Δtimeout is 1 ms and Δblock 2 ms. Every hypothesis of `theorem2` holds of it, and each
+block of the window is final at the node. -/
+
+namespace Alpenglow.Safety.TWitness
+
+open Alpenglow Alpenglow.Safety
+
+/-- Block `k` is in slot `k`, built on `k - 1`; the genesis block is `0`; slot 1 opens the only window. -/
+def net : Net Unit Nat where
+  nodes := [()]
+  stake := fun _ => 1
+  correct := fun _ => true
+  votes := fun _ => ⟨fun p => ∃ k, 1 ≤ k ∧ (p = (Vote.notar k k, 2 * k) ∨ p = (Vote.final k, 2 * k + 1))⟩
+  slotOf := id
+  parent := fun h => h - 1
+  genesis := 0
+  first := fun k => k == 1
+
+theorem mem_votes {n : Unit} {x : Vote Nat} {u : Nat} :
+    (x, u) ∈ net.votes n ↔ ∃ k, 1 ≤ k ∧ ((x = .notar k k ∧ u = 2 * k) ∨ (x = .final k ∧ u = 2 * k + 1)) := by
+  show (∃ k, 1 ≤ k ∧ ((x, u) = (Vote.notar k k, 2 * k) ∨ (x, u) = (Vote.final k, 2 * k + 1))) ↔ _
+  simp only [Prod.mk.injEq]
+
+theorem st_all (S : Unit → Bool) : net.st S = if S () = true then 1 else 0 := by
+  cases e : S () <;> simp [Net.st, Net.sum, net, e]
+
+theorem total : net.total = 1 := by simp [Net.total, st_all]
+
+theorem node : () ∈ net.nodes := List.mem_singleton.mpr rfl
+
+theorem a1 : net.A1 := by
+  show 5 * net.st _ < net.total
+  rw [total, st_all]; simp [net]
+
+theorem ws : ∀ k, 1 ≤ k → net.wstart k = 1
+  | 0, h => absurd h (by omega)
+  | 1, _ => rfl
+  | k + 2, _ => by
+    rw [Net.wstart_succ (by show (k + 2 == 1) = false; simp)]
+    exact ws (k + 1) (by omega)
+
+theorem ws_pos {k : Nat} (h : net.wstart k = 1) : 1 ≤ k := by
+  have := Net.wstart_le (X := net) k; omega
+
+theorem correct : net.Correct := by
+  intro n _ _
+  exact {
+    one := by
+      intro x t y u hx hy hix hiy hs
+      obtain ⟨k, _, ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩⟩ := mem_votes.mp hx
+      · obtain ⟨k', _, ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩⟩ := mem_votes.mp hy
+        · simp only [Vote.slot] at hs; subst hs; rfl
+        · cases hiy
+      · cases hix
+    finalAlone := by
+      intro s t y u _ hy _
+      obtain ⟨k, _, ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩⟩ := mem_votes.mp hy <;> rfl
+    above := by
+      intro s h t hm
+      obtain ⟨k, hk, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
+      · simp only [Vote.notar.injEq] at e
+        obtain ⟨e1, e2⟩ := e
+        subst e2; subst e1
+        show 0 < s; omega
+      · cases e
+    notarSlot := by
+      intro s h t hm
+      obtain ⟨k, _, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
+      · simp only [Vote.notar.injEq] at e
+        obtain ⟨e1, e2⟩ := e
+        subst e2; subst e1
+        rfl
+      · cases e
+    final := by
+      intro s t hf
+      obtain ⟨k, hk, ⟨e, _⟩ | ⟨e, rfl⟩⟩ := mem_votes.mp hf
+      · cases e
+      · simp only [Vote.final.injEq] at e
+        subst e
+        refine ⟨s, 2 * s, by omega, mem_votes.mpr ⟨s, hk, Or.inl ⟨rfl, rfl⟩⟩,
+          fun _ => true, by rw [total, st_all]; simp, fun n _ _ _ => ?_⟩
+        exact ⟨.notar s s, 2 * s, mem_votes.mpr ⟨s, hk, Or.inl ⟨rfl, rfl⟩⟩, by omega, rfl⟩
+    chain := by
+      intro s h t hm hf
+      obtain ⟨k, hk, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
+      · simp only [Vote.notar.injEq] at e
+        obtain ⟨e1, e2⟩ := e
+        subst e2; subst e1
+        have : s ≠ 1 := fun e => by subst e; cases hf
+        exact ⟨2 * (s - 1), mem_votes.mpr ⟨s - 1, by omega, Or.inl ⟨rfl, rfl⟩⟩⟩
+      · cases e
+    ready := by
+      intro s h t hm hf
+      obtain ⟨k, hk, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
+      · simp only [Vote.notar.injEq] at e
+        obtain ⟨e1, e2⟩ := e
+        subst e2; subst e1
+        have : s = 1 := by simpa [net] using hf
+        subst this
+        exact Or.inl ⟨Or.inl rfl, show 0 < 1 by decide, fun k h1 h2 => absurd h2 (by show ¬ k < 1; omega)⟩
+      · cases e
+    nfStake := by
+      intro s h t hm
+      obtain ⟨_, _, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm <;> cases e
+    nfParent := by
+      intro s h t hm
+      obtain ⟨_, _, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm <;> cases e
+    sfStake := by
+      intro s t hm
+      obtain ⟨_, _, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm <;> cases e }
+
+/-- The Pool holds a vote from the time after it was cast, and a certificate once its votes are there. The
+node holds block `k` from `2 k`, which is when it sent it; it set the window's timeouts at 0. -/
+def live : TLive net where
+  obs := fun _ t n x => ∃ u, (x, u) ∈ net.votes n ∧ u < t
+  held := fun _ t c => ∃ S : Unit → Bool, c.q * net.total ≤ 5 * net.st S ∧
+    ∀ n ∈ net.nodes, S n = true → ∃ x, (∃ u, (x, u) ∈ net.votes n ∧ u < t) ∧ c.ok x
+  timeout := fun _ k r => 1 ≤ k ∧ r = 0
+  block := fun _ k t h => 1 ≤ k ∧ h = k ∧ 2 * k ≤ t
+  leader := fun _ => ()
+  sent := fun k u h => 1 ≤ k ∧ h = k ∧ u = 2 * k
+  blk := id
+
+theorem fair : live.toLive.Fair where
+  mono := fun _ _ _ _ _ ⟨u, hm, hu⟩ h => ⟨u, hm, by omega⟩
+  hmono := fun _ _ _ _ ⟨S, hq, hS⟩ h => ⟨S, hq, fun n hn hs => by
+    obtain ⟨x, ⟨u, hm, hu⟩, hok⟩ := hS n hn hs
+    exact ⟨x, ⟨u, hm, by omega⟩, hok⟩⟩
+  sound := fun _ _ _ x ⟨u, hm, hu⟩ _ _ => ⟨x, u, hm, hu, rfl⟩
+  deliver := fun _ _ _ _ _ _ _ u hm => ⟨u + 1, u, hm, by omega⟩
+  form := fun _ _ _ _ _ h => h
+  sure := fun _ _ _ _ _ ⟨S, hq, hS⟩ => ⟨S, hq, fun n hn hs _ => by
+    obtain ⟨x, ⟨u, hm, hu⟩, hok⟩ := hS n hn hs
+    exact ⟨x, u, hm, hu, hok⟩⟩
+  forward := fun _ _ _ t _ h _ _ _ => ⟨t, h⟩
+
+theorem tfair : live.TFair 0 0 where
+  bmono := fun _ _ _ _ _ ⟨h1, h2, h3⟩ h => ⟨h1, h2, by omega⟩
+  forward := fun _ _ _ u _ ⟨S, hq, hS⟩ _ _ _ => ⟨S, hq, fun n hn hs => by
+    obtain ⟨x, ⟨u', hm, hu⟩, hok⟩ := hS n hn hs
+    exact ⟨x, ⟨u', hm, Nat.lt_of_lt_of_le hu (Nat.le_add_right_of_le (Nat.le_max_left _ _))⟩, hok⟩⟩
+  signed := fun _ _ _ k _ h ⟨h1, h2, _⟩ _ => ⟨2 * k, h1, h2, rfl⟩
+
+theorem rotor (k : Nat) : live.Rotor 0 0 k := fun u _ ⟨h1, h2, h3⟩ _ _ _ =>
+  ⟨h1, h2, by subst h3; exact Nat.le_add_right_of_le (Nat.le_max_left _ _)⟩
+
+/-- The node finds the genesis block ready for slot 1 at every time. -/
+theorem ready0 (t : Nat) : live.toLive.ReadyH () t 1 0 :=
+  ⟨Or.inl rfl, show 0 < 1 by decide, fun i h1 h2 => absurd h2 (by show ¬ i < 1; have : 0 < i := h1; omega)⟩
+
+theorem first0 : live.FirstAt () 0 1 := ⟨⟨0, ready0 0⟩, fun _ _ _ => Nat.zero_le _⟩
+
+theorem honest : ∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 v := by
+  intro v _ _
+  exact {
+    tset := fun k r ⟨hk, hr⟩ => by rw [hr, ws k hk]; exact first0
+    notar := fun k t h ⟨hk, hh, ht⟩ _ => ⟨.notar k k, 2 * k, mem_votes.mpr ⟨k, hk, Or.inl ⟨rfl, rfl⟩⟩, ht, rfl, rfl⟩
+    held := by
+      intro k h u hm
+      obtain ⟨k', hk', ⟨e, rfl⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
+      · simp only [Vote.notar.injEq] at e
+        obtain ⟨e1, e2⟩ := e
+        subst e2; subst e1
+        exact ⟨2 * k, Nat.le_refl _, hk', rfl, Nat.le_refl _⟩
+      · cases e
+    skip := by
+      intro k u hm
+      obtain ⟨_, _, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm <;> cases e
+    nf := by
+      intro k h u hm
+      obtain ⟨_, _, ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm <;> cases e
+    final := by
+      intro k h t _ ⟨u, _, hm⟩ _
+      obtain ⟨k', hk', ⟨e, _⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
+      · simp only [Vote.notar.injEq] at e
+        obtain ⟨e1, e2⟩ := e
+        subst e2; subst e1
+        exact ⟨2 * k + 1, mem_votes.mpr ⟨k, hk', Or.inr ⟨rfl, rfl⟩⟩⟩
+      · cases e
+    one := fun k u h _ ⟨_, hh, _⟩ => hh
+    produce := by
+      intro s r hs _ hf
+      have e1 : s = 1 := by simpa [net] using hs
+      subst e1
+      have e2 : r = 0 := by have := hf.2 0 0 (ready0 0); omega
+      subst e2
+      refine ⟨ready0 0, fun k hk => ⟨rfl, fun _ => rfl, 2 * k, ?_, ws_pos hk, rfl, rfl⟩⟩
+      have := ws_pos hk
+      show 2 * k ≤ 0 + (k - 1 + 1) * 2
+      omega }
+
+/-- **`theorem2`'s hypotheses hold together**, of a network with a correct leader and a window. -/
+theorem timed_hypotheses_hold :
+    net.A1 ∧ net.Correct ∧ live.toLive.Fair ∧ live.TFair 0 0 ∧
+    (∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 v) ∧ 2 * 0 < 1 ∧ net.first 1 = true ∧
+    live.leader 1 ∈ net.nodes ∧ net.correct (live.leader 1) = true ∧
+    (∀ k, net.wstart k = 1 → live.leader k = live.leader 1) ∧
+    (∀ v ∈ net.nodes, net.correct v = true → ∀ k r, net.wstart k = 1 → live.timeout v k r → 0 ≤ r) ∧
+    (∀ k, net.wstart k = 1 → live.Rotor 0 0 k) ∧
+    (∃ v ∈ net.nodes, net.correct v = true ∧ ∃ t p, live.toLive.ReadyH v t 1 p) :=
+  ⟨a1, correct, fair, tfair, honest, by decide, rfl, node, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ _ => Nat.zero_le _,
+    fun k _ => rotor k, (), node, rfl, 0, 0, ready0 0⟩
+
+/-- **And its conclusion is not empty there:** every block of the window is final at the node. -/
+theorem timed_reaches (k : Nat) (hk : 1 ≤ k) : ∃ t, live.toLive.FinH () t k := by
+  obtain ⟨hA, hC, hF, hT, hH, hΔ, hs, hℓ, cℓ, hlead, hgst, hrotor, hreach⟩ := timed_hypotheses_hold
+  exact TLive.theorem2 hA hC hF hT hH hΔ hs hℓ cℓ hlead hgst hrotor hreach k (ws k hk) () node rfl
+
+end Alpenglow.Safety.TWitness
+
+/-! ## `Voter`'s deadlines are the timeouts here
+
+When `Voter` finds a window ready at its first slot, at `now`, and no stall is noted, its deadline of each
+slot `k` of the window is `TO`'s time with Δtimeout = 400 ms and Δblock its slot time: `now + 400 +
+(k - s + 1) · slotTime`. So `theorem2` holds of such deadlines when `2 Δ < 400 ms`. -/
+
+namespace Voter.Events
+
+open Voter Voter.Model
+
+theorem deadline_TO (st : State) (slot now : UInt64) (m : MState) (p : Block) (hs : slot.toNat % 4 = 0)
+    (hb : now.toNat + 3600000 + 4 * st.slotTime.toNat < 18446744073709551616)
+    (hfirst : (m.slots slot.toNat).parentReady = []) (hcalm : ¬ (st.stalled = true ∧ st.standstill < slot)) :
+    ∀ j : Nat, j ≤ 3 → ∃ t ∈ (arm st.timers slot (now + st.delay slot) st.slotTime).toList,
+      t.slot.toNat = slot.toNat + j ∧
+      t.at_.toNat = now.toNat + 400 + (slot.toNat + j - slot.toNat + 1) * st.slotTime.toNat := by
+  intro j hj
+  obtain ⟨_, hc, h⟩ := deadline_exact st slot now m p hs hb hfirst
+  obtain ⟨t, ht, _, hsl, _, hat⟩ := h j hj
+  refine ⟨t, ht, hsl, ?_⟩
+  have e4 : (400 : UInt64).toNat = 400 := rfl
+  rw [hat, hc hcalm, e4, show slot.toNat + j - slot.toNat + 1 = j + 1 by omega]
+  omega
+
+end Voter.Events
