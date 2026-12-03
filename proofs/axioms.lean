@@ -65,3 +65,4 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Alpenglow.Safety.Live.stage_ready
 #print axioms Alpenglow.Safety.Live.reach_spread
 #print axioms Alpenglow.Safety.Live.keeps_going
+#print axioms Alpenglow.Safety.Witness.hypotheses_hold

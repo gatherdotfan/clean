@@ -875,3 +875,206 @@ theorem keeps_going (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect)
 end Live
 
 end Alpenglow.Safety
+
+/-! ## The hypotheses hold together
+
+A check that `keeps_going` is not true for want of a network to apply to: one correct node, holding all
+the stake, votes to notarize block `s` in slot `s` at time `2 s`, every slot from 1 on; its Pool holds a
+vote from the time after it was cast, and a certificate once the votes for it are there; it sets the
+timeout of slot `s` at time `2 s + 1`. Every hypothesis of `keeps_going` holds of it. -/
+
+namespace Alpenglow.Safety.Witness
+
+open Alpenglow Alpenglow.Safety
+
+/-- Block `s` is in slot `s`, built on `s - 1`; the genesis block is `0`; windows of four, and slot 1. -/
+def net : Net Unit Nat where
+  nodes := [()]
+  stake := fun _ => 1
+  correct := fun _ => true
+  votes := fun _ => ⟨fun p => ∃ s, 1 ≤ s ∧ p = (Vote.notar s s, 2 * s)⟩
+  slotOf := id
+  parent := fun h => h - 1
+  genesis := 0
+  first := fun k => k % 4 == 0 || k == 1
+
+theorem mem_votes {n : Unit} {x : Vote Nat} {u : Nat} :
+    (x, u) ∈ net.votes n ↔ ∃ s, 1 ≤ s ∧ x = .notar s s ∧ u = 2 * s := by
+  show (∃ s, 1 ≤ s ∧ (x, u) = (Vote.notar s s, 2 * s)) ↔ _
+  constructor
+  · rintro ⟨s, hs, e⟩
+    simp only [Prod.mk.injEq] at e
+    exact ⟨s, hs, e.1, e.2⟩
+  · rintro ⟨s, hs, rfl, rfl⟩
+    exact ⟨s, hs, rfl⟩
+
+theorem st_all (S : Unit → Bool) : net.st S = if S () = true then 1 else 0 := by
+  cases e : S () <;> simp [Net.st, Net.sum, net, e]
+
+theorem total : net.total = 1 := by simp [Net.total, st_all]
+
+theorem one_in {S : Unit → Bool} {q : Nat} (hq : 1 ≤ q) (h : q * net.total ≤ 5 * net.st S) : S () = true := by
+  rw [total, st_all] at h
+  cases e : S ()
+  · rw [e] at h; simp at h; omega
+  · rfl
+
+theorem node : () ∈ net.nodes := List.mem_singleton.mpr rfl
+
+theorem a1 : net.A1 := by
+  show 5 * net.st _ < net.total
+  rw [total, st_all]; simp [net]
+
+theorem correct : net.Correct := by
+  intro n _ _
+  exact {
+    one := by
+      intro x t y u hx hy _ _ hs
+      obtain ⟨s, _, rfl, rfl⟩ := mem_votes.mp hx
+      obtain ⟨s', _, rfl, rfl⟩ := mem_votes.mp hy
+      simp only [Vote.slot] at hs
+      subst hs; rfl
+    finalAlone := by
+      intro s t y u hf
+      obtain ⟨_, _, e, _⟩ := mem_votes.mp hf
+      cases e
+    above := by
+      intro s h t hm
+      obtain ⟨s', hs', e, _⟩ := mem_votes.mp hm
+      simp only [Vote.notar.injEq] at e
+      obtain ⟨e1, e2⟩ := e
+      subst e2; subst e1
+      show 0 < s; omega
+    notarSlot := by
+      intro s h t hm
+      obtain ⟨s', _, e, _⟩ := mem_votes.mp hm
+      simp only [Vote.notar.injEq] at e
+      obtain ⟨e1, e2⟩ := e
+      subst e2; subst e1
+      rfl
+    final := by
+      intro s t hf
+      obtain ⟨_, _, e, _⟩ := mem_votes.mp hf
+      cases e
+    chain := by
+      intro s h t hm hf
+      obtain ⟨s', hs', e, _⟩ := mem_votes.mp hm
+      simp only [Vote.notar.injEq] at e
+      obtain ⟨e1, e2⟩ := e
+      subst e2; subst e1
+      have hf' : ¬ (s % 4 = 0 ∨ s = 1) := by
+        intro hc
+        have : net.first s = true := by
+          show (s % 4 == 0 || s == 1) = true
+          rcases hc with hc | hc <;> simp [hc]
+        rw [this] at hf; cases hf
+      exact ⟨2 * (s - 1), mem_votes.mpr ⟨s - 1, by omega, rfl, rfl⟩⟩
+    ready := by
+      intro s h t hm hf
+      obtain ⟨s', hs', e, et⟩ := mem_votes.mp hm
+      simp only [Vote.notar.injEq] at e
+      obtain ⟨e1, e2⟩ := e
+      subst e2; subst e1
+      subst et
+      left
+      refine ⟨?_, show s - 1 < s by omega, fun k h1 h2 => absurd h2 (by have : s - 1 < k := h1; omega)⟩
+      by_cases h1 : s = 1
+      · left; subst h1; rfl
+      · right
+        refine ⟨fun _ => true, by rw [total, st_all]; simp, fun n _ _ _ => ?_⟩
+        exact ⟨.notar (s - 1) (s - 1), 2 * (s - 1), mem_votes.mpr ⟨s - 1, by omega, rfl, rfl⟩, by omega, Or.inl rfl⟩
+    nfStake := by
+      intro s h t hm
+      obtain ⟨_, _, e, _⟩ := mem_votes.mp hm
+      cases e
+    nfParent := by
+      intro s h t hm
+      obtain ⟨_, _, e, _⟩ := mem_votes.mp hm
+      cases e
+    sfStake := by
+      intro s t hm
+      obtain ⟨_, _, e, _⟩ := mem_votes.mp hm
+      cases e }
+
+/-- The Pool holds a vote from the time after it was cast, and a certificate once its votes are there. -/
+def live : Live net where
+  obs := fun _ t n x => ∃ u, (x, u) ∈ net.votes n ∧ u < t
+  held := fun _ t c => ∃ S : Unit → Bool, c.q * net.total ≤ 5 * net.st S ∧
+    ∀ n ∈ net.nodes, S n = true → ∃ x, (∃ u, (x, u) ∈ net.votes n ∧ u < t) ∧ c.ok x
+  timeout := fun _ s t => 1 ≤ s ∧ 2 * s < t
+
+theorem fair : live.Fair where
+  mono := fun _ _ _ _ _ ⟨u, hm, hu⟩ h => ⟨u, hm, by omega⟩
+  hmono := fun _ _ _ _ ⟨S, hq, hS⟩ h => ⟨S, hq, fun n hn hs => by
+    obtain ⟨x, ⟨u, hm, hu⟩, hok⟩ := hS n hn hs
+    exact ⟨x, ⟨u, hm, by omega⟩, hok⟩⟩
+  sound := fun _ _ _ x ⟨u, hm, hu⟩ _ _ => ⟨x, u, hm, hu, rfl⟩
+  deliver := fun _ _ _ _ _ _ _ u hm => ⟨u + 1, u, hm, by omega⟩
+  form := fun _ _ _ _ _ h => h
+  sure := fun _ _ _ _ _ ⟨S, hq, hS⟩ => ⟨S, hq, fun n hn hs _ => by
+    obtain ⟨x, ⟨u, hm, hu⟩, hok⟩ := hS n hn hs
+    exact ⟨x, u, hm, hu, hok⟩⟩
+  forward := fun _ _ _ t _ h _ _ _ => ⟨t, h⟩
+
+theorem covers {w : Nat} (hw : 0 < w) : live.Covers () w :=
+  fun k _ hk => Or.inl ⟨2 * k + 1, by omega, by omega⟩
+
+theorem ws_first : ∀ s, 1 ≤ s → 1 ≤ net.wstart s ∧ net.first (net.wstart s) = true
+  | 0, h => absurd h (by omega)
+  | k + 1, _ => by
+    cases hf : net.first (k + 1)
+    · rw [Net.wstart_succ hf]
+      cases k with
+      | zero => cases hf
+      | succ k => exact ws_first (k + 1) (by omega)
+    · rw [Net.wstart_first hf]; exact ⟨by omega, hf⟩
+
+theorem honest : live.LCorrect := by
+  intro v _ _
+  exact {
+    tvote := fun s _ ⟨hs, _⟩ => Or.inl ⟨.notar s s, 2 * s, mem_votes.mpr ⟨s, hs, rfl, rfl⟩, rfl, rfl⟩
+    sfire := by
+      intro s t _ hall
+      exfalso
+      obtain ⟨S, hq, hS⟩ := hall s
+      obtain ⟨x, ⟨u, hm, _⟩, hok⟩ := hS () node (one_in (by decide) hq)
+      obtain ⟨s', _, rfl, _⟩ := mem_votes.mp hm
+      rcases hok with e | ⟨h, hne, e⟩
+      · cases e
+      · simp only [Vote.notar.injEq] at e
+        exact hne (e.2.symm.trans e.1)
+    nfire := by
+      intro s h t _ hst _
+      left
+      have get : ∀ q, 1 ≤ q → live.Seen v t q (· = Vote.notar s h) → ∃ u, (Vote.notar s h, u) ∈ net.votes v := by
+        intro q hq ⟨S, hq', hS⟩
+        obtain ⟨x, ⟨u, hm, _⟩, e⟩ := hS () node (one_in hq hq')
+        subst e
+        exact ⟨u, hm⟩
+      rcases hst with h2 | ⟨_, h1⟩
+      · obtain ⟨u, hm⟩ := get 2 (by decide) h2
+        exact ⟨u, Or.inl hm⟩
+      · obtain ⟨u, hm⟩ := get 1 (by decide) h1
+        exact ⟨u, Or.inl hm⟩
+    ready := fun _ _ _ hg _ _ => covers hg
+    final := fun _ _ hg _ => Or.inl (covers hg)
+    start := covers (by show 0 < 0 + 1; omega)
+    readyOf := by
+      intro s t ⟨hs, _⟩
+      obtain ⟨h1, hf⟩ := ws_first s hs
+      have hle := Net.wstart_le (X := net) s
+      by_cases e : net.wstart s = 1
+      · exact ⟨1, 0, by omega, by omega, Or.inr (Or.inr rfl)⟩
+      · refine ⟨net.wstart s, 2 * (net.wstart s - 1) + 1, Nat.le_refl _, hle, Or.inl ⟨rfl, hf, net.wstart s - 1, ?_⟩⟩
+        refine ⟨Or.inr (Or.inl ⟨fun _ => true, by rw [total, st_all]; simp [Cert.q], fun n _ _ => ?_⟩),
+          show net.wstart s - 1 < net.wstart s by omega, fun i h1 h2 => ?_⟩
+        · exact ⟨.notar (net.wstart s - 1) (net.wstart s - 1),
+            ⟨2 * (net.wstart s - 1), mem_votes.mpr ⟨net.wstart s - 1, by omega, rfl, rfl⟩, by omega⟩, rfl⟩
+        · have : net.wstart s - 1 < i := h1
+          omega }
+
+/-- **`keeps_going`'s hypotheses hold together**, of a network with a correct node. -/
+theorem hypotheses_hold : net.A1 ∧ net.Correct ∧ live.Fair ∧ live.LCorrect ∧ ∃ v ∈ net.nodes, net.correct v = true :=
+  ⟨a1, correct, fair, honest, (), node, rfl⟩
+
+end Alpenglow.Safety.Witness
