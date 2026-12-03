@@ -506,6 +506,15 @@ def main : IO Unit := do
     fail usage
   let me := Ed25519.publicKey seed
   let secret := Alpenglow.blsSecret seed me
+  -- the record of votes, put back before anything else: no file is a fresh start, and anything else that
+  -- does not give this identity's votes (a file that cannot be read, another identity's, a damaged one)
+  -- stops the service, which would otherwise forget votes it cast and might vote again in their slots
+  let record := if recordPath != "" then recordPath else s!"{stateDir}/vote-record{if shadow then "-shadow" else ""}.bin"
+  let (why, file) ← Sys.readFileOrWhy record (VoteService.recordMost + 1)
+  let (wrong, recalled) := VoteService.recordRead me why file VoteService.recordMost
+  if wrong != "" then
+    fail s!"{record} {wrong}: not voting without the votes it records (a file that is another identity's or damaged can be moved away to start afresh)"
+    return
   -- the node: the cluster's shred version, and the port it tells gossip validators are to send votes to
   let (nodeIp, nodePort) := RunBlock.parseAddr node
   let summary ← RunBlock.httpGet nodeIp nodePort "/summary.json"
@@ -520,12 +529,6 @@ def main : IO Unit := do
     IO.eprintln s!"leansol vote: the node tells gossip no vote address: validators cannot send votes here until it runs with --vote-port {listen}"
   else if advertised != listen then
     IO.eprintln s!"leansol vote: the node tells gossip votes go to port {advertised}, but they are taken here on {listen}"
-  -- the record of votes: put back, unless it is another identity's or damaged, when voting is not safe
-  let record := if recordPath != "" then recordPath else s!"{stateDir}/vote-record{if shadow then "-shadow" else ""}.bin"
-  let mut recalled := ByteArray.empty
-  match recordOf me (← Sys.readFile record 0x4000000) with
-  | none => fail s!"{record} is not a record of this identity's votes: not voting without one (move it away to start afresh)"
-  | some r => recalled := r
   let cfg : Config := ⟨me, account, secret, (Bls12381.generator.scale secret).toBytes false, version, shadow, record, dirOf record⟩
   let sock ← Sys.udpSocket
   if Sys.isErr (← Sys.bind sock 0 listen.toUInt16) then

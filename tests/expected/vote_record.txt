@@ -1,0 +1,13 @@
+a record of 81 bytes
+no file (ENOENT): starts, with 0 bytes of votes
+the record: starts, with 49 bytes of votes
+a directory (EISDIR): REFUSES: cannot be read (errno 21)
+no permission (EACCES): REFUSES: cannot be read (errno 13)
+an I/O error (EIO): REFUSES: cannot be read (errno 5)
+too many files open (EMFILE): REFUSES: cannot be read (errno 24)
+a path through a file (ENOTDIR): REFUSES: cannot be read (errno 20)
+an empty file: REFUSES: is empty, and a record is never
+cut short: REFUSES: is not a record of this identity's votes
+another identity's: REFUSES: is not a record of this identity's votes
+4099 bytes, over 4096: REFUSES: is longer than a record may be (4096 bytes)
+the largest a record may be: 67108864 bytes

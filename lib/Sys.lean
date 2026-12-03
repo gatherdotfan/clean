@@ -72,19 +72,36 @@ def readFile (path : String) (max : Nat) : IO ByteArray := do
   return data
 
 /-- Reads a whole (small) file that should be there, telling apart why it could not be: `(0, bytes)`
-when read (up to `max` bytes), `(2, empty)` when there is no such file (ENOENT), and `(errno, empty)`
-when there is one that cannot be opened or read. -/
+when read to its end (of a file longer than `max` bytes, the first `max`), `(2, empty)` when there is no
+such file (ENOENT), and `(errno, empty)` when there is one that cannot be opened or read (a directory,
+EISDIR, among them). A read may give fewer bytes than asked for without the file having ended (a pipe, a
+file in /proc, a signal): it reads again until one gives none, or `max` bytes are in; one cut short by a
+signal (EINTR) is tried again. -/
 def readFileOrWhy (path : String) (max : Nat) : IO (UInt64 × ByteArray) := do
   let cpath := path.toUTF8.push 0
   let fd ← syscall 2 (Unsafe.addr cpath + 24) 0 0 0 0 0
   if isErr fd then
     return (errno fd, ByteArray.empty)
   let buf := scratch max
-  let r ← syscall 0 fd (Unsafe.addr buf + 24) max.toUInt64 0 0 0
+  let p := Unsafe.addr buf + 24
+  let total := max.toUInt64
+  let mut got : UInt64 := 0
+  let mut why : UInt64 := 0
+  let mut more := true
+  while more && got < total do
+    let r ← syscall 0 fd (p + got) (total - got) 0 0 0
+    if isErr r then
+      if errno r != 4 then
+        why := errno r
+        more := false
+    else if r == 0 then
+      more := false
+    else
+      got := got + r
   close fd
-  if isErr r then
-    return (errno r, ByteArray.empty)
-  return (0, ← setSize buf r)
+  if why != 0 then
+    return (why, ByteArray.empty)
+  return (0, ← setSize buf got)
 
 /-- Puts `data` at `path` only if nothing is there, never replacing what is: the bytes go to a new
 `path.tmp` (opened with O_EXCL and O_NOFOLLOW, so with `mode` and not through a link; one left over

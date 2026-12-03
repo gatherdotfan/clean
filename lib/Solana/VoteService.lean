@@ -567,4 +567,23 @@ def recordOf (identity file : ByteArray) : Option ByteArray :=
   else if file.size < 40 || (file.size - 40) % 41 != 0 || file.extract 0 32 != identity then none
   else some (file.extract 32 file.size)
 
+/-- The largest record of votes read back: 64 MiB. -/
+def recordMost : Nat := 0x4000000
+
+/-- The votes a record file holds for `identity`, as `Sys.readFileOrWhy` read it (asked for one byte more
+than `most`): `why` is why it could not be read (0 if it was), `file` its bytes. Only no file at all
+(ENOENT, 2) is a fresh start, with no votes. Anything else that does not give this identity's votes is an
+error, as voting without the votes cast before is not safe: a file that cannot be read (a directory, no
+permission, an I/O error), one longer than `most` bytes (read in part), an empty one (a record holds at
+least the identity and a slot, 40 bytes), another identity's, or a damaged one. Returns what is wrong
+("" if nothing) and the votes. -/
+def recordRead (identity : ByteArray) (why : UInt64) (file : ByteArray) (most : Nat) : String × ByteArray :=
+  if why == 2 then ("", ByteArray.empty)
+  else if why != 0 then (s!"cannot be read (errno {why})", ByteArray.empty)
+  else if file.size > most then (s!"is longer than a record may be ({most} bytes)", ByteArray.empty)
+  else if file.size == 0 then ("is empty, and a record is never", ByteArray.empty)
+  else match recordOf identity file with
+    | none => ("is not a record of this identity's votes", ByteArray.empty)
+    | some r => ("", r)
+
 end VoteService
