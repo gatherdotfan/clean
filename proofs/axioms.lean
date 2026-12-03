@@ -1,0 +1,32 @@
+import Proofs.Ask
+import Proofs.VoteGuard
+import Proofs.VoteService
+import Proofs.AlpenglowGuard
+
+/-! What each theorem the README names rests on. `make proofs` runs this after `lake build Proofs` and
+requires every line to list only Lean's three standard axioms (`propext`, `Classical.choice`,
+`Quot.sound`): no unfinished proof (which shows as `sorryAx`), no axiom of this repository's, no proof
+taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
+
+-- the voting rules
+#print axioms Voter.parentReady_arms
+#print axioms Voter.tick_live
+#print axioms Voter.skipWindow_live
+#print axioms Voter.keeps_run
+#print axioms Voter.voted_by_deadline
+-- the guard in front of what is sent
+#print axioms VoteGuard.safe
+#print axioms VoteGuard.fallback_limit
+-- the vote service
+#print axioms VoteService.rate_limit
+#print axioms VoteService.outbox_bounded
+#print axioms VoteService.rankFor_window
+-- against the white paper
+#print axioms Alpenglow.votes_run
+#print axioms Alpenglow.final_notarized
+#print axioms Alpenglow.guard_votes
+-- refinement, and two questions asked of it
+#print axioms Voter.votes_refine
+#print axioms Voter.votes_refine_start
+#print axioms Voter.Ask.one_per_slot
+#print axioms Voter.Ask.final_alone
