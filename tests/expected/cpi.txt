@@ -10,7 +10,7 @@ remove liquidity: success, 4708 units
   vaults hold 550000 A and 454670 B
 swap, user did not sign: MissingRequiredSignature, 307 units
 swap, slippage too tight: InvalidArgument, 577 units
-swap, vault A read-only: a call asked for a signature or write access the caller does not have: GCNBL12UtZ9firBnZNHUH8GZp99BrakM5pF38YzVBbhS, 1699 units
+swap, vault A read-only: a call asked for a signature or write access the caller does not have: GCNBL12UtZ9firBnZNHUH8GZp99BrakM5pF38YzVBbhS, 1698 units
 swap, Token-2022 missing: call to a program that is not loaded
   vault A still holds 550000
 swap, 2,000-unit budget: compute budget exceeded, 2000 units
