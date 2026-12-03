@@ -85,6 +85,9 @@ typedef struct Ctx {
   int nvars, capvars;
   Expr *block; // innermost term-level do block
   int loop_depth;
+  void **restart; // where `demand` starts the declaration's elaboration over (a __builtin_setjmp buffer)
+  bool open_ok;    // in the value of a `let` with no type: `-` and `~~~` of number literals may wait (open_unop)
+  Node *open_unop;
 } Ctx;
 static Ctx *cx;
 
@@ -169,6 +172,31 @@ static Expr *mk_let(Var *v, Expr *init, Expr *body, Node *at) {
   e->a = init;
   e->b = body;
   return e;
+}
+
+// Official Lean gives a number literal a type of its own to be found (a metavariable), and Nat only if
+// nothing fixes it by the end: in `let start := 3 * 8192`, a later `f (start + 5)` with `f : UInt64 -> _`
+// makes `start`, and its `3 * 8192`, a UInt64. leanc elaborates in one pass, so such a `let` binds a Nat
+// for now (`Var.lit`); the first use that needs another integer type records it on the `let` and starts
+// the declaration over, now with that type as if written. Each `let` is decided once, so this ends.
+static void demand(Var *v, Type *t) {
+  if (!v->lit || !t || !cx->restart) return;
+  t = ty_strip(t);
+  if (!ty_is_int(t) || t == v->type) return;
+  v->lit->ltype = t;
+  __builtin_longjmp(cx->restart, 1);
+}
+
+// A `let` with no type, whose value is number literals only (and `let`s like it): its type waits for a use.
+static bool is_literalish(Node *n);
+static bool lit_let(Node *s, Expr *init) {
+  return !s->type && !s->a && !s->ltype && cx->restart && ty_strip(init->type) == ty_nat && is_literalish(s->b);
+}
+
+static void unop_on_nat(Node *n) __attribute__((noreturn));
+static void unop_on_nat(Node *n) {
+  if (n->name == S("~~~")) error_at(n, "'~~~' is not defined on Nat");
+  error_at(n, "unary minus is not defined on Nat");
 }
 
 // ------------------------------------------------------------------- types
@@ -680,14 +708,34 @@ static Expr *str_append(Expr *a, Expr *b, Node *at) {
 
 static bool is_literalish(Node *n) {
   if (n->kind == N_NUM) return true;
+  if (n->kind == N_IDENT) {
+    Var *v = find_local(n->name);
+    return v && v->lit;
+  }
   if (n->kind == N_UNOP && n->name != S("!")) return is_literalish(n->a);
   if (n->kind == N_BINOP) {
     const char *o = n->name;
-    if (o == S("+") || o == S("-") || o == S("*") || o == S("/") || o == S("%") || o == S("<<<") ||
-        o == S(">>>") || o == S("&&&") || o == S("|||") || o == S("^^^"))
+    // not `<<<` and `>>>`: their type is settled where they stand (see elab_binop)
+    if (o == S("+") || o == S("-") || o == S("*") || o == S("/") || o == S("%") || o == S("&&&") ||
+        o == S("|||") || o == S("^^^"))
       return is_literalish(n->a) && is_literalish(n->b);
   }
   return false;
+}
+
+// The `let`s of number literals that `n` reads become Nats for good, as Lean's default instance makes them
+// where it must decide (both sides of a shift, an index): a later use that wants another type is an error.
+static void lock(Node *n) {
+  if (n->kind == N_IDENT) {
+    Var *v = find_local(n->name);
+    if (v && v->lit) {
+      v->lit->ltype = ty_nat;
+      v->lit = NULL;
+    }
+  } else if (n->kind == N_UNOP || n->kind == N_BINOP) {
+    lock(n->a);
+    if (n->kind == N_BINOP) lock(n->b);
+  }
 }
 
 static Expr *elab_binop(Node *n, Type *expected) {
@@ -723,9 +771,18 @@ static Expr *elab_binop(Node *n, Type *expected) {
   else if (o == S(">=") || o == S("≥")) op = OP_GE, cmp = true;
 
   Type *want = NULL;
-  if (!cmp && expected && (ty_is_int(expected) || ty_strip(expected) == ty_string || ty_strip(expected) == ty_bytes))
+  // `<<<` and `>>>` are not binop% in Lean: no expected type reaches their sides, and their type is settled
+  // where they stand: by a side whose type is known, the other taking it; else, both sides number literals,
+  // Nat (`(1 <<< 40 : UInt32)` does not elaborate in Lean)
+  bool shift = op == OP_SHL || op == OP_SHR;
+  if (!cmp && !shift && expected &&
+      (ty_is_int(expected) || ty_strip(expected) == ty_string || ty_strip(expected) == ty_bytes))
     want = ty_strip(expected);
   Expr *a, *b;
+  if (shift && is_literalish(n->a) && is_literalish(n->b)) {
+    lock(n->a);
+    lock(n->b);
+  }
   if (is_literalish(n->a) && !want) {
     b = elab(n->b, NULL);
     a = elab(n->a, b->type);
@@ -1139,7 +1196,14 @@ static Expr *apply_builtin(Builtin *b, Expr *first, Node **args, int nargs, Type
     }
     case SP_MIN: case SP_MAX: {
       if (total != 2 || first) error_at(at, "'%s' expects 2 arguments", b->name);
-      Expr *x = elab(args[0], expected), *y = elab(args[1], x->type);
+      Expr *x, *y;
+      if (!expected && is_literalish(args[0]) && !is_literalish(args[1])) {
+        y = elab(args[1], NULL);
+        x = elab(args[0], y->type);
+      } else {
+        x = elab(args[0], expected);
+        y = elab(args[1], x->type);
+      }
       check_type(y, x->type, at);
       if (!ty_is_int(x->type)) error_at(at, "min/max need integer arguments");
       // bind both to temporaries so each is evaluated once
@@ -1346,6 +1410,7 @@ static Expr *elab_ident_app(Node *id, Node **args, int nargs, Type *expected, No
   int used = 0;
   Var *v = find_local(comp[0]);
   if (v) {
+    if (nc == 1) demand(v, expected);
     e = mk_local(v, id);
     used = 1;
   } else {
@@ -1412,9 +1477,16 @@ static Expr *seq2(Expr *a, Expr *b, Node *at) {
   return e;
 }
 
-static Expr *elab_let_init(Node *n) {
-  Type *want = n->type ? resolve_type(n->type, cx->decl, false) : NULL;
+static Expr *elab_let_init(Node *n, Node **unop) {
+  Type *want = n->type ? resolve_type(n->type, cx->decl, false) : n->ltype;
+  bool save_ok = cx->open_ok;
+  Node *save_unop = cx->open_unop;
+  cx->open_ok = !want && cx->restart;
+  cx->open_unop = NULL;
   Expr *init = elab(n->b, want);
+  *unop = cx->open_unop;
+  cx->open_ok = save_ok;
+  cx->open_unop = save_unop;
   check_type(init, want, n->b);
   if (init->type->io && !(n->flag & 2))
     error_at(n, "this is an IO action; use `let x ← ...` to run it and bind its result");
@@ -1510,7 +1582,12 @@ static Expr *elab_stmt(Node *n, Type *expected, bool tail) {
     Var *v = find_local(n->name);
     if (!v) error_at(n, "unknown variable '%s'", n->name);
     if (!v->is_mut) error_at(n, "'%s' is not mutable; declare it with `let mut`", n->name);
-    Expr *rhs = elab(n->a, v->type);
+    // `x := y + 1` with `y : UInt64`, where x is a `let mut x := 0` still waiting for its type: that fixes it
+    Node *r = n->a;
+    bool ask = v->lit && !is_literalish(r) &&
+               (r->kind == N_BINOP || r->kind == N_IDENT || (r->kind == N_APP && r->a->kind == N_IDENT));
+    Expr *rhs = elab(r, ask ? NULL : v->type);
+    if (ask) demand(v, rhs->type);
     check_type(rhs, v->type, n->a);
     if (rhs->type->io && !(n->flag & 2)) error_at(n, "this is an IO action; use `%s ← ...`", n->name);
     Expr *e = mke(E_ASSIGN, ty_unit, n);
@@ -1593,12 +1670,17 @@ static Expr *elab_stmts(Node **list, int n, Type *expected, bool tail, Node *at)
   Node *s = list[0];
   bool last = n == 1;
   if (s->kind == N_LET && !s->c) {
-    Expr *init = elab_let_init(s);
+    Node *unop;
+    Expr *init = elab_let_init(s, &unop);
+    bool lit = lit_let(s, init);
+    if (unop && !lit) unop_on_nat(unop);
     if (s->a) return elab_let_pat(s, init, list + 1, n - 1, expected, tail, NULL);
     int mark = cx->nscope;
     Var *v = new_var(s->name, init->type, s->flag & 1);
+    if (lit) v->lit = s, v->bad = unop;
     if (s->name != S("_")) bind(v, s);
     Expr *body = elab_stmts(list + 1, n - 1, expected, tail, s);
+    if (v->bad) unop_on_nat(v->bad); // nothing made it other than a Nat
     cx->nscope = mark;
     return mk_let(v, init, body, s);
   }
@@ -1662,6 +1744,7 @@ static Expr *elab(Node *n, Type *expected) {
   case N_INDEX: {
     Expr *a = elab(n->a, NULL);
     Type *t = ty_strip(a->type);
+    lock(n->b); // Lean settles an index of number literals as a Nat there
     Expr *i = elab(n->b, ty_nat);
     if (!ty_is_int(i->type)) error_at(n->b, "index must be a Nat or USize, got %s", ty_name(i->type));
     i = conv(i, ty_nat, n);
@@ -1682,6 +1765,11 @@ static Expr *elab(Node *n, Type *expected) {
     Expr *a = elab(n->a, expected && ty_is_int(expected) ? ty_strip(expected) : NULL);
     Type *t = ty_strip(a->type);
     if (!ty_is_int(t)) error_at(n, "operator '%s' needs an integer type", n->name);
+    if (t == ty_nat && cx->open_ok && is_literalish(n->a)) {
+      // `let d := -5`: no Nat, but perhaps what a later use makes it (see demand); the `let` decides
+      if (!cx->open_unop) cx->open_unop = n;
+      return a;
+    }
     if (n->name == S("~~~")) {
       if (t == ty_nat) error_at(n, "'~~~' is not defined on Nat");
       return mk_op(OP_NOT, t, n, 1, a, NULL, NULL);
@@ -1715,13 +1803,18 @@ static Expr *elab(Node *n, Type *expected) {
     return elab_match(n, expected, term_body, NULL);
   }
   case N_LET: {
-    Expr *init = elab_let_init(n);
+    Node *unop;
+    Expr *init = elab_let_init(n, &unop);
     if (!n->c) error_at(n, "'let' without a body is only allowed inside a do block");
+    bool lit = lit_let(n, init);
+    if (unop && !lit) unop_on_nat(unop);
     if (n->a) return elab_let_pat(n, init, NULL, 0, expected, false, n->c);
     int mark = cx->nscope;
     Var *v = new_var(n->name, init->type, false);
+    if (lit) v->lit = n, v->bad = unop;
     if (n->name != S("_")) bind(v, n);
     Expr *body = elab(n->c, expected);
+    if (v->bad) unop_on_nat(v->bad); // nothing made it other than a Nat
     cx->nscope = mark;
     return mk_let(v, init, body, n);
   }
@@ -1778,8 +1871,12 @@ void elab_func(Func *f) {
   if (f->compiled) return;
   f->compiled = true;
   resolve_sig(f);
-  Ctx c = {0};
+  Ctx c;
   Ctx *save = cx;
+  void *restart[5];
+  __builtin_setjmp(restart); // `demand` comes back here, with one more `let` decided
+  memset(&c, 0, sizeof c);
+  c.restart = restart;
   cx = &c;
   c.decl = f->node;
   for (int i = 0; i < f->nparams; i++) {
@@ -1803,8 +1900,12 @@ void elab_global(Global *g) {
     return;
   }
   g->compiled = true;
-  Ctx c = {0};
+  Ctx c;
   Ctx *save = cx;
+  void *restart[5];
+  __builtin_setjmp(restart); // `demand` comes back here, with one more `let` decided
+  memset(&c, 0, sizeof c);
+  c.restart = restart;
   cx = &c;
   c.decl = g->node;
   if (!g->node->type) error_at(g->node, "'%s' needs an explicit type", g->name);
