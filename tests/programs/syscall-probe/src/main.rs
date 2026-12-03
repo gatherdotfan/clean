@@ -88,6 +88,7 @@ pub const MODES: &[&str] = &[
     "calls the system program from Rust with a true view of an account",
     "calls the system program from Rust with a second view whose cells are at address 0",
     "calls the system program from Rust with a view whose data cell points at a copy",
+    "calls itself, which is not one of its accounts",
 ];
 
 fn base58(s: &str) -> [u8; 32] {
@@ -705,6 +706,22 @@ fn main() {
         a.log_reg(0);
         a.exit();
     }
+    next(&mut a); // calls itself, with mode 0: its address is in the transaction, but not among its accounts
+    a.movr(7, 9);
+    a.add(7, 1); // the program's address follows the instruction's one byte of data
+    a.stxdw(10, -256, 7);
+    a.put64(-248, 0);
+    a.put64(-240, 0);
+    a.put_place(-232, system); // one zero byte
+    a.put64(-224, 1);
+    a.movr(1, 10);
+    a.add(1, -256);
+    for k in 2..6 {
+        a.mov(k, 0);
+    }
+    a.call("sol_invoke_signed_c");
+    a.log_reg(0);
+    a.exit();
     assert_eq!(m, MODES.len());
 
     // jumps

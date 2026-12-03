@@ -1459,7 +1459,7 @@ def signerAddresses (p : Program) (mem : ByteArray) (input : Input) (st : State)
   return (st, derived)
 
 /-- The accounts a callee is given (Agave's `prepare_next_cpi_instruction`): each reference checked against
-what the caller holds or `derived` lets it sign for, the program called among the transaction's accounts,
+what the caller holds or `derived` lets it sign for, the program called among the caller's accounts,
 and a reference repeated with different rights given the union of them. The state comes back stopped at
 the first that fails. -/
 def calleeMetas (st : State) (call : Call) (callerMetas : Array Meta) (derived : Array ByteArray) : State × Array Meta := Id.run do
@@ -1481,8 +1481,9 @@ def calleeMetas (st : State) (call : Call) (callerMetas : Array Meta) (derived :
     if (wantSign && !maySign) || (wantWrite && held &&& 4 == 0) then
       return (st.stop privilegeEscalation (Base58.encode key), metas)
     metas := metas.push ⟨index, wantSign, wantWrite⟩
-  -- the program called must itself be among the transaction's accounts
-  if findAccount st.accounts call.programId == notFound then
+  -- the program called must be one of the caller's own accounts, not only the transaction's
+  let program := findAccount st.accounts call.programId
+  if program == notFound || rights callerMetas program == 0 then
     return (st.stop unknownProgram (Base58.encode call.programId), metas)
   let asked := metas
   metas := Array.emptyWithCapacity asked.size

@@ -169,36 +169,39 @@ calls itself through a register until the calls are too deep: InstructionError(0
 calls a system call that does not exist: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
   signature 123xhi8A5ZpX3WESDKb7MLRUSUnpJr15yJDvAvqTSX4Ce7b5C9AXTbYLbUrqcqM9RzuJGjq3uWQafG1ZYud1Y8n1
   payer 9999740000, alice 2000000000
-calls the system program with a true view of an account: InstructionError(0, InvalidInstructionData), fee 5000, 1204 units
+calls the system program with a true view of an account: InstructionError(0, InvalidInstructionData), fee 5000, 1205 units
   signature 3xB34bvUqAk9wEdZe4peJHqhCRez7A6PPrJbQnmATe2KGpMSH4VPdpvJh69yKojuMuGu7oUK6nxEGGnGA55tbxHj
   payer 9999735000, alice 2000000000
-calls the system program with a view whose key is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1065 units
+calls the system program with a view whose key is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1066 units
   signature 2t3ve2MHcxqeeEtmdKsup65FgynEcR5t9aYdm7Eb1yfeRynWzTC8gngboUhVJ5Fb3L8pfvKufq6htgSwUF934siX
   payer 9999730000, alice 2000000000
-calls the system program with a view whose owner is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1066 units
+calls the system program with a view whose owner is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1067 units
   signature 5H1kpbj56JqagKieAVAh5bYq3BEaF5A4BaWEV4DYpkAVntzX8nGXK9qx2k6jBtmRa5ASibaEQH31K3DCAEgK3VoQ
   payer 9999725000, alice 2000000000
-calls the system program with a view whose balance is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1061 units
+calls the system program with a view whose balance is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1062 units
   signature 4kx4MHxnPQwB1bpN72ndPBSzw4qo8wxcXwT7j8gFnCgFr77ZSG6T413B1tzPR9WBVw36tESNsmzPHw63X3MdxKtW
   payer 9999720000, alice 2000000000
-calls the system program with a view whose data is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1059 units
+calls the system program with a view whose data is a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1060 units
   signature 4Dm6fBxNbs4Ryv8QXijPveEJXwapgkqbphCqNn9F61qvuCqNj2YoKpJNJG8fbWGZVZDn7aqBmtQENM3e7Fz5U7Gv
   payer 9999715000, alice 2000000000
-calls the system program with a view that says the data is longer than it may grow: InstructionError(0, InvalidRealloc), fee 5000, 1059 units
+calls the system program with a view that says the data is longer than it may grow: InstructionError(0, InvalidRealloc), fee 5000, 1060 units
   signature SttFWSoYCNbDCVpfRwK6uQKk74Z16SNCiKj1hLB6vKEG2piuoD3uU5h5yg2r8bqJDwCpz2n3ejLBe3AfdMuCpky
   payer 9999710000, alice 2000000000
-calls the system program with its views in read-only memory: InstructionError(0, ProgramFailedToComplete), fee 5000, 1045 units
+calls the system program with its views in read-only memory: InstructionError(0, ProgramFailedToComplete), fee 5000, 1046 units
   signature 2mcAJNhhqGn4Uxc9feCYNENNTBQEjMGzP9f57vS35BSFivAQSYkwkcZmV7SKBmvLD3tM7QAtT8o99NE6Bh1ybWvb
   payer 9999705000, alice 2000000000
-calls the system program with its views in the instruction's data: InstructionError(0, ProgramFailedToComplete), fee 5000, 1047 units
+calls the system program with its views in the instruction's data: InstructionError(0, ProgramFailedToComplete), fee 5000, 1048 units
   signature 4omKVqyqDm4fGmJq7NaFSvrR8JqV9PfsNWyzb4LVwkMXvvvQGDeeFZZh6fSfNR4vM2hLsVV6rW653gj4X6c92Q9n
   payer 9999700000, alice 2000000000
-calls the system program from Rust with a true view of an account: InstructionError(0, InvalidInstructionData), fee 5000, 1235 units
+calls the system program from Rust with a true view of an account: InstructionError(0, InvalidInstructionData), fee 5000, 1236 units
   signature AWRfK21ywVwpKPc18fbvDshGe3BNvEDrBBpD26vJxDcVtUYSaXhe5bdmT4ivfEz5PjwfQQm2fXXYGgeNBspZeRp
   payer 9999695000, alice 2000000000
-calls the system program from Rust with a second view whose cells are at address 0: InstructionError(0, InvalidInstructionData), fee 5000, 1248 units
+calls the system program from Rust with a second view whose cells are at address 0: InstructionError(0, InvalidInstructionData), fee 5000, 1249 units
   signature 2GTHgprRL7SEhwKWhh5jdJehGcCnt5mFQAmSW2zYbtoAttn7vsaM2EWuPUfaqhmMBpWiU67ZvvqhFXqTiQmq9hVL
   payer 9999690000, alice 2000000000
-calls the system program from Rust with a view whose data cell points at a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1088 units
+calls the system program from Rust with a view whose data cell points at a copy: InstructionError(0, ProgramFailedToComplete), fee 5000, 1089 units
   signature 3cC8W2S3EjEvT4uPw7vkKisLAoEwt63NBcWsDHh29Fc2AXEQ8UBh5NG2imDJMWiFZrpnQqaNdanjiUxKtNtCEZd7
   payer 9999685000, alice 2000000000
+calls itself, which is not one of its accounts: InstructionError(0, MissingAccount), fee 5000, 1047 units
+  signature 3NZQ8esj9sczZrrYehDq6fogqDQM4AFJGNePwWGrVSPbboWsHGqwuBiiJn7TJeWXNgvuqTpKyB75RTtHr8NPpE1N
+  payer 9999680000, alice 2000000000
