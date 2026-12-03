@@ -59,13 +59,16 @@ start_node() {  # start_node EXTRA_ARGS...: the node, in the background, its log
   echo $! > "$RUN/node.pid"
 }
 
-stop_one() {  # stop_one NAME: ctrl-c, then wait up to two minutes (the executor saves its state)
+stop_one() {  # stop_one NAME: SIGTERM, then wait up to two minutes, then SIGKILL
+  # (not SIGINT: a script's background jobs start with SIGINT ignored, and leansol does not handle
+  # it, so it would never arrive. leansol handles no signal: SIGTERM ends it as ctrl-c would, and the
+  # executor's state is the one it last saved, which it does every few minutes.)
   alive "$1" || return 0
   local pid _
   pid=$(cat "$RUN/$1.pid")
-  kill -INT "$pid"
+  kill -TERM "$pid"
   for _ in $(seq 1 120); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-  if kill -0 "$pid" 2>/dev/null; then say "$1 did not stop in 2 minutes: SIGTERM"; kill -TERM "$pid"; fi
+  if kill -0 "$pid" 2>/dev/null; then say "$1 did not stop in 2 minutes: SIGKILL"; kill -KILL "$pid"; fi
 }
 
 stop_all() {
