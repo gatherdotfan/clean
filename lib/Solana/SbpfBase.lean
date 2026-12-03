@@ -1009,8 +1009,9 @@ def parseWith (image : ByteArray) (registry : Option (Array UInt64)) : Program :
       let off := min (Wire.u64 image (h + 24)).toNat elf.size
       let size := min (Wire.u64 image (h + 32)).toNat elf.size
       memory := elf.copySlice off memory (min (Wire.u64 image (h + 16)).toNat elf.size) size
-  -- (the instructions run are those of .text in the file; memory holds a copy at .text's address)
-  let code := instructionWords elf text.off count
+  -- the instructions run are those of the copy of .text in memory (`get_text_bytes`), which a section
+  -- loaded after it may overlap
+  let code := instructionWords memory (min text.addr.toNat elf.size) count
   return ⟨memory, min text.addr.toNat elf.size, count, 0, memory.size, entry.toNat, syscalls.toArray, calls.toArray, "",
     32768, version.toNat, 0, programStart + text.addr, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
 

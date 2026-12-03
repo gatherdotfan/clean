@@ -309,3 +309,4 @@ run .text ending at the length of the file: success, fee 5000, 3 units
   signature 3dwp3Utnq9FufFVEiBsb9tCHuumrfUgLEUdzzAFior6yNxKGyf5AuVYRBMbsE19KVgdhmhDpeiGuSScMf8XuVd9
   payer 999984674560, alice 2000000000
 load .text ending past the length of the file: refused
+load v1: .rodata placed over .text: refused
