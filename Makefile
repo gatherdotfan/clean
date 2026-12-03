@@ -111,6 +111,7 @@ oracle:
 	build/oracle-next/release/oracle-next memory $(P)/memory_probe.so | diff - tests/expected/memory.txt
 	build/oracle-next/release/oracle-next vote | diff - tests/expected/vote.txt
 	build/oracle-next/release/oracle-next zkproof tests/zkproofs.bin | diff - tests/expected/zkproof.txt
+	build/oracle-next/release/oracle-next syscalls $(P)/syscall_probe.so | diff - tests/expected/syscalls.txt
 	@echo "Agave's runtime and the Lean virtual machine agree on every scenario"
 
 # Optional: have the official Lean toolchain type-check every Lean file here

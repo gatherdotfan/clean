@@ -9,7 +9,7 @@ reason of its own: logs that are not UTF-8, too many seeds or too long a seed,
 fields of data, buffers that overlap, pointers that are not aligned, the memory
 below and between the read-only sections, and calls into the loaders or with
 too much data. `oracle syscalls` runs the same transactions on Agave; the two
-reports must be the same, line for line. -/
+reports must be the same, line for line. `make oracle` checks it against Agave 4.3. -/
 
 def key (name : String) : ByteArray := Sha256.hash name.toUTF8
 
