@@ -16,6 +16,12 @@ use std::collections::BTreeMap;
 
 const RO: u64 = 0x1_0000_0000; // where the read-only sections are, in a program's address space
 const HEAP: u64 = 0x3_0000_0000;
+const INPUT: u64 = 0x4_0000_0000;
+// the modes from this one on are given two accounts: alice (writable, not a signer, no data), then the
+// system program. In the input alice's key is at 16, her owner at 48, her balance at 80, her data at 96;
+// the system program's record starts at 10344.
+const FIRST_WITH_ACCOUNT: usize = 52;
+const SECOND_ACCOUNT: u64 = 10344;
 
 // what each mode does, in order; the oracle and the Lean test print these
 pub const MODES: &[&str] = &[
@@ -71,6 +77,17 @@ pub const MODES: &[&str] = &[
     "calls through a register to an address outside the code",
     "calls itself through a register until the calls are too deep",
     "calls a system call that does not exist",
+    "calls the system program with a true view of an account",
+    "calls the system program with a view whose key is a copy",
+    "calls the system program with a view whose owner is a copy",
+    "calls the system program with a view whose balance is a copy",
+    "calls the system program with a view whose data is a copy",
+    "calls the system program with a view that says the data is longer than it may grow",
+    "calls the system program with its views in read-only memory",
+    "calls the system program with its views in the instruction's data",
+    "calls the system program from Rust with a true view of an account",
+    "calls the system program from Rust with a second view whose cells are at address 0",
+    "calls the system program from Rust with a view whose data cell points at a copy",
 ];
 
 fn base58(s: &str) -> [u8; 32] {
@@ -142,6 +159,33 @@ impl Asm {
         self.rodata.extend_from_slice(bytes);
         Place::Rodata(at)
     }
+    fn ldxdw(&mut self, dst: u8, src: u8, off: i16) {
+        self.put(insn(0x79, dst, src, off, 0));
+    }
+    /// stores a 64-bit value at r10 + `at`
+    fn put64(&mut self, at: i16, v: u64) {
+        self.lddw(7, v);
+        self.stxdw(10, at, 7);
+    }
+    /// stores the address r10 + `off` at r10 + `at`
+    fn put_stack(&mut self, at: i16, off: i32) {
+        self.movr(7, 10);
+        self.add(7, off);
+        self.stxdw(10, at, 7);
+    }
+    /// stores the address of `place` at r10 + `at`
+    fn put_place(&mut self, at: i16, place: Place) {
+        self.addr(7, place);
+        self.stxdw(10, at, 7);
+    }
+    /// copies `words` words from the address `from` to r10 + `to`
+    fn copy(&mut self, from: u64, to: i16, words: i16) {
+        self.lddw(8, from);
+        for k in 0..words {
+            self.ldxdw(9, 8, 8 * k);
+            self.stxdw(10, to + 8 * k, 9);
+        }
+    }
     fn ldxb(&mut self, dst: u8, src: u8, off: i16) {
         self.put(insn(0x71, dst, src, off, 0));
     }
@@ -199,6 +243,19 @@ fn main() {
     // r1 points at the input: no accounts, so the data's length is at 8 and its first byte at 16
     a.ldxb(6, 1, 16);
     for m in 0..MODES.len() {
+        a.jeq(6, m as i32, &format!("mode{m}"));
+    }
+    // with an account before the data (alice, who has none), the mode is past her: none of the numbers
+    // above matched the first byte of her key, which is where the mode is without accounts
+    // after alice comes the system program (the callee, which must be among the caller's accounts), whose
+    // record's length depends on its data's: r9 = the instruction's data, past both
+    a.ldxdw(9, 1, (SECOND_ACCOUNT + 80) as i16);
+    a.add(9, 10343);
+    a.put(insn(0x57, 9, 0, 0, -8));
+    a.add(9, (SECOND_ACCOUNT + 8) as i32);
+    a.put(insn(0x0f, 9, 1, 0, 0));
+    a.ldxb(6, 9, 0);
+    for m in FIRST_WITH_ACCOUNT..MODES.len() {
         a.jeq(6, m as i32, &format!("mode{m}"));
     }
     a.log(b"no such mode");
@@ -520,6 +577,134 @@ fn main() {
     a.call("sol_no_such_call");
     a.log(b"after");
     a.exit();
+    // calls to the system program with alice's account view: Agave checks that each view names the
+    // account's own key, owner, balance and data where it laid them out in the input
+    // (these are modes FIRST_WITH_ACCOUNT and on)
+    let (key, owner, balance, data) = (INPUT + 16, INPUT + 80 - 32, INPUT + 80, INPUT + 96);
+    let view = |key: u64, balance: u64, len: u64, data: u64, owner: u64| {
+        let mut v = vec![];
+        for w in [key, balance, len, data, owner, 0, 0x100] {
+            v.extend_from_slice(&w.to_le_bytes());
+        }
+        v
+    };
+    let ro_view = a.ro(&view(key, balance, 0, data, owner));
+    // a C instruction at r10 - 256 for the system program, with alice writable (a SolAccountMeta at
+    // r10 - 320) and no data; the views at `views`, `count` of them
+    let c_call = |a: &mut Asm, views: Option<Place>, views_at: u64| {
+        a.put_place(-256, system);
+        a.put_stack(-248, -320);
+        a.put64(-240, 1);
+        a.put_place(-232, system);
+        a.put64(-224, 0);
+        a.put64(-320, key);
+        a.put64(-312, 1); // writable, not a signer
+        a.movr(1, 10);
+        a.add(1, -256);
+        match views {
+            Some(p) => a.addr(2, p),
+            None if views_at != 0 => {
+                // in the instruction's data, 8 bytes in
+                a.movr(2, 9);
+                a.add(2, 8);
+            }
+            None => {
+                a.movr(2, 10);
+                a.add(2, -512);
+            }
+        }
+        a.mov(3, 1);
+        a.mov(4, 0);
+        a.mov(5, 0);
+        a.call("sol_invoke_signed_c");
+        a.log_reg(0);
+        a.exit();
+    };
+    // a C view at r10 - 512, one of its addresses (or its length) changed
+    for change in 0..6 {
+        next(&mut a);
+        let mut fields = [key, balance, 0, data, owner];
+        match change {
+            1 => {
+                a.copy(key, -600, 4);
+                fields[0] = 0;
+            }
+            2 => {
+                a.copy(owner, -600, 4);
+                fields[4] = 0;
+            }
+            3 => {
+                a.copy(balance, -600, 1);
+                fields[1] = 0;
+            }
+            4 => fields[3] = 0,
+            5 => fields[2] = 10241,
+            _ => {}
+        }
+        for (k, f) in fields.iter().enumerate() {
+            let at = -512 + 8 * k as i16;
+            if *f == 0 && k != 2 {
+                a.put_stack(at, -600);
+            } else {
+                a.put64(at, *f);
+            }
+        }
+        a.put64(-472, 0);
+        a.put64(-464, 0x100);
+        c_call(&mut a, None, 0);
+    }
+    next(&mut a); // the views in read-only memory: where the length is kept cannot be written
+    c_call(&mut a, Some(ro_view), 0);
+    next(&mut a); // the views in the instruction's data, which is in the input
+    c_call(&mut a, None, 1);
+    // Rust: a StableInstruction at r10 - 256 (accounts, data, program id), alice's AccountMeta at r10 - 360,
+    // AccountInfos at r10 - 512, the balance's Rc box at r10 - 600, the data's at r10 - 640
+    for case in 0..3 {
+        next(&mut a);
+        a.put_stack(-256, -360);
+        a.put64(-248, 1);
+        a.put64(-240, 1);
+        a.put_place(-232, system);
+        a.put64(-224, 0);
+        a.put64(-216, 0);
+        for k in 0..4 {
+            a.put64(-208 + 8 * k, 0); // the system program's address: zeros
+        }
+        a.copy(key, -360, 4);
+        a.put64(-328, 0x100); // not a signer, writable
+        a.put64(-512, key);
+        a.put_stack(-504, -600);
+        a.put_stack(-496, -640);
+        a.put64(-488, owner);
+        a.put64(-480, 0);
+        a.put64(-472, 0x100);
+        a.put64(-576, balance); // the balance cell: the address of the balance
+        if case == 2 {
+            a.put_stack(-616, -700); // the data cell: the address of the data, here a copy
+        } else {
+            a.put64(-616, data);
+        }
+        a.put64(-608, 0); // and its length
+        if case == 1 {
+            // a second view, of the probe's own address, its cells at address 0
+            a.put_place(-464, program_id);
+            a.put64(-456, 0);
+            a.put64(-448, 0);
+            a.put_place(-440, program_id);
+            a.put64(-432, 0);
+            a.put64(-424, 0);
+        }
+        a.movr(1, 10);
+        a.add(1, -256);
+        a.movr(2, 10);
+        a.add(2, -512);
+        a.mov(3, if case == 1 { 2 } else { 1 });
+        a.mov(4, 0);
+        a.mov(5, 0);
+        a.call("sol_invoke_signed_rust");
+        a.log_reg(0);
+        a.exit();
+    }
     assert_eq!(m, MODES.len());
 
     // jumps

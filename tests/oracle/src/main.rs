@@ -366,6 +366,7 @@ fn transaction(probe_so: &str, counter_so: &str) {
 /// system calls' limits, of buffers that overlap, of pointers that are not aligned, of the memory below
 /// and between a program's read-only sections, and of calls into programs that may not be called.
 fn syscalls(file: &str) {
+    const INPUT: u64 = 0x4_0000_0000;
     const MODES: &[&str] = &[
         "logs a message", "logs bytes that are not UTF-8", "logs UTF-8 of two and three bytes",
         "derives an address from 16 seeds", "derives an address from 17 seeds", "derives an address from a seed of 33 bytes",
@@ -405,6 +406,17 @@ fn syscalls(file: &str) {
         "calls through a register to an address outside the code",
         "calls itself through a register until the calls are too deep",
         "calls a system call that does not exist",
+        "calls the system program with a true view of an account",
+        "calls the system program with a view whose key is a copy",
+        "calls the system program with a view whose owner is a copy",
+        "calls the system program with a view whose balance is a copy",
+        "calls the system program with a view whose data is a copy",
+        "calls the system program with a view that says the data is longer than it may grow",
+        "calls the system program with its views in read-only memory",
+        "calls the system program with its views in the instruction's data",
+        "calls the system program from Rust with a true view of an account",
+        "calls the system program from Rust with a second view whose cells are at address 0",
+        "calls the system program from Rust with a view whose data cell points at a copy",
     ];
     let probe = Address::new_from_array(hash("syscall probe"));
     let mut svm = LiteSVM::new();
@@ -416,8 +428,22 @@ fn syscalls(file: &str) {
     svm.set_account(alice.pubkey(), wallet(2_000_000_000)).unwrap();
     println!("blockhash {}", svm.latest_blockhash());
     let mut chain = Chain { svm, payer, alice };
+    // from mode 52 the probe is given alice, writable, and the system program; mode 59 also carries an account view of her in its data
+    let alice_key = chain.alice.pubkey();
     for (mode, does) in MODES.iter().enumerate() {
-        chain.run(does, &[Instruction { program_id: probe, accounts: vec![], data: vec![mode as u8] }]);
+        let accounts = if mode >= 52 {
+            vec![AccountMeta::new(alice_key, false), AccountMeta::new_readonly(SYSTEM, false)]
+        } else {
+            vec![]
+        };
+        let mut data = vec![mode as u8];
+        if mode == 59 {
+            data.extend_from_slice(&[0; 7]);
+            for word in [INPUT + 16, INPUT + 80, 0, INPUT + 96, INPUT + 48, 0, 0x100] {
+                data.extend_from_slice(&u64::to_le_bytes(word));
+            }
+        }
+        chain.run(does, &[Instruction { program_id: probe, accounts, data }]);
     }
 }
 

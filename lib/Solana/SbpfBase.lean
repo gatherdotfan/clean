@@ -1298,18 +1298,7 @@ def readCall (p : Program) (mem : ByteArray) (input : Input) (addr : UInt64) (ru
       return some ⟨programId, refs, data⟩
     | _, _ => return none
 
-/-- The caller's view of an account: where in its memory the balance, the
-owner and the data live, and where it keeps the data's length. -/
-structure Info where
-  key : ByteArray
-  lamportsAddr : UInt64
-  dataLen : UInt64
-  dataAddr : UInt64
-  ownerAddr : UInt64
-  lenAddr : UInt64
-  deriving Inhabited
-
-/-- Reads the caller's account views.
+/-- An account view as the caller wrote it, before the runtime has looked past its key.
 
 * C (`SolAccountInfo`, 56 bytes): addresses of the key and the balance, the
   data's length and address, the address of the owner.
@@ -1319,38 +1308,253 @@ structure Info where
   the cell's borrow flag; what the cell holds starts 24 bytes in. So the
   balance is reached through two pointers, and the data's address and length
   sit in the caller's heap, where a resize has to be written back. -/
-def readInfos (p : Program) (mem : ByteArray) (input : Input) (addr count : UInt64) (rust : Bool) : Option (Array Info) := Id.run do
-  if count > 255 || (count > 0 && !(p.aligned addr 8)) then
-    return none
-  let mut out : Array Info := Array.emptyWithCapacity count.toNat
-  for i in [0:count.toNat] do
-    if rust then
-      match readBytes p mem input (addr + 48 * i.toUInt64) 48 with
-      | none => return none
-      | some raw =>
-        let cell := Wire.u64 raw 16 + 24
-        match readBytes p mem input (Wire.u64 raw 0) 32, readBytes p mem input (Wire.u64 raw 8 + 24) 8,
-            readBytes p mem input cell 16 with
-        | some key, some balance, some slice =>
-          out := out.push ⟨key, Wire.u64 balance 0, Wire.u64 slice 8, Wire.u64 slice 0, Wire.u64 raw 24, cell + 8⟩
-        | _, _, _ => return none
-    else
-      let view := addr + 56 * i.toUInt64
-      match readBytes p mem input view 56 with
-      | none => return none
-      | some raw =>
-        match readBytes p mem input (Wire.u64 raw 0) 32 with
-        | none => return none
-        | some key => out := out.push ⟨key, Wire.u64 raw 8, Wire.u64 raw 16, Wire.u64 raw 24, Wire.u64 raw 32, view + 16⟩
-  return some out
+structure View where
+  key : ByteArray
+  keyAddr : UInt64
+  ownerAddr : UInt64
+  /-- where the view itself is -/
+  at_ : UInt64
+  /-- C: the balance's address. Rust: the `Rc` box of the cell that holds it. -/
+  lamports : UInt64
+  /-- C: the data's address. Rust: the `Rc` box of the cell that holds the data's address and length. -/
+  data : UInt64
+  deriving Inhabited
 
-/-- The caller's view of the account with address `key`, if it has one. -/
-def findInfo (infos : Array Info) (key : ByteArray) : Option Info := Id.run do
-  for hi : i in [0:infos.size] do
-    let info := infos[i]'(hi.upper)
-    if info.key == key then
-      return some info
+/-- Reads the caller's account views as Agave does before it looks at any one account
+(`translate_account_infos`): the array, which may not reach into the input (where a callee could change
+it) and holds at most 255 views; then every view's key. 0 and the views; 1 if the array is refused (before
+the runtime charges for it); 2 if a key is not readable (after). -/
+def readViews (p : Program) (mem : ByteArray) (input : Input) (addr count : UInt64) (rust : Bool) : UInt64 × Array View := Id.run do
+  let size : UInt64 := if rust then 48 else 56
+  if count > 0x1000000 || addr >= inputStart || count * size >= inputStart - addr then
+    return (1, #[])
+  if count > 0 && !(p.aligned addr 8) then
+    return (1, #[])
+  match readBytes p mem input addr (count * size) with
+  | none => return (1, #[])
+  | some raw =>
+    if count > 255 then
+      return (1, #[])
+    let mut out : Array View := Array.emptyWithCapacity count.toNat
+    for i in [0:count.toNat] do
+      let o := size.toNat * i
+      let keyAddr := Wire.u64 raw o
+      match readBytes p mem input keyAddr 32 with
+      | none => return (2, #[])
+      | some key =>
+        out := out.push (if rust then ⟨key, keyAddr, Wire.u64 raw (o + 24), addr + size * i.toUInt64, Wire.u64 raw (o + 8), Wire.u64 raw (o + 16)⟩
+          else ⟨key, keyAddr, Wire.u64 raw (o + 32), addr + size * i.toUInt64, Wire.u64 raw (o + 8), Wire.u64 raw (o + 24)⟩)
+    return (0, out)
+
+/-- The first of the caller's views of the account with address `key`, if it has one. -/
+def findView (views : Array View) (key : ByteArray) : Option View := Id.run do
+  for hi : i in [0:views.size] do
+    let v := views[i]'(hi.upper)
+    if v.key == key then
+      return some v
   return none
+
+/-- The caller's view of an account once the runtime has checked it: where in its memory the balance,
+the owner and the data live, the data's length, and where it keeps that length. -/
+structure Info where
+  key : ByteArray
+  lamportsAddr : UInt64
+  dataLen : UInt64
+  dataAddr : UInt64
+  ownerAddr : UInt64
+  lenAddr : UInt64
+  deriving Inhabited
+
+/-- No view: for an account that needs none. -/
+def Info.none : Info := ⟨ByteArray.empty, 0, 0, 0, 0, 0⟩
+
+/-- Where the runtime laid out the transaction's account `index` in the input of a caller given the
+accounts `callerMetas` (Agave's `SerializedAccountMetadata`): the addresses of its key, owner, balance and
+data. `original` is how long its data was when the caller started. -/
+def placeIn (input : Input) (callerMetas : Array Meta) (index original : Nat) (packed : Bool) : Option (UInt64 × UInt64 × UInt64 × UInt64) := Id.run do
+  let mut k := 0
+  for hi : i in [0:callerMetas.size] do
+    if !(isRepeat callerMetas i) then
+      if (callerMetas[i]'(hi.upper)).index == index then
+        if h : 4 * k < input.zones.size then
+          let data := inputStart + input.zones[4 * k]'h
+          return if packed then some (data - 48, data + original.toUInt64, data - 16, data)
+            else some (data - 80, data - 48, data - 16, data)
+        return none
+      k := k + 1
+  return none
+
+/-- Agave's check of the view `v` of an account it laid out at `keyAt`, `ownerAt`, `lamportsAt`,
+`dataAt` (`CallerAccount::from_account_info` and `from_sol_account_info`, with
+`syscall_parameter_address_restrictions`): the view must name the account's own key, owner, balance and data
+in the input; the cells of a Rust view, and where the length is kept, may not be in the input; the data may
+not be longer than the account may grow to (`room`). 0 and the view resolved; 1 if an address is wrong
+(`InvalidPointer`), 2 if memory is not there to read or write, 3 if the data is too long (`InvalidRealloc`). -/
+def resolveView (p : Program) (mem : ByteArray) (plain : Input) (v : View) (rust : Bool)
+    (keyAt ownerAt lamportsAt dataAt : UInt64) (room : Nat) : UInt64 × Info := Id.run do
+  if v.keyAddr != keyAt || v.ownerAddr != ownerAt then
+    return (1, Info.none)
+  let mut lenAddr := v.at_ + 16
+  if rust then
+    let cell := v.lamports + 24
+    if !(p.aligned cell 8) then
+      return (2, Info.none)
+    match readBytes p mem plain cell 8 with
+    | none => return (2, Info.none)
+    | some balance =>
+      if cell >= inputStart || Wire.u64 balance 0 != lamportsAt then
+        return (1, Info.none)
+  else if v.lamports != lamportsAt || v.data != dataAt then
+    return (1, Info.none)
+  if !(p.aligned lamportsAt 8) || !(Wire.ok (writable p plain lamportsAt 8)) || !(Wire.ok (writable p plain ownerAt 32)) then
+    return (2, Info.none)
+  if rust then
+    let cell := v.data + 24
+    if cell >= inputStart then
+      return (1, Info.none)
+    if !(p.aligned cell 8) then
+      return (2, Info.none)
+    match readBytes p mem plain cell 16 with
+    | none => return (2, Info.none)
+    | some slice =>
+      if Wire.u64 slice 0 != dataAt then
+        return (1, Info.none)
+    lenAddr := cell + 8
+  if lenAddr >= inputStart then
+    return (1, Info.none)
+  if !(Wire.ok (writable p plain lenAddr 8)) then
+    return (2, Info.none)
+  match readBytes p mem plain lenAddr 8 with
+  | none => return (2, Info.none)
+  | some raw =>
+    let len := Wire.u64 raw 0
+    if len > room.toUInt64 then
+      return (3, Info.none)
+    if !(Wire.ok (writable p plain dataAt len)) then
+      return (2, Info.none)
+    return (0, ⟨v.key, lamportsAt, len, dataAt, ownerAt, lenAddr⟩)
+
+/-- The addresses a caller can sign for because it derives them from seeds (Agave's `translate_signers`):
+`seedsLen` signers at `seedsAddr`, each an array of seeds. The state comes back stopped if they cannot be
+read or derive nothing. -/
+def signerAddresses (p : Program) (mem : ByteArray) (input : Input) (st : State) (callerId : ByteArray)
+    (seedsAddr seedsLen : UInt64) : State × Array ByteArray := Id.run do
+  let mut derived : Array ByteArray := Array.emptyWithCapacity 2
+  if seedsLen > 0 && !(p.aligned seedsAddr 8) then
+    return (st.stop runtimeError "ProgramFailedToComplete", derived)
+  if seedsLen > 16 then
+    return (st.stop invalidSeeds "too many signers", derived)
+  for i in [0:seedsLen.toNat] do
+    match readBytes p mem input (seedsAddr + 16 * i.toUInt64) 16 with
+    | none => return (st.stop accessViolation "signer seeds are not readable", derived)
+    | some pair =>
+      if Wire.u64 pair 8 > 0 && !(p.aligned (Wire.u64 pair 0) 8) then
+        return (st.stop runtimeError "ProgramFailedToComplete", derived)
+      match readSlices p mem input (Wire.u64 pair 0) (Wire.u64 pair 8) with
+      | none => return (st.stop accessViolation "signer seeds are not readable", derived)
+      | some seeds =>
+        match createProgramAddress seeds callerId with
+        | none => return (st.stop invalidSeeds "", derived)
+        | some address => derived := derived.push address
+  return (st, derived)
+
+/-- The accounts a callee is given (Agave's `prepare_next_cpi_instruction`): each reference checked against
+what the caller holds or `derived` lets it sign for, the program called among the transaction's accounts,
+and a reference repeated with different rights given the union of them. The state comes back stopped at
+the first that fails. -/
+def calleeMetas (st : State) (call : Call) (callerMetas : Array Meta) (derived : Array ByteArray) : State × Array Meta := Id.run do
+  let mut metas : Array Meta := Array.emptyWithCapacity call.refs.size
+  for ref in call.refs do
+    let (key, flags) := ref
+    let index := findAccount st.accounts key
+    if index == notFound then
+      return (st.stop missingAccount (Base58.encode key), metas)
+    let held := rights callerMetas index
+    let mut maySign := held &&& 2 != 0
+    for d in derived do
+      if d == key then
+        maySign := true
+    let wantSign := flags &&& 2 != 0
+    let wantWrite := flags &&& 4 != 0
+    if held == 0 then
+      return (st.stop missingAccount (Base58.encode key), metas)
+    if (wantSign && !maySign) || (wantWrite && held &&& 4 == 0) then
+      return (st.stop privilegeEscalation (Base58.encode key), metas)
+    metas := metas.push ⟨index, wantSign, wantWrite⟩
+  -- the program called must itself be among the transaction's accounts
+  if findAccount st.accounts call.programId == notFound then
+    return (st.stop unknownProgram (Base58.encode call.programId), metas)
+  let asked := metas
+  metas := Array.emptyWithCapacity asked.size
+  for mt in asked do
+    let r := rights asked mt.index
+    metas := metas.push ⟨mt.index, r &&& 2 != 0, r &&& 4 != 0⟩
+  return (st, metas)
+
+/-- The view of each account a callee is given, checked against the account (Agave's
+`translate_accounts_common`): one for each of `metas`, `Info.none` for a repeat or a program, charging
+for each as Agave does. The state comes back stopped if a view is refused or the budget runs out. -/
+def checkViews (p : Program) (mem : ByteArray) (input plain : Input) (st0 : State) (budget : UInt64)
+    (views : Array View) (metas callerMetas : Array Meta) (entry : Array Account) (rust : Bool) : State × Array Info := Id.run do
+  let mut st := st0
+  let mut infos : Array Info := Array.emptyWithCapacity metas.size
+  for hi : i in [0:metas.size] do
+    let index := (metas[i]'(hi.upper)).index
+    let account := accountOf st.accounts index
+    if isRepeat metas i then
+      infos := infos.push Info.none
+    else if account.executable then
+      st := st.charge (account.data.size.toUInt64 / 250)
+      if st.units > budget then
+        return ({ st with units := budget, status := meterExceeded }, infos)
+      infos := infos.push Info.none
+    else
+      match findView views account.key with
+      | none => return (st.stop missingAccount (Base58.encode account.key), infos)
+      | some v =>
+        let original := (accountOf entry index).data.size
+        match placeIn input callerMetas index original p.packed with
+        | none => return (st.stop missingAccount (Base58.encode account.key), infos)
+        | some (keyAt, ownerAt, lamportsAt, dataAt) =>
+          let (why, info) := resolveView p mem plain v rust keyAt ownerAt lamportsAt dataAt
+            (if p.packed then original else original + maxGrowth)
+          if why == 3 then
+            return (st.stop invalidRealloc "", infos)
+          if why == 1 then
+            return (st.stop runtimeError "ProgramFailedToComplete", infos)
+          if why != 0 then
+            return (st.stop accessViolation "an account view points outside the caller's memory", infos)
+          st := st.charge (info.dataLen / 250)
+          if st.units > budget then
+            return ({ st with units := budget, status := meterExceeded }, infos)
+          infos := infos.push info
+  return (st, infos)
+
+/-- The caller may have changed its accounts since it started: the account store brought up to date from
+the views `infos` (Agave's `update_callee_account`), or stopped at a change the rules forbid. -/
+def syncViews (p : Program) (mem : ByteArray) (plain : Input) (st0 : State) (callerId : ByteArray)
+    (metas callerMetas : Array Meta) (infos : Array Info) : State := Id.run do
+  let mut st := st0
+  for hi : i in [0:metas.size] do
+    let index := (metas[i]'(hi.upper)).index
+    if ha : !(isRepeat metas i) ∧ index < st.accounts.size ∧ i < infos.size then
+      let account := st.accounts[index]'(ha.2.1)
+      let info := infos[i]'(ha.2.2)
+      -- Usually the caller has changed nothing since the account was last brought up to date, and
+      -- its view holds exactly what the account does: seen by comparing in place, nothing copied.
+      if !account.executable && !(info.dataLen == account.data.size.toUInt64 && account.owner.size == 32
+          && holds p mem plain info.lamportsAddr (Wire.putU64 (ByteArray.emptyWithCapacity 8) account.lamports)
+          && holds p mem plain info.ownerAddr account.owner && holds p mem plain info.dataAddr account.data) then
+        match readBytes p mem plain info.lamportsAddr 8, readBytes p mem plain info.ownerAddr 32,
+            readBytes p mem plain info.dataAddr info.dataLen with
+        | some balance, some owner, some data =>
+          let lamports := Wire.u64 balance 0
+          let why := changeError callerId (rights callerMetas index &&& 4 != 0) account lamports owner data
+          if why != "" then
+            return st.stop accountRule why
+          st := { st with accounts := st.accounts.set index { account with lamports := lamports, owner := owner, data := data } ha.2.1 }
+        | _, _, _ => return st.stop accessViolation "an account view points outside the caller's memory"
+  return st
 
 -- ---------------------------------------------------------------- the input
 --

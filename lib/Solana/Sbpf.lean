@@ -145,106 +145,61 @@ when `rust` is set: the same call with differently laid out arguments). `st` and
 the caller's; the result is the state after the callee ran (at `depth`) and the caller's
 memory with the callee's changes written back.
 
-The steps mirror Agave's: charge for the call; read the instruction, the
-caller's account views and its signer seeds; check that every right the
-callee is given is one the caller has (or that a seed-derived address
-provides); copy the caller's pending changes into the account store; run the
-callee; copy what the callee changed back into the caller's memory. -/
+The steps mirror Agave's (`cpi_common`, with the address restrictions mainnet has on): charge for the
+call; read the instruction and the signer seeds; refuse callees no program may call; check that every
+right the callee is given is one the caller has (or that a seed-derived address provides); read the
+caller's account views, then check the view of each account the callee is given against where the runtime
+put that account; copy the caller's pending changes into the account store; run the callee; copy what the
+callee changed back into the caller's memory. Charges are checked against the budget where Agave makes
+them. -/
 partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMetas : Array Meta)
     (entry : Array Account) (p : Program) (mem0 : ByteArray) (input0 : Input)
     (callAddr infosAddr infosLen seedsAddr seedsLen : UInt64) (depth : Nat) (rust : Bool) : State × ByteArray × Input := Id.run do
   let mut st := st0.charge 946
   let mut mem := mem0
   let mut input := input0
+  if st.units > m.budget then
+    return ({ st with units := m.budget, status := meterExceeded }, mem, input)
   -- (the accounts' own bytes are read and written as the runtime does it, whatever of them the program may reach)
   let plain := input0.plain
-  match readCall p mem input callAddr rust, readInfos p mem input infosAddr infosLen rust with
-  | some call, some infos =>
+  match readCall p mem input callAddr rust with
+  | none => return (st.stop accessViolation "the instruction of the call is not readable", mem, input)
+  | some call =>
     -- Agave's limit on an instruction one program sends another: at most 10 KiB of data
     if call.data.size > 10240 then
       return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
-    st := st.charge (call.data.size.toUInt64 / 250 + call.refs.size.toUInt64 * 34 / 250 + infos.size.toUInt64 * 80 / 250)
+    st := st.charge (call.data.size.toUInt64 / 250 + call.refs.size.toUInt64 * 34 / 250)
+    if st.units > m.budget then
+      return ({ st with units := m.budget, status := meterExceeded }, mem, input)
     -- addresses the caller can sign for because it derived them from seeds
-    let mut derived : Array ByteArray := Array.emptyWithCapacity 2
-    if seedsLen > 0 && !(p.aligned seedsAddr 8) then
-      return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
-    if seedsLen > 16 then
-      return (st.stop invalidSeeds "too many signers", mem, input)
-    for i in [0:seedsLen.toNat] do
-      match readBytes p mem input (seedsAddr + 16 * i.toUInt64) 16 with
-      | none => return (st.stop accessViolation "signer seeds are not readable", mem, input)
-      | some pair =>
-        if Wire.u64 pair 8 > 0 && !(p.aligned (Wire.u64 pair 0) 8) then
-          return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
-        match readSlices p mem input (Wire.u64 pair 0) (Wire.u64 pair 8) with
-        | none => return (st.stop accessViolation "signer seeds are not readable", mem, input)
-        | some seeds =>
-          match createProgramAddress seeds callerId with
-          | none => return (st.stop invalidSeeds "", mem, input)
-          | some address => derived := derived.push address
+    let (signed, derived) := signerAddresses p mem input st callerId seedsAddr seedsLen
+    if signed.status != finished then
+      return (signed, mem, input)
     -- some programs may not be called from a program at all (a system call error: the budget is kept)
     if !(mayInvoke call.programId call.data) then
       return (st.stop runtimeError "ProgramFailedToComplete", mem, input)
     -- the callee's account references, each checked against what the caller holds
-    let mut metas : Array Meta := Array.emptyWithCapacity call.refs.size
-    for ref in call.refs do
-      let (key, flags) := ref
-      let index := findAccount st.accounts key
-      if index == notFound then
-        return (st.stop missingAccount (Base58.encode key), mem, input)
-      let held := rights callerMetas index
-      let mut maySign := held &&& 2 != 0
-      for d in derived do
-        if d == key then
-          maySign := true
-      let wantSign := flags &&& 2 != 0
-      let wantWrite := flags &&& 4 != 0
-      if held == 0 then
-        return (st.stop missingAccount (Base58.encode key), mem, input)
-      if (wantSign && !maySign) || (wantWrite && held &&& 4 == 0) then
-        return (st.stop privilegeEscalation (Base58.encode key), mem, input)
-      metas := metas.push ⟨index, wantSign, wantWrite⟩
-    -- the program called must itself be among the transaction's accounts
-    if findAccount st.accounts call.programId == notFound then
-      return (st.stop unknownProgram (Base58.encode call.programId), mem, input)
-    -- a reference repeated with different rights gets the union of them
-    let asked := metas
-    metas := Array.emptyWithCapacity asked.size
-    for mt in asked do
-      let r := rights asked mt.index
-      metas := metas.push ⟨mt.index, r &&& 2 != 0, r &&& 4 != 0⟩
-    -- the caller may have changed accounts since it started: bring the store up to date
-    for hi : i in [0:metas.size] do
-      let index := (metas[i]'(hi.upper)).index
-      if ha : !(isRepeat metas i) ∧ index < st.accounts.size then
-        let account := st.accounts[index]'(ha.2)
-        if account.executable then
-          st := st.charge (account.data.size.toUInt64 / 250)
-        else
-          match findInfo infos account.key with
-          | none => return (st.stop missingAccount (Base58.encode account.key), mem, input)
-          | some info =>
-            st := { st with units := st.units + info.dataLen / 250 }
-            -- Usually the caller has changed nothing since the account was last brought up to date, and
-            -- its view holds exactly what the account does: seen by comparing in place, nothing copied.
-            if info.dataLen == account.data.size.toUInt64 && account.owner.size == 32
-                && holds p mem plain info.lamportsAddr (Wire.putU64 (ByteArray.emptyWithCapacity 8) account.lamports)
-                && holds p mem plain info.ownerAddr account.owner && holds p mem plain info.dataAddr account.data then
-              if account.data.size > (accountOf entry index).data.size + maxGrowth then
-                return (st.stop invalidRealloc "", mem, input)
-            else match readBytes p mem plain info.lamportsAddr 8, readBytes p mem plain info.ownerAddr 32,
-                readBytes p mem plain info.dataAddr info.dataLen with
-            | some balance, some owner, some data =>
-              let lamports := Wire.u64 balance 0
-              let why := changeError callerId (rights callerMetas index &&& 4 != 0) account lamports owner data
-              if why != "" then
-                return (st.stop accountRule why, mem, input)
-              if data.size > (accountOf entry index).data.size + maxGrowth then
-                return (st.stop invalidRealloc "", mem, input)
-              st := { st with accounts := st.accounts.set index { account with lamports := lamports, owner := owner, data := data } ha.2 }
-            | _, _, _ => return (st.stop accessViolation "an account view points outside the caller's memory", mem, input)
+    let (prepared, metas) := calleeMetas st call callerMetas derived
+    if prepared.status != finished then
+      return (prepared, mem, input)
+    -- the caller's account views: the array and every view's key
+    let (readCode, views) := readViews p mem input infosAddr infosLen rust
+    if readCode == 1 then
+      return (st.stop accessViolation "the account views are not readable", mem, input)
+    st := st.charge (infosLen * 80 / 250)
     if st.units > m.budget then
       return ({ st with units := m.budget, status := meterExceeded }, mem, input)
+    if readCode != 0 then
+      return (st.stop accessViolation "an account view's key is not readable", mem, input)
+    -- the view of each account the callee is given (and only those), checked against the account itself
+    let (checked, infos) := checkViews p mem input0 plain st m.budget views metas callerMetas entry rust
+    st := checked
+    if st.status != finished then
+      return (st, mem, input)
+    -- the caller may have changed accounts since it started: bring the store up to date
+    st := syncViews p mem plain st callerId metas callerMetas infos
+    if st.status != finished then
+      return (st, mem, input)
     -- run the callee
     let handed := st.accounts
     st := execute m st call.programId metas call.data depth
@@ -256,39 +211,36 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
       let index := mt.index
       let account := accountOf st.accounts index
       if !(isRepeat metas i) && mt.writable && !account.executable then
-        match findInfo infos account.key with
-        | none => return (st.stop missingAccount (Base58.encode account.key), mem, input)
-        | some info =>
-          let size := account.data.size.toUInt64
-          if account.data.size > (accountOf entry index).data.size + maxGrowth then
-            return (st.stop invalidRealloc "", mem, input)
-          let balanceAt := writable p plain info.lamportsAddr 8
-          let ownerAt := writable p plain info.ownerAddr 32
-          let span := if size > info.dataLen then size else info.dataLen
-          let dataAt := writable p plain info.dataAddr span
-          if !(Wire.ok balanceAt) || !(Wire.ok ownerAt) || !(Wire.ok dataAt) then
+        let info := if hv : i < infos.size then infos[i]'hv else Info.none
+        let size := account.data.size.toUInt64
+        if account.data.size > (accountOf entry index).data.size + (if p.packed then 0 else maxGrowth) then
+          return (st.stop invalidRealloc "", mem, input)
+        let balanceAt := writable p plain info.lamportsAddr 8
+        let ownerAt := writable p plain info.ownerAddr 32
+        let span := if size > info.dataLen then size else info.dataLen
+        let dataAt := writable p plain info.dataAddr span
+        if !(Wire.ok balanceAt) || !(Wire.ok ownerAt) || !(Wire.ok dataAt) then
+          return (st.stop accessViolation "an account view points outside the caller's memory", mem, input)
+        -- (an account the callee left as it was handed over is in the caller's memory already)
+        let was := accountOf handed index
+        if account.lamports != was.lamports || account.owner != was.owner || account.data != was.data then
+          mem := storeAt mem balanceAt 8 account.lamports
+          mem := account.owner.copySlice 0 mem ownerAt 32
+          mem := account.data.copySlice 0 mem dataAt account.data.size
+        -- what of the account's room the caller can reach is now exactly its data: the rest is cleared
+        let start := if info.dataAddr >>> 32 == 4 then (info.dataAddr &&& 0xFFFFFFFF).toNat else 0
+        let reached := input.present start
+        input := input.resized start account.data.size (if rights callerMetas index &&& 4 == 0 then 1 else if account.owner != callerId then 2 else 0)
+        mem := fill mem dataAt account.data.size (if reached > info.dataLen.toNat then reached else info.dataLen.toNat) 0
+        if size != info.dataLen then
+          -- the account was resized: update both places its length is kept
+          let lenInView := writable p plain info.lenAddr 8
+          let lenInInput := writable p plain (info.dataAddr - 8) 8
+          if !(Wire.ok lenInView) || !(Wire.ok lenInInput) then
             return (st.stop accessViolation "an account view points outside the caller's memory", mem, input)
-          -- (an account the callee left as it was handed over is in the caller's memory already)
-          let was := accountOf handed index
-          if account.lamports != was.lamports || account.owner != was.owner || account.data != was.data then
-            mem := storeAt mem balanceAt 8 account.lamports
-            mem := account.owner.copySlice 0 mem ownerAt 32
-            mem := account.data.copySlice 0 mem dataAt account.data.size
-          -- what of the account's room the caller can reach is now exactly its data: the rest is cleared
-          let start := if info.dataAddr >>> 32 == 4 then (info.dataAddr &&& 0xFFFFFFFF).toNat else 0
-          let reached := input.present start
-          input := input.resized start account.data.size (if rights callerMetas index &&& 4 == 0 then 1 else if account.owner != callerId then 2 else 0)
-          mem := fill mem dataAt account.data.size (if reached > info.dataLen.toNat then reached else info.dataLen.toNat) 0
-          if size != info.dataLen then
-            -- the account was resized: update both places its length is kept
-            let lenInView := writable p plain info.lenAddr 8
-            let lenInInput := writable p plain (info.dataAddr - 8) 8
-            if !(Wire.ok lenInView) || !(Wire.ok lenInInput) then
-              return (st.stop accessViolation "an account view points outside the caller's memory", mem, input)
-            mem := storeAt mem lenInView 8 size
-            mem := storeAt mem lenInInput 8 size
+          mem := storeAt mem lenInView 8 size
+          mem := storeAt mem lenInInput 8 size
     return (st, mem, input)
-  | _, _ => return (st.stop accessViolation "the arguments of the call are not readable", mem, input)
 
 /-- Processes one instruction: `programId` is run on the accounts `metas`
 refers to, with `data`. Returns the state afterwards; if `status` is not

@@ -51,7 +51,20 @@ def modes : Array String := #[
   "divides by zero, with the divisor in a register",
   "calls through a register to an address outside the code",
   "calls itself through a register until the calls are too deep",
-  "calls a system call that does not exist"]
+  "calls a system call that does not exist",
+  "calls the system program with a true view of an account",
+  "calls the system program with a view whose key is a copy",
+  "calls the system program with a view whose owner is a copy",
+  "calls the system program with a view whose balance is a copy",
+  "calls the system program with a view whose data is a copy",
+  "calls the system program with a view that says the data is longer than it may grow",
+  "calls the system program with its views in read-only memory",
+  "calls the system program with its views in the instruction's data",
+  "calls the system program from Rust with a true view of an account",
+  "calls the system program from Rust with a second view whose cells are at address 0",
+  "calls the system program from Rust with a view whose data cell points at a copy"]
+
+def inputAt : UInt64 := 0x400000000
 
 def main : IO Unit := do
   let probe := key "syscall probe"
@@ -64,7 +77,14 @@ def main : IO Unit := do
   bank := bank.set ⟨alice, Sbpf.systemProgram, 2000000000, ByteArray.empty, false⟩
   IO.println s!"blockhash {Base58.encode blockhash}"
   for mode in [0:modes.size] do
-    let tx := Tx.sign (Tx.compile payer #[⟨probe, Array.emptyWithCapacity 0, ByteArray.empty.push mode.toUInt8⟩] bank.blockhash) #[key "payer"]
+    -- from mode 52 the probe is given alice, writable, and the system program; mode 59 also carries an account view of her in its data
+    let accounts : Array Tx.Key := if mode >= 52 then #[⟨alice, false, true⟩, ⟨Sbpf.systemProgram, false, false⟩] else #[]
+    let mut data := ByteArray.empty.push mode.toUInt8
+    if mode == 59 then
+      data := Fast.pushZeros data 7
+      for word in #[inputAt + 16, inputAt + 80, 0, inputAt + 96, inputAt + 48, 0, 0x100] do
+        data := Wire.putU64 data word
+    let tx := Tx.sign (Tx.compile payer #[⟨probe, accounts, data⟩] bank.blockhash) #[key "payer"]
     let r := bank.process (Tx.parse tx.serialize) true
     bank := r.bank
     IO.println s!"{modes[mode]!}: {if r.error == "" then "success" else r.error}, fee {r.fee}, {r.units} units"

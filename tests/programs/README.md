@@ -91,7 +91,8 @@ ELF file the way Solana's linker does. No compiler is involved, so the
 program can do what compiled code never does: log bytes that are not UTF-8,
 pass 17 seeds, hand a system call buffers that overlap or pointers that are
 not aligned, read the memory below and between its read-only sections, and
-call the loaders and the precompiles. Each byte of instruction data selects one of these.
+call the loaders and the precompiles, fault in ways the verifier cannot see,
+and hand the system program account views that point at copies. Each byte of instruction data selects one of these.
 `tests/syscalls.lean` runs every one, and `oracle syscalls` runs the same
 transactions on Agave. Rebuild it, byte for byte, with:
 
