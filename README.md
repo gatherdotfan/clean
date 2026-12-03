@@ -1158,11 +1158,11 @@ Two kinds of check are left to more than the kernel. A `match` that misses a cas
 A proven check costs nothing at run time and is a statement about every run; one that is not proven stays in the program, as a check. Four options make that usable:
 
 - `--kernel PREFIX` fails the build unless every index in the functions so named carries a proof for Lean's kernel (`""`: all of them).
-- `--proven PREFIX` fails the build unless every check in the functions so named is proven, by the kernel or by `leanc`. The tests, which compile each function by itself, ask it of the rules for voting (`Voter.`), the BLS12-381 system calls (`BlsCalls.`) and the test of the proof forms (`KernelTest.`, kernel only).
+- `--proven PREFIX` fails the build unless every check in the functions so named is proven, by the kernel or by `leanc`. The tests, which compile each function by itself, ask it of the rules for voting (`Voter.`, `VoteGuard.`, `VoteService.`), the BLS12-381 system calls (`BlsCalls.`) and the test of the proof forms (`KernelTest.`, kernel only).
 - `--unproven PREFIX` lists the checks that are not proven, by file and line, which is how code gets from mostly proven to wholly.
 - `--keep-checks` emits the proven checks all the same, with a panic of their own, so that a wrong proof, or code `leanc` compiled other than as written, would show. Every test and 300 blocks of mainnet run that way with none firing.
 
-What stays trusted: that `leanc` compiles the code as Lean means it (which the tests compare against the official toolchain, and the replay against mainnet's bank hashes); that the official toolchain did check the proofs (CI); the raw loads and stores under the runtime (a few dozen lines of [`rt/Rt.lean`](rt/Rt.lean)); and running out of memory or stack, which no proof here covers.
+What stays trusted: that `leanc` compiles the code as Lean means it (which the tests compare against the official toolchain, and the replay against mainnet's bank hashes; for the proven voting rules, [`tests/vote_random.lean`](tests/vote_random.lean) plays 1,000 random histories, 100,000 events, through both builds and requires the same decisions after every event); that the official toolchain did check the proofs (CI); the raw loads and stores under the runtime (a few dozen lines of [`rt/Rt.lean`](rt/Rt.lean)); and running out of memory or stack, which no proof here covers.
 
 **Where `leanc` deliberately differs from Lean:**
 
