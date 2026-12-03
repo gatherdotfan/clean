@@ -14,7 +14,8 @@ from gossip and shreds by their kind and exact size.
 As Agave does: a request must be meant for this node, recent and signed; its sender must have answered a
 ping from this node, from the same address, within the last 21 minutes, or it gets a ping (and nothing
 else) until it does; answers are kept within 12 MB a second; and a block asked for by its id is answered
-only when the block held has that id. Coding shreds are never sent, and nothing is sent that does not
+only when the block held has that id (reading it is paid for from the same 12 MB, and a slot whose id is
+known is not read again for a request with another). Coding shreds are never sent, and nothing is sent that does not
 match what was asked.
 -/
 
@@ -50,12 +51,14 @@ def savedShreds (spool : String) (slot : UInt64) : IO (Array ByteArray) := do
   return out
 
 /-- What answers request `p` (all but its pings and checks): shreds and their parts, each with the request's
-nonce after it. -/
-def answer (spool : String) (p : ByteArray) : IO (Array ByteArray) := do
+nonce after it; and, for a block asked for by its id, the id of the block saved for the slot (empty if
+none is saved). -/
+def answer (spool : String) (p : ByteArray) : IO (Array ByteArray × ByteArray) := do
   let kind := Wire.u32 p 0
   let nonce := p.extract 140 144
   let slot := Wire.u64 p 144
   let mut out : Array ByteArray := Array.emptyWithCapacity 1
+  let mut held := ByteArray.empty
   if kind == 8 then
     let s ← savedShred spool slot (Wire.u64 p 152)
     if s.size != 0 then
@@ -89,6 +92,7 @@ def answer (spool : String) (p : ByteArray) : IO (Array ByteArray) := do
       let nodes := Block.idTree shreds parent parentId
       let sets := (shreds.size + 31) / 32
       let root := if hn : 0 < nodes.size then nodes[nodes.size - 1] else ByteArray.empty
+      held := root
       if first.ok && parentId.size == 32 && root == id then
         if kind == 12 then
           let proof := Shred.path nodes sets (sets + 1)
@@ -105,7 +109,7 @@ def answer (spool : String) (p : ByteArray) : IO (Array ByteArray) := do
           let at_ := (Wire.u32 p 152).toNat
           if h : at_ < shreds.size then
             out := out.push (shreds[at_] ++ nonce)
-  return out
+  return (out, held)
 
 def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
   Sys.dieWithParent
@@ -113,12 +117,13 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
   Tile.arena "repair" 128
   Tile.lock "repair"
   -- who answered a ping, and when (ms): the sender's key, then its address
-  let mut known : Array ByteArray := Array.emptyWithCapacity 1024
-  let mut knownAt : Array UInt64 := Array.emptyWithCapacity 1024
-  -- pings sent and not yet answered: to whom, what the pong must hold, until when it may come
-  let mut asked : Array ByteArray := Array.emptyWithCapacity 1024
-  let mut askedHash : Array ByteArray := Array.emptyWithCapacity 1024
-  let mut askedUntil : Array UInt64 := Array.emptyWithCapacity 1024
+  let mut known := Repair.Seen.empty
+  -- pings sent and not yet answered, until when each may be answered: by whom, and by whom with what
+  -- the pong must hold (the sender's key and address, then the hash)
+  let mut asked := Repair.Seen.empty
+  let mut askedHash := Repair.Seen.empty
+  -- the id of each block lately asked for by its id (slot, then id): a wrong one costs no reading
+  let mut ids := Repair.Seen.empty
   -- bytes that may still go out this second: 12 MB a second
   let mut allowance : UInt64 := 12000000
   let mut refilled ← Sys.nowMs
@@ -138,46 +143,47 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
       if kind == 7 then
         -- a pong: it settles the ping it answers
         let key := p.extract 4 36 ++ Wire.putU64 ByteArray.empty msg.tag
-        if Repair.pongGenuine p && p.extract 4 36 != cfg.pubkey then
-          for hi : i in [0:asked.size] do
-            if asked[i]'hi.upper == key && (if h : i < askedHash.size then askedHash[i] else ByteArray.empty) == p.extract 36 68 then
-              known := known.push key
-              knownAt := knownAt.push now
-          -- (at most 4,096 remembered: past that, everyone is pinged again)
-          if known.size > 4096 then
-            known := Array.emptyWithCapacity 1024
-            knownAt := Array.emptyWithCapacity 1024
+        if Repair.pongGenuine p && p.extract 4 36 != cfg.pubkey && askedHash.time (key ++ p.extract 36 68) > now then
+          -- (at most 4,096 remembered: those not heard from for 21 minutes give way first, then the older half)
+          known := known.note key now (now - 1280000) 4096
         continue
       if !(Repair.genuine p cfg.pubkey now) || p.extract 68 100 == cfg.pubkey then
         continue
       let key := p.extract 68 100 ++ Wire.putU64 ByteArray.empty msg.tag
-      let mut since : UInt64 := 0
-      for hi : i in [0:known.size] do
-        if known[i]'hi.upper == key then
-          since := if h : i < knownAt.size then knownAt[i] else 0
+      let since := known.time key
       let fresh := since != 0 && now - since <= 1280000
       -- unknown, or known for more than a quarter of that: pinged, unless a ping is on its way
       if !fresh || now - since > 320000 then
-        let mut waiting := false
-        for hi : i in [0:asked.size] do
-          if asked[i]'hi.upper == key && (if h : i < askedUntil.size then askedUntil[i] else 0) > now then
-            waiting := true
-        if !waiting then
+        -- (at most 4,096 pings wait for their answer: while that many are on their way, no new one is sent)
+        asked := asked.since now
+        askedHash := askedHash.since now
+        if asked.time key <= now && asked.keys.size < 4096 then
           pings := pings + 1
           let token := (Sha256.hash (cfg.seed ++ Wire.putU64 (Wire.putU64 ByteArray.empty pings) now)).extract 0 8
             ++ Sbpf.zeros ByteArray.empty 24
           let _ ← sh.toNet.push msg.tag (Repair.ping kind cfg.seed cfg.pubkey token)
           sh.metrics.add M.repairPings 1
-          asked := asked.push key
-          askedHash := askedHash.push (Repair.pongHash token)
-          askedUntil := askedUntil.push (now + 1500)
-          if asked.size > 4096 then
-            asked := Array.emptyWithCapacity 1024
-            askedHash := Array.emptyWithCapacity 1024
-            askedUntil := Array.emptyWithCapacity 1024
+          asked := asked.note key (now + 1500) now 4096
+          askedHash := askedHash.note (key ++ Repair.pongHash token) (now + 5000) now 4096
       if !fresh || allowance < (if kind == 10 then 11 else 1) * 1232 then
         continue
-      let replies ← answer cfg.spool p
+      -- A block asked for by its id is read whole, and the request costs its sender nothing whether or not
+      -- the id is right: once a slot's id is known, a request with another is refused without reading,
+      -- and reading is paid for from the allowance as if the block's bytes were sent.
+      let byId := kind >= 12 && kind <= 14
+      let slotKey := Wire.putU64 ByteArray.empty (Wire.u64 p 144)
+      let wanted := if kind == 14 then p.extract 156 188 else p.extract 152 184
+      if byId then
+        ids := ids.since (now - 60000)
+        if ids.time slotKey != 0 && ids.time (slotKey ++ wanted) == 0 then
+          continue
+        let cost := (← savedCount cfg.spool (Wire.u64 p 144)) * Shred.dataPayload.toUInt64
+        if cost > allowance then
+          continue
+        allowance := allowance - cost
+      let (replies, held) ← answer cfg.spool p
+      if byId && held.size == 32 then
+        ids := (ids.note slotKey now (now - 60000) 1024).note (slotKey ++ held) now (now - 60000) 1024
       for r in replies do
         if r.size <= 1232 && r.size.toUInt64 <= allowance then
           let _ ← sh.toNet.push msg.tag r
