@@ -3,6 +3,7 @@ import Proofs.VoterPaper
 import Proofs.VoterModel
 import Proofs.VoterEvents
 import Proofs.VoterSafety
+import Proofs.AlpenglowLive
 import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
@@ -43,3 +44,16 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 -- a network of correct nodes, and of nodes running `Voter`, is safe (Theorem 1)
 #print axioms Alpenglow.Safety.Net.safety
 #print axioms Voter.Safety.voter_safety
+-- liveness in the model's terms, at one node (Lemmas 34 to 39)
+#print axioms Alpenglow.first_ready_timeouts
+#print axioms Alpenglow.timeouts_set
+#print axioms Alpenglow.timeout_ready
+#print axioms Alpenglow.timeout_votes
+#print axioms Alpenglow.notarFallback_cast
+#print axioms Alpenglow.skipFallback_cast
+#print axioms Alpenglow.itsOver_notarized
+-- `Voter`'s deadlines against the model's timeouts
+#print axioms Voter.Events.voter_timing
+#print axioms Voter.Events.deadline_exact
+#print axioms Voter.Events.delay_ge
+#print axioms Voter.Events.delay_calm
