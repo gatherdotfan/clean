@@ -330,8 +330,30 @@ def setSockOpt (fd opt : UInt64) (value : UInt32) : IO Unit := do
   let _ ← syscall 54 fd 1 opt (p + 24) 4 0
   pure ()
 
-/-- Asks for a larger kernel receive buffer (`SO_RCVBUF`). -/
-def setRecvBuffer (fd : UInt64) (bytes : UInt32) : IO Unit := setSockOpt fd 8 bytes
+/-- Reads an integer `SOL_SOCKET` option; 0 if it cannot be read. -/
+def getSockOpt (fd opt : UInt64) : IO UInt64 := do
+  let buf := scratch 16
+  let p := Unsafe.addr buf
+  Mem.store64 (p + 24) 0
+  Mem.store64 (p + 32) 4
+  let r ← syscall 55 fd 1 opt (p + 24) (p + 32) 0
+  if isErr r then
+    return 0
+  return (← Mem.load64 (p + 24)) &&& 0xFFFFFFFF
+
+/-- Asks for a larger kernel receive buffer: past `net.core.rmem_max` if the process may
+(`SO_RCVBUFFORCE`, with `CAP_NET_ADMIN`), else up to it (`SO_RCVBUF`). `recvBuffer` says what was granted. -/
+def setRecvBuffer (fd : UInt64) (bytes : UInt32) : IO Unit := do
+  let v := int32 bytes
+  let p := Unsafe.addr v
+  let r ← syscall 54 fd 1 33 (p + 24) 4 0
+  if isErr r then
+    setSockOpt fd 8 bytes
+
+/-- The receive buffer the kernel gave a socket, in the terms `setRecvBuffer` asks in (`SO_RCVBUF` reads
+back twice that). -/
+def recvBuffer (fd : UInt64) : IO UInt64 := do
+  return (← getSockOpt fd 8) / 2
 
 /-- A listening TCP socket on `ip:port` (`SO_REUSEADDR` set). Returns the
 descriptor, or an error value (`isErr`). -/

@@ -1,0 +1,10 @@
+9001: 241700 + 7
+9002: 12
+53: 0
+8000 (only as a remote port): 0
+0: 0
+empty file: 0
+no trailing newline, no header: 99
+leansol: the kernel gave the shred socket a receive buffer of 208 KB, not the 32768 KB asked for (net.core.rmem_max is 212992): a node that falls behind for a moment then loses shred datagrams to the kernel before it sees them. Raise it as Agave asks: sysctl -w net.core.rmem_max=134217728 (or run with CAP_NET_ADMIN, and the node takes what it asks for)
+leansol: the kernel gave the gossip socket a receive buffer of 208 KB, not the 8192 KB asked for: a node that falls behind for a moment then loses gossip datagrams to the kernel before it sees them. Raise it as Agave asks: sysctl -w net.core.rmem_max=134217728 (or run with CAP_NET_ADMIN, and the node takes what it asks for)
+rmem_max file: 212992

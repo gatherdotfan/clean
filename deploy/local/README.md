@@ -23,7 +23,9 @@ The cluster finalizes with Agave alone. This client's votes, certificates and le
 
 ## Running it
 
-It runs on Linux (the leanclient VM). You need sudo, for `ip netns`, and Agave built from source:
+It runs on Linux (the leanclient VM). You need sudo, for `ip netns`, and Agave built from source. Raise
+the kernel's cap on UDP buffers as Agave asks (`sudo sysctl -w net.core.rmem_max=134217728`), or a busy
+machine loses shreds to the kernel; the node says so when it starts, and counts them (`kerneldropped=`):
 
 ```
 git clone --depth 1 --branch v4.3.2 https://github.com/anza-xyz/agave agave-4.3.2
@@ -62,7 +64,9 @@ and the snapshot's name.
 - Received over turbine and checked against the leader schedule: 1,607 blocks, none bad, none by the
   wrong leader. Sets were rebuilt from coding shreds.
 - On a heavily loaded VM, about a third of blocks arrived incomplete. All 73 that were fetched over
-  repair (`leansol block`) verified.
+  repair (`leansol block`) verified. The node had lost none of their shreds itself (no shred dropped
+  between its tiles); the kernel had, 241,695 datagrams, for lack of room: `net.core.rmem_max` was
+  208 KB, and the node, asking for 32 MB, got that without a word. It now says so, and counts them.
 
 **Execution.**
 - Live replay: 298 blocks in a row, every bank hash matching Agave's, with 26 finalization
