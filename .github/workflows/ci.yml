@@ -34,6 +34,14 @@ jobs:
           ! nm build/leanc-c | grep ' U '
           CC=clang make -B build/leanc-c
           make verify-seed
+      - name: the build is reproducible
+        # The same commit, cloned to another place and built with another time zone, locale and umask, must
+        # give the same bytes: the hash a release publishes is one anyone can reproduce from its tag.
+        run: |
+          git clone -q . "$RUNNER_TEMP/again"
+          (cd "$RUNNER_TEMP/again" && umask 077 && TZ=Pacific/Kiritimati LC_ALL=C make CC=/bin/false > /dev/null)
+          cmp build/leansol "$RUNNER_TEMP/again/build/leansol"
+          echo "reproducible: $(sha256sum < build/leansol | cut -c1-16)..."
 
   lean-check:
     name: official Lean agrees
