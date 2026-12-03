@@ -608,6 +608,13 @@ def zkInstruction (st0 : State) (metas : Array Meta) (data : ByteArray) : State 
     return st.stop accountRule ruleReadOnly
   return setAccount st (metaAt metas next) { stored with data := context }
 
+/-- Whether `code` may be deployed, or a program upgraded to it (`deploy_program!`): it loads and passes the
+verifier as a deployment is checked, and, once only sBPF v3 programs may be deployed, it is one. (Extending
+a program checks it again without the second rule.) -/
+def deployable (m : Machine) (code : ByteArray) : Bool :=
+  (!(Features.has m.features Features.v3Only) || Wire.u32 code 48 >= 3)
+    && (parseWith code (some (Features.deployRegistry m.features))).verified.error == ""
+
 def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : ByteArray) : State := Id.run do
   let st := st0.charge 2370
   if data.size < 4 then
@@ -698,7 +705,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       (Wire.putU64 (Wire.putU64 (Wire.putU32 ByteArray.empty 0) (m.rentMinimum size)) size.toUInt64 ++ loaderId)
     if created.status != finished then
       return created
-    if (parseWith code (some (Features.deployRegistry m.features))).verified.error != "" then
+    if !(deployable m code) then
       return programError created 4
     let programData := accountFor created (metaAt metas 1)
     let filled := code.copySlice 0 (withHeader programData (programDataHeader slot authority)).data 45 code.size
@@ -760,7 +767,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
     let bad := authorityError st metas (optionalKey programData.data 12) 6
     if bad != 0 then
       return programError st bad
-    if (parseWith code (some (Features.deployRegistry m.features))).verified.error != "" then
+    if !(deployable m code) then
       return programError st 4
     if loaderMay st (metaAt metas 0) != "" || loaderMay st (metaAt metas 2) != "" then
       return st.stop accountRule ruleReadOnly
@@ -790,6 +797,11 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st bad
     if tag == 7 && !(metaAt metas 2).signer then
       return programError st 8
+    -- once only sBPF v3 programs may be deployed, an older one may not be made immutable (a program
+    -- data account too short to hold a version is let through)
+    if tag == 4 && kind == 3 && next.size == 0 && Features.has m.features Features.v3Only
+        && account.data.size >= 45 + 52 && Wire.u32 account.data (45 + 48) < 3 then
+      return programError st 4
     if loaderMay st (metaAt metas 0) != "" then
       return st.stop accountRule (loaderMay st (metaAt metas 0))
     let header := if kind == 1 then bufferHeader next else programDataHeader (Wire.u64 account.data 4) next

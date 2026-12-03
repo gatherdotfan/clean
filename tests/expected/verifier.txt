@@ -310,3 +310,36 @@ run .text ending at the length of the file: success, fee 5000, 3 units
   payer 999984674560, alice 2000000000
 load .text ending past the length of the file: refused
 load v1: .rodata placed over .text: refused
+only v3: deploy counter.so: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3qHvZrJfWNS8qPxxouXUyrJhpy5s2bLdSZmT8mmRguPqbCE2qsxU1nyRLZHA2j3uUmJeb9C6Z1f6zvkx19fuanaS
+  payer 999999990000, alice 2000000000
+only v3: deploy the v1 probe: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3fvSfw4vuokLkcGrDMigbNPKKiqHoL1QRvpjTzbrRBFamxVNkStXWZfnN7Qkz2zD68o4oNmgSzagTCSTAcw2Fxza
+  payer 999999980000, alice 2000000000
+only v3: deploy the v2 probe: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2H3qLd6AKKhYYRCwb7NxmUYx4DoFbRkzptpixYFbWde4aqNd4iCdbfLSFdF6wV3SXge6VXvqzs2NYBnT7QKhYZha
+  payer 999999970000, alice 2000000000
+only v3: deploy the v3 probe: success, fee 10000, 2670 units
+  signature 5bh4FLKqo9zSnfzU1KTkT453rmWz6w5PkTLizqGALmBv3ZS8CsRLdViYcqKgZutm89NLan28Y5VQAmcnNNKoM1PJ
+  payer 999998762880, alice 2000000000
+upgrade the old v0 program to v0: InstructionError(0, InvalidAccountData), fee 5000, 2370 units
+  signature 4kD6xPwNzChfFJGF5iTdZVkyYuYrQeQUVS4neyAxXK25qqE97JEd2TfXSV8QpmgAXNpGWNPGnms6VkzDRd7VArUP
+  payer 999998757880, alice 2000000000
+upgrade the old v0 program to v3: success, fee 5000, 2370 units
+  signature 4UQLaR4g4duqyFq47jANDqHETW5Dod3fuA3eZLyVZXnVTgifmHN12d3dmTBh3BEn883FYayYyuq8aYuMYHk9hbYK
+  payer 1000998697200, alice 2000000000
+make the old v1 program immutable: InstructionError(0, InvalidAccountData), fee 5000, 2370 units
+  signature 2zmHWx4PG7RsAcLgMrhmuqf5Y4mMBk4qvjPU9CAJegtUQkhRXepQS2rCyFkka9jQ6DDX3ACSdyspmX1CsePP1fda
+  payer 1000998692200, alice 2000000000
+hand the old v1 program to alice: success, fee 5000, 2370 units
+  signature 3NtZh7UGeKvDqj2mNhWQKNpW6W7z1xtLwm6wH1CY3NZ3AZCdwnM4WgGqRsBrJGAvbTJYx3LBhQXqcMAJjNCYtv7k
+  payer 1000998687200, alice 2000000000
+make the old v3 program immutable: success, fee 5000, 2370 units
+  signature 55Wz4TEBp6oMP5VRsyvwwSRhAbC5FPuonDvXBDfjnEpC2mm8S3bb3P6Kr4hTbvhd344MsBkgbwd2wF6TAtLNi9PD
+  payer 1000998682200, alice 2000000000
+extend the old v2 program: success, fee 5000, 2370 units
+  signature 49j3V81mBxn8AqSVx7G7sSb5mPFfdoHStGPFPLAkUrcPKyTqJvUjMb1ixdYQqBZpevYRq6MUne4rQ1Nr828jmYYE
+  payer 1000998677200, alice 2000000000
+  old v0 program data: 429717360 lamports, 61613 bytes, owner BPFLoaderUpgradeab1e11111111111111111111111, data DFckztx1JU5xzjGWUYMK1zPFBFYo2XEjwjMwDrv9S34o
+  old v1 program data: 1000000000 lamports, 75029 bytes, owner BPFLoaderUpgradeab1e11111111111111111111111, data 237hM3VzQ6FMVwiKjYYUmzQ2fUpSTWrTi6XdKjjS5oqk
+  old v3 program data: 1000000000 lamports, 61613 bytes, owner BPFLoaderUpgradeab1e11111111111111111111111, data HEQTbCRUtAWkdTXBjWn5Gb599VQWNvQVhBvVRA9tCtvj

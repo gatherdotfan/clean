@@ -210,6 +210,16 @@ def deploy (bank0 : Bank.Bank) (label name : String) (code : ByteArray) : IO (Ba
     tagged loader 2 (u64le code.size.toUInt64) #[ws payer, w programData, w program, w buffer, r rent, r clock, r system, rs payer]]
   return (after, program, programData)
 
+/-- A program deployed before, with the payer as its authority, its data account `room` bytes past its header. -/
+def place (bank : Bank.Bank) (name : String) (code : ByteArray) (room : Nat) : Bank.Bank × ByteArray × ByteArray :=
+  let payer := Ed25519.publicKey (key "payer")
+  let program := key name
+  let (programData, _) := Sbpf.findProgramAddress #[program] loader
+  let data := Wire.putU64 (Wire.putU32 ByteArray.empty 3) 0 ++ (ByteArray.empty.push 1) ++ payer ++ code
+  let data := Sbpf.zeros data (45 + room - data.size)
+  let bank := bank.set ⟨programData, loader, 1000000000, data, false⟩
+  (bank.set ⟨program, loader, 1141440, Wire.putU32 ByteArray.empty 2 ++ programData, true⟩, program, programData)
+
 def main : IO Unit := do
   let payer := Ed25519.publicKey (key "payer")
   let alice := Ed25519.publicKey (key "alice")
@@ -265,3 +275,34 @@ def main : IO Unit := do
     else
       IO.println s!"load {c.what}: refused"
     m := m + 1
+  -- a chain like mainnet's but with the feature that allows only sBPF v3 programs to be deployed: no other
+  -- version may be deployed or upgraded to, nor an older program made immutable; extending one still works
+  let fresh := (Bank.create ⟨0, 0, 0, 0, 0⟩).withBlockhash blockhash
+  bank := { fresh with machine := { fresh.machine with features := Features.bit Features.v3Only } }
+  bank := bank.set ⟨payer, system, 1000000000000, ByteArray.empty, false⟩
+  bank := bank.set ⟨alice, system, 2000000000, ByteArray.empty, false⟩
+  let names := #["counter.so", "the v1 probe", "the v2 probe", "the v3 probe"]
+  for k in [0:4] do
+    let deployed ← deploy bank s!"only v3: deploy {names[k]!}" s!"v3-only program {k}" codes[k]!
+    bank := deployed.1
+  let (b0, old0, old0Data) := place bank "an old v0 program" codes[0]! codes[3]!.size
+  let (b1, _, old1Data) := place b0 "an old v1 program" codes[1]! codes[1]!.size
+  let (b2, old2, old2Data) := place b1 "an old v2 program" codes[2]! codes[2]!.size
+  let (b3, _, old3Data) := place b2 "an old v3 program" codes[3]! codes[3]!.size
+  bank := b3.withClock ⟨2, 0, 0, 0, 0⟩
+  let upgrades := #[("upgrade the old v0 program to v0", codes[0]!), ("upgrade the old v0 program to v3", codes[3]!)]
+  for k in [0:2] do
+    let (withBuffer, buffer) := bufferWith bank s!"v3-only upgrade {k}" upgrades[k]!.2
+    bank ← signed upgrades[k]!.1 withBuffer (Array.emptyWithCapacity 0) #[tagged loader 3 ByteArray.empty
+      #[w old0Data, w old0, w buffer, w payer, r rent, r clock, rs payer]]
+  bank ← signed "make the old v1 program immutable" bank (Array.emptyWithCapacity 0) #[tagged loader 4 ByteArray.empty
+    #[w old1Data, rs payer]]
+  bank ← signed "hand the old v1 program to alice" bank (Array.emptyWithCapacity 0) #[tagged loader 4 ByteArray.empty
+    #[w old1Data, rs payer, r alice]]
+  bank ← signed "make the old v3 program immutable" bank (Array.emptyWithCapacity 0) #[tagged loader 4 ByteArray.empty
+    #[w old3Data, rs payer]]
+  bank ← signed "extend the old v2 program" bank (Array.emptyWithCapacity 0) #[tagged loader 6 (Wire.putU32 ByteArray.empty 10240)
+    #[w old2Data, w old2, r system, ws payer]]
+  showAccount bank "old v0 program data" old0Data
+  showAccount bank "old v1 program data" old1Data
+  showAccount bank "old v3 program data" old3Data

@@ -61,6 +61,7 @@ def blake3 : Nat := 1
 def zkToken : Nat := 2
 def bigModExp : Nat := 6
 def remainingUnits : Nat := 8
+def v3Only : Nat := 18
 def cpiNesting8 : Nat := 20
 def rent2575 : Nat := 22
 def rent1322 : Nat := 23
