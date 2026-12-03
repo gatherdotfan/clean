@@ -194,9 +194,10 @@ def fill (b : ByteArray) (at_ low high : Nat) (v : UInt8) : ByteArray := Id.run 
 
 /-- A loaded program. `syscalls[pc]` is the system call made by the `call`
 instruction at `pc` (or 0) and `calls[pc]` the function it calls by symbol
-(as target + 1, or 0). Program memory is the relocated file itself: the
-byte at file offset `x` is readable at address `programStart + x` for `x`
-in `[roLow, roHigh)`. -/
+(as target + 1, or 0). `elf` holds what the program can read: the byte at
+`elf[roFile + x - roLow]` is readable at address `programStart + x` for `x`
+in `[roLow, roHigh)`. For sBPF v3 that is the file itself; before v3 it is
+the relocated read-only sections laid out from address 0, zeros between. -/
 structure Program where
   elf : ByteArray
   textOff : Nat
@@ -466,8 +467,16 @@ def parse (image : ByteArray) : Program := Id.run do
         else if nameOff < names.size then
           syscalls := syscalls.set pc (syscallId elf (names.off + nameOff)) h.2.2.1
   let code := instructionWords elf text.off count
-  return ⟨elf, text.off, count, roLow, roHigh, ((entryAddr - text.addr) / 8).toNat, syscalls.toArray, calls.toArray, "", 32768,
-    version.toNat, roLow, programStart + text.off.toUInt64, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
+  -- What the program can read is not the file: as Agave lays it out for these versions, the region
+  -- starts at address 0 of the constants' 4 GiB and runs to the end of the last read-only section,
+  -- zero everywhere but in those sections (the file's headers and its other sections read as 0).
+  let mut image := Fast.zeroed roHigh 0
+  for name in #[".text", ".rodata", ".data.rel.ro", ".eh_frame"] do
+    let sec := findSection elf shoff shnum strOff name
+    if sec.size != 0 && sec.off + sec.size <= image.size then
+      image := elf.copySlice sec.off image sec.off sec.size
+  return ⟨image, text.off, count, 0, roHigh, ((entryAddr - text.addr) / 8).toNat, syscalls.toArray, calls.toArray, "", 32768,
+    version.toNat, 0, programStart + text.off.toUInt64, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
 
 /-- A point of Curve25519 from its 32 bytes, written the Edwards way (0) or the Ristretto way (1); and back. -/
 def curvePoint (written : UInt64) (b : ByteArray) : Option Ed25519.Point :=
