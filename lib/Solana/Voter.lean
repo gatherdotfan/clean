@@ -199,11 +199,13 @@ def State.skipWindow (st : State) (slot : UInt64) : State :=
   (((st.skip f).skip (f + 1)).skip (f + 2)).skip (f + 3)
 
 /-- A fallback vote for block `b`, after a skip in what is left of its window; not where the final
-vote was cast, nor twice. -/
+vote was cast, nor twice. Nothing at or below the root: a fallback is tried again whenever another one
+is found, and the window of one at or below the root was skipped when it was first found. -/
 def State.notarFallback (st0 : State) (b : Block) : State :=
+  if b.slot <= st0.root then st0 else
   let st := st0.skipWindow b.slot
   let r := st.about b.slot
-  if b.slot <= st.root || r.over || !r.any || has r.fallbacks b.id then st
+  if r.over || !r.any || has r.fallbacks b.id then st
   else (st.put { r with fallbacks := r.fallbacks.push b.id }).does 4 b.slot b.id
 
 /-- A fallback vote to skip `slot`, after a skip in what is left of its window; not where the final

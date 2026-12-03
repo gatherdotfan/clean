@@ -924,18 +924,14 @@ theorem skipWindow_all (st : State) (s : UInt64) :
     ∀ k : UInt64, k < 4 → (st.skipWindow s).root < first s + k → ((st.skipWindow s).about (first s + k)).any = true :=
   fun k hk hl => skipWindow_live st s k hk (by rwa [skipWindow_root] at hl)
 
-theorem step_nfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (b : Block)
+theorem step_nfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (b : Block) (hlt : st.root < b.slot)
     (hall : ∀ k : UInt64, k < 4 → st.root < first b.slot + k → (st.about (first b.slot + k)).any = true) :
-    Step P st (if b.slot <= st.root || (st.about b.slot).over || !(st.about b.slot).any || has (st.about b.slot).fallbacks b.id then st
+    Step P st (if (st.about b.slot).over || !(st.about b.slot).any || has (st.about b.slot).fallbacks b.id then st
       else (st.put { st.about b.slot with fallbacks := (st.about b.slot).fallbacks.push b.id }).does 4 b.slot b.id) := by
   split
   · exact step_refl _
   · rename_i hn
     intro m h _
-    have hlt : st.root < b.slot := by
-      cases e : decide (b.slot ≤ st.root)
-      · simpa using e
-      · simp at e; simp [e] at hn
     have hov : (st.about b.slot).over = false := by
       cases e : (st.about b.slot).over
       · rfl
@@ -971,8 +967,13 @@ theorem step_nfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (b :
 
 theorem step_notarFallback {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State) (b : Block) :
     Step P st0 (st0.notarFallback b) := by
-  unfold State.notarFallback; dsimp only
-  exact step_trans hw (step_skipWindow hw st0 b.slot) (step_nfCast hw _ b (skipWindow_all st0 b.slot))
+  unfold State.notarFallback
+  split
+  · exact step_refl _
+  rename_i hroot
+  dsimp only
+  exact step_trans hw (step_skipWindow hw st0 b.slot)
+    (step_nfCast hw _ b (by rw [skipWindow_root]; exact UInt64.not_le.mp hroot) (skipWindow_all st0 b.slot))
 
 theorem step_sfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (s : UInt64)
     (hall : ∀ k : UInt64, k < 4 → st.root < first s + k → (st.about (first s + k)).any = true) :

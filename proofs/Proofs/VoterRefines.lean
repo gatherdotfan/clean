@@ -729,18 +729,19 @@ theorem inv_skipWindow (st : State) (s : UInt64) (h : Inv r0 sn st) (hw : Why r0
 theorem inv_notarFallback (st : State) (b : Block) (h : Inv r0 sn st) (hs : SafeNotar sn st.acts.toList b)
     (hp : ¬ opens b.slot → ∃ p, (⟨b, p⟩ : Held) ∈ sn.held ∧ ParentOk r0 sn p) :
     Good r0 sn c st (st.notarFallback b) := by
-  unfold State.notarFallback; dsimp only
+  unfold State.notarFallback
+  split
+  · exact good_refl h
+  rename_i hroot
+  dsimp only
   have g1 := inv_skipWindow (c := c) st b.slot h (Or.inr ⟨b.slot, rfl, Or.inl ⟨b, rfl, hs⟩⟩)
   have hs1 := safeNotar_grow hs (good_grows g1)
-  generalize st.skipWindow b.slot = s1 at g1 hs1 ⊢
+  have hlt : (st.skipWindow b.slot).root < b.slot := by rw [skipWindow_root]; exact UInt64.not_le.mp hroot
+  generalize st.skipWindow b.slot = s1 at g1 hs1 hlt ⊢
   refine good_trans g1 ?_
   split
   · exact good_refl g1.1
   · rename_i hn
-    have hlt : s1.root < b.slot := by
-      cases e : decide (b.slot ≤ s1.root)
-      · simpa using e
-      · simp at e; simp [e] at hn
     have hov : (s1.about b.slot).over = false := by
       cases e : (s1.about b.slot).over
       · rfl
