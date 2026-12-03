@@ -1,21 +1,22 @@
 import Proofs.Voter
 
 /-!
-# `Voter`'s votes to notarize are Algorithm 1's
+# `Voter`'s votes are Algorithm 1's
 
-The white paper's Algorithm 1 (`TRYNOTAR`, v1.2) casts a vote to notarize block `b` of slot `s`, built on
-`p`, only when
+The white paper's Algorithm 1 (v1.2) puts a guard on each vote it casts. Here, checked by Lean's
+kernel, every vote `Voter` casts from `start` on, whatever the events, meets the guard of its kind:
+`votes_refine`. Each event appends to the acts, and every vote it appends meets its guard, given the
+certificates and blocks the rules were told up to and including that event (`Seen`) and the votes cast
+before it.
 
-* the node has not voted in `s` yet (no notarize and no skip vote there), and
-* if `s` is the first slot of its leader window, `ParentReady(s, p)` is in its state (Definition 15:
-  `p` has a notarization or notar-fallback certificate, and every slot between `p`'s and `s` has a skip
-  certificate); otherwise `p` is in slot `s - 1` and the node voted to notarize `p`.
-
-Here, checked by Lean's kernel, this holds of every vote to notarize that `Voter` casts, from `start`
-on, whatever the events: `notar_votes`. It holds at the time of the vote: each event appends to the
-votes, and every vote to notarize it appends meets the guard, where the certificates and blocks counted
-are those the rules were told up to and including that event (`Seen`), and the votes counted are those
-cast before it.
+* **Notarize** (`TRYNOTAR`, `NotarOk`): `Voter` has not voted in the slot yet, to notarize or skip. If the
+  slot is the first of its leader window, the block's parent is ready for it (Definition 15,
+  `ParentReady`: the parent has a notarization or notar-fallback certificate, and every slot in between
+  has a skip certificate). Otherwise the parent is the block of the slot before, and this validator voted
+  to notarize it.
+* **Finalize** (`TRYFINAL`, `FinalOk`): there is no finalization vote in the slot yet (`ItsOver`), and no
+  skip or fallback vote (`BadWindow`). There is a notarization certificate for a block (`BlockNotarized`)
+  that this validator voted to notarize (`VotedNotar`).
 
 Where `Voter` departs from the paper on purpose, as Agave does, the statement says so:
 
@@ -25,8 +26,8 @@ Where `Voter` departs from the paper on purpose, as Agave does, the statement sa
   certified skipped (`ByFinal`).
 * **The root's block** counts as ready for the slot after it at `start`.
 
-One assumption: block ids are not empty (`Event.ids`). They are 32-byte hashes; an empty id would make
-`voted` look unset.
+Assumptions (`Event.ids`): block ids, and the block ids in notarization certificates, are not empty.
+They are 32-byte hashes, and an empty id would make `voted` look unset.
 -/
 
 namespace Voter
@@ -56,6 +57,7 @@ def Seen.le (a b : Seen) : Prop := (∀ c ∈ a.certs, c ∈ b.certs) ∧ (∀ h
 /-- Block ids are not empty. -/
 def Event.ids : Event → Prop
   | .block b p _ => b.id.size ≠ 0 ∧ p.id.size ≠ 0
+  | .certificate k _ id _ => k = 9 → id.size ≠ 0
   | _ => True
 
 /-- A certificate that `b` is notarized: notarization, notar-fallback, or fast finalization (which
@@ -91,10 +93,22 @@ def NotarOk (r0 : Block) (sn : Seen) (before : List Act) (a : Act) : Prop :=
     ((opens a.slot ∧ ReadyAt r0 sn a.slot p) ∨
      (¬ opens a.slot ∧ p.slot + 1 = a.slot ∧ (⟨1, p.slot, p.id⟩ : Act) ∈ before))
 
-/-- Acts appended after `base`, each vote to notarize among them meeting the guard given the acts before it. -/
+/-- Algorithm 1's guard on a vote to finalize slot `a.slot` (`TRYFINAL`), given the votes cast `before`
+it: no vote to finalize, skip, or notarize or skip as a fallback in the slot yet (`ItsOver`,
+`BadWindow`); a notarization certificate for a block (`BlockNotarized`) this validator voted to
+notarize (`VotedNotar`). -/
+def FinalOk (sn : Seen) (before : List Act) (a : Act) : Prop :=
+  (∀ v ∈ before, v.slot = a.slot → v.kind ≠ 2 ∧ v.kind ≠ 3 ∧ v.kind ≠ 4 ∧ v.kind ≠ 5) ∧
+  ∃ id, (9, a.slot, id) ∈ sn.certs ∧ (⟨1, a.slot, id⟩ : Act) ∈ before
+
+/-- The guard Algorithm 1 puts on an act of its kind (the rest are not votes, or come in later stages). -/
+def VoteOk (r0 : Block) (sn : Seen) (before : List Act) (a : Act) : Prop :=
+  (a.kind = 1 → NotarOk r0 sn before a) ∧ (a.kind = 2 → FinalOk sn before a)
+
+/-- Acts appended after `base`, each meeting its guard given the acts before it. -/
 inductive NewOk (r0 : Block) (sn : Seen) (base : List Act) : List Act → Prop
   | nil : NewOk r0 sn base []
-  | push (l : List Act) (a : Act) : NewOk r0 sn base l → (a.kind = 1 → NotarOk r0 sn (base ++ l) a) →
+  | push (l : List Act) (a : Act) : NewOk r0 sn base l → VoteOk r0 sn (base ++ l) a →
       NewOk r0 sn base (l ++ [a])
 
 theorem NewOk.trans {r0 : Block} {sn : Seen} {base l1 l2 : List Act} (h1 : NewOk r0 sn base l1)
@@ -116,13 +130,23 @@ def RecOk (r0 : Block) (sn : Seen) (acts : List Act) (r : Slot) : Prop :=
   (∀ h ∈ r.held.toList, h ∈ sn.held) ∧
   (r.voted.size ≠ 0 → (⟨1, r.slot, r.voted⟩ : Act) ∈ acts)
 
+/-- A vote cast in a slot is noted in its record: a vote to notarize or skip as voted in, a vote to finalize
+as `over`, a skip or a fallback as `bad`. -/
+def Marks (r : Slot) (v : Act) : Prop :=
+  ((v.kind = 1 ∨ v.kind = 3) → r.any = true) ∧ (v.kind = 2 → r.over = true) ∧
+  ((v.kind = 3 ∨ v.kind = 4 ∨ v.kind = 5) → r.bad = true)
+
+/-- A record put in place of `a` keeps what `a` notes. -/
+def Mono (a b : Slot) : Prop :=
+  (a.any = true → b.any = true) ∧ (a.over = true → b.over = true) ∧ (a.bad = true → b.bad = true)
+
 structure Inv (r0 : Block) (sn : Seen) (st : State) : Prop where
   ids : ∀ h ∈ sn.held, h.block.id.size ≠ 0 ∧ h.parent.id.size ≠ 0
+  cids : ∀ c ∈ sn.certs, c.1 = 9 → c.2.2.size ≠ 0
   since : st.since = 0
   recs : ∀ r ∈ st.slots.toList, RecOk r0 sn st.acts.toList r
   final : ∀ b ∈ st.final.toList, isFinal sn b
-  fresh : ∀ x, st.root < x → (st.about x).any = false →
-    ∀ v ∈ st.acts.toList, (v.kind = 1 ∨ v.kind = 3) → v.slot ≠ x
+  marks : ∀ v ∈ st.acts.toList, st.root < v.slot → Marks (st.about v.slot) v
 
 /-- From `a` to `b`: the invariant holds of `b`, and `b`'s acts are `a`'s and more, each vote to notarize
 among them meeting the guard. -/
@@ -207,10 +231,30 @@ theorem readyAt_step {s : UInt64} {p : Block} (h : ReadyAt r0 sn s p) (hs : isSk
     · exact hx x h1 h3
     · rw [h3]; exact hs
 
-/-- A record whose votes are those of its slot's record (or more). -/
-theorem hany_same (st : State) (x : UInt64) (r : Slot) (hr : r.any = (st.about x).any) (hs : r.slot = x) :
-    (st.about r.slot).any = true → r.any = true := by
-  rw [hs, hr]; exact id
+theorem keep {p : Prop} (h : p) : p := h
+
+theorem mono_at (st : State) (x : UInt64) (r : Slot) (hs : r.slot = x) (h : Mono (st.about x) r) :
+    Mono (st.about r.slot) r := by
+  rw [hs]; exact h
+
+theorem marks_mono {a b : Slot} {v : Act} (hm : Mono a b) (h : Marks a v) : Marks b v :=
+  ⟨fun k => hm.1 (h.1 k), fun k => hm.2.1 (h.2.1 k), fun k => hm.2.2 (h.2.2 k)⟩
+
+theorem marks_other {k : UInt8} (r : Slot) (s : UInt64) (id : ByteArray)
+    (h : k ≠ 1 ∧ k ≠ 2 ∧ k ≠ 3 ∧ k ≠ 4 ∧ k ≠ 5) : Marks r ⟨k, s, id⟩ := by
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  refine ⟨fun e => ?_, fun e => absurd e h2, fun e => ?_⟩
+  · rcases e with e | e
+    · exact absurd e h1
+    · exact absurd e h3
+  · rcases e with e | e | e
+    · exact absurd e h3
+    · exact absurd e h4
+    · exact absurd e h5
+
+theorem vote_other {k : UInt8} (before : List Act) (s : UInt64) (id : ByteArray) (h1 : k ≠ 1) (h2 : k ≠ 2) :
+    VoteOk r0 sn before ⟨k, s, id⟩ :=
+  ⟨fun e => absurd e h1, fun e => absurd e h2⟩
 
 /-! ## Frames -/
 
@@ -261,117 +305,142 @@ theorem about_of_slots {a b : State} (h : b.slots = a.slots) (x : UInt64) : b.ab
 
 theorem good_frame (st st' : State) (h : Inv r0 sn st) (hs : st'.since = st.since) (hsl : st'.slots = st.slots)
     (hf : st'.final = st.final) (ha : st'.acts = st.acts) (hr : st'.root = st.root) : Good r0 sn st st' := by
-  refine ⟨{ ids := h.ids, since := (by rw [hs]; exact h.since), recs := ?_, final := (by rw [hf]; exact h.final), fresh := ?_ }, [], by rw [ha]; simp, NewOk.nil⟩
+  refine ⟨{ ids := h.ids, cids := h.cids, since := (by rw [hs]; exact h.since), recs := ?_, final := (by rw [hf]; exact h.final), marks := ?_ }, [], by rw [ha]; simp, NewOk.nil⟩
   · intro r hr; rw [ha]; rw [hsl] at hr; exact h.recs r hr
-  · intro x hx hn v hv hk
-    rw [hr] at hx; rw [about_of_slots hsl] at hn; rw [ha] at hv
-    exact h.fresh x hx hn v hv hk
+  · intro v hv hlt
+    rw [hr] at hlt; rw [about_of_slots hsl]; rw [ha] at hv
+    exact h.marks v hv hlt
 
 /-! ## The steps every rule is made of -/
 
 theorem inv_put (st : State) (r : Slot) (h : Inv r0 sn st) (hr : RecOk r0 sn st.acts.toList r)
-    (hany : (st.about r.slot).any = true → r.any = true) : Good r0 sn st (st.put r) := by
+    (hmono : Mono (st.about r.slot) r) : Good r0 sn st (st.put r) := by
   have hacts : (st.put r).acts = st.acts := put_acts st r
-  refine ⟨{ ids := h.ids, since := (by rw [put_since]; exact h.since), recs := ?_, final := (by rw [put_final]; exact h.final), fresh := ?_ }, [], by rw [hacts]; simp, NewOk.nil⟩
+  refine ⟨{ ids := h.ids, cids := h.cids, since := (by rw [put_since]; exact h.since), recs := ?_, final := (by rw [put_final]; exact h.final), marks := ?_ }, [], by rw [hacts]; simp, NewOk.nil⟩
   · intro y hy; rw [hacts]
     rcases mem_put st r y hy with rfl | hm
     · exact hr
     · exact h.recs _ hm
-  · intro x hx ha v hv hk
-    rw [put_root] at hx; rw [hacts] at hv
-    by_cases hxr : x = r.slot
-    · subst hxr
-      rw [put_about_same] at ha
-      have : (st.about r.slot).any = false := by
-        cases hc : (st.about r.slot).any
-        · rfl
-        · rw [hany hc] at ha; simp at ha
-      exact h.fresh _ hx this v hv hk
-    · rw [put_about_other _ _ _ hxr] at ha; exact h.fresh _ hx ha v hv hk
+  · intro v hv hlt
+    rw [put_root] at hlt; rw [hacts] at hv
+    by_cases hxr : v.slot = r.slot
+    · have := h.marks v hv hlt
+      rw [hxr] at this ⊢
+      rw [put_about_same]
+      exact marks_mono hmono this
+    · rw [put_about_other _ _ _ hxr]; exact h.marks v hv hlt
 
 theorem inv_does (st : State) (k : UInt8) (s : UInt64) (id : ByteArray) (h : Inv r0 sn st)
-    (hj : k = 1 → NotarOk r0 sn st.acts.toList ⟨k, s, id⟩)
-    (hf : (k = 1 ∨ k = 3) → st.root < s → (st.about s).any = true) : Good r0 sn st (st.does k s id) := by
+    (hj : VoteOk r0 sn st.acts.toList ⟨k, s, id⟩)
+    (hf : st.root < s → Marks (st.about s) ⟨k, s, id⟩) : Good r0 sn st (st.does k s id) := by
   rw [does_push st k s id h.since]
-  refine ⟨{ ids := h.ids, since := h.since, recs := ?_, final := h.final, fresh := ?_ },
+  refine ⟨{ ids := h.ids, cids := h.cids, since := h.since, recs := ?_, final := h.final, marks := ?_ },
     [⟨k, s, id⟩], by simp, NewOk.push [] _ NewOk.nil (by simpa using hj)⟩
   · intro r hr
     exact rec_mono (h.recs r hr) (by intro v hv; simp [hv])
-  · intro x hx ha v hv hk
-    change (st.about x).any = false at ha
+  · intro v hv hlt
+    change st.root < v.slot at hlt
+    show Marks (st.about v.slot) v
+    change v ∈ (st.acts.push ⟨k, s, id⟩).toList at hv
     simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hv
     rcases hv with hv | rfl
-    · exact h.fresh x hx ha v hv hk
-    · intro he
-      have := hf hk (by rw [← he] at hx; exact hx)
-      change s = x at he
-      rw [he, ha] at this; simp at this
+    · exact h.marks v hv hlt
+    · exact hf hlt
 
 /-- A record put in, and the vote it notes sent with it. -/
 theorem inv_mark (st : State) (r : Slot) (a : Act) (h : Inv r0 sn st)
     (hr : RecOk r0 sn (st.acts.toList ++ [a]) r)
-    (hany : (st.about r.slot).any = true → r.any = true)
-    (hj : a.kind = 1 → NotarOk r0 sn st.acts.toList a)
-    (hf : (a.kind = 1 ∨ a.kind = 3) → st.root < a.slot → a.slot = r.slot ∧ r.any = true) :
+    (hmono : Mono (st.about r.slot) r)
+    (hj : VoteOk r0 sn st.acts.toList a)
+    (hf : st.root < a.slot → a.slot = r.slot ∧ Marks r a) :
     Good r0 sn st ((st.put r).does a.kind a.slot a.id) := by
   rw [does_push _ _ _ _ (by rw [put_since]; exact h.since)]
   have e : ((st.put r).acts.push ⟨a.kind, a.slot, a.id⟩).toList = st.acts.toList ++ [a] := by
     rw [Array.toList_push, put_acts]
-  refine ⟨{ ids := h.ids, since := (by show (st.put r).since = 0; rw [put_since]; exact h.since), recs := ?_, final := (by show ∀ b ∈ (st.put r).final.toList, _; rw [put_final]; exact h.final), fresh := ?_ }, [a], e, NewOk.push [] _ NewOk.nil (by simpa using hj)⟩
+  refine ⟨{ ids := h.ids, cids := h.cids, since := (by show (st.put r).since = 0; rw [put_since]; exact h.since), recs := ?_, final := (by show ∀ b ∈ (st.put r).final.toList, _; rw [put_final]; exact h.final), marks := ?_ }, [a], e, NewOk.push [] _ NewOk.nil (by simpa using hj)⟩
   · intro y hy
     rw [e]
     rcases mem_put st r y hy with rfl | hm
     · exact hr
     · exact rec_mono (h.recs _ hm) (by intro v hv; simp [hv])
-  · intro x hx ha v hv hk
-    change (st.put r).root < x at hx
-    rw [put_root] at hx
-    change ((st.put r).about x).any = false at ha
+  · intro v hv hlt
+    change (st.put r).root < v.slot at hlt
+    rw [put_root] at hlt
+    show Marks ((st.put r).about v.slot) v
+    change v ∈ ((st.put r).acts.push ⟨a.kind, a.slot, a.id⟩).toList at hv
     rw [e] at hv
     simp only [List.mem_append, List.mem_singleton] at hv
-    by_cases hxr : x = r.slot
-    · subst hxr
-      rw [put_about_same] at ha
-      rcases hv with hv | rfl
-      · have : (st.about r.slot).any = false := by
-          cases hc : (st.about r.slot).any
-          · rfl
-          · rw [hany hc] at ha; simp at ha
-        exact h.fresh _ hx this v hv hk
-      · intro he
-        have := (hf hk (by rw [he]; exact hx)).2
-        rw [this] at ha; simp at ha
-    · rw [put_about_other _ _ _ hxr] at ha
-      rcases hv with hv | rfl
-      · exact h.fresh _ hx ha v hv hk
-      · intro he
-        have := (hf hk (by rw [he]; exact hx)).1
-        exact hxr (he ▸ this)
-
-theorem kind_ne {k : UInt8} (h1 : k ≠ 1) (h3 : k ≠ 3) : ¬ (k = 1 ∨ k = 3) := by
-  intro h; rcases h with h | h
-  · exact h1 h
-  · exact h3 h
+    rcases hv with hv | rfl
+    · by_cases hxr : v.slot = r.slot
+      · have := h.marks v hv hlt
+        rw [hxr] at this ⊢
+        rw [put_about_same]
+        exact marks_mono hmono this
+      · rw [put_about_other _ _ _ hxr]; exact h.marks v hv hlt
+    · obtain ⟨hs, hm⟩ := hf hlt
+      rw [hs, put_about_same]; exact hm
 
 theorem inv_wants (st : State) (b : Block) (h : Inv r0 sn st) : Good r0 sn st (st.wants b) := by
   unfold State.wants; split
   · exact good_refl h
-  · exact inv_does _ _ _ _ h (fun e => absurd e (by decide)) (fun e => absurd e (kind_ne (by decide) (by decide)))
+  · exact inv_does _ _ _ _ h (vote_other _ _ _ (by decide) (by decide)) (fun _ => marks_other _ _ _ (by decide))
 
-theorem inv_tryFinal (st : State) (b : Block) (h : Inv r0 sn st) : Good r0 sn st (st.tryFinal b) := by
+/-- No vote of the kinds `ks` in a slot after the root whose record does not note one. -/
+theorem Inv.unmarked {st : State} (h : Inv r0 sn st) {x : UInt64} (hx : st.root < x) {v : Act}
+    (hv : v ∈ st.acts.toList) (he : v.slot = x) : Marks (st.about x) v := by
+  have := h.marks v hv (he ▸ hx); rwa [he] at this
+
+theorem inv_tryFinal (st : State) (b : Block) (h : Inv r0 sn st) (hlt : st.root < b.slot) : Good r0 sn st (st.tryFinal b) := by
   unfold State.tryFinal; dsimp only; split
   · exact good_refl h
-  · have g1 := inv_put st { st.about b.slot with over := true } h (h.about b.slot)
-      (hany_same st b.slot _ rfl (about_slot _ _))
-    exact good_trans g1 (inv_does _ _ _ _ g1.1 (fun e => absurd e (by decide))
-      (fun e => absurd e (kind_ne (by decide) (by decide))))
+  · rename_i hc
+    have h1 : among (st.about b.slot).notarized b = true := by
+      cases e : among (st.about b.slot).notarized b
+      · simp [e] at hc
+      · rfl
+    have h2 : (st.about b.slot).over = false := by
+      cases e : (st.about b.slot).over
+      · rfl
+      · simp [e] at hc
+    have h3 : (st.about b.slot).bad = false := by
+      cases e : (st.about b.slot).bad
+      · rfl
+      · simp [e] at hc
+    have h4 : (st.about b.slot).voted = b.id := by
+      by_cases e : (st.about b.slot).voted = b.id
+      · exact e
+      · exact absurd (by simp [e]) hc
+    have g1 := inv_put st { st.about b.slot with over := true } h (h.about b.slot)
+      (mono_at st b.slot _ (about_slot _ _) ⟨keep, fun _ => rfl, keep⟩)
+    refine good_trans g1 (inv_does _ _ _ _ g1.1 ⟨fun e => by simp at e, fun _ => ?_⟩ (fun _ => ?_))
+    · rw [put_acts]
+      refine ⟨fun v hv he => ?_, ?_⟩
+      · obtain ⟨_, mo, mb⟩ := h.unmarked hlt hv he
+        rw [h2] at mo; rw [h3] at mb
+        refine ⟨fun k => ?_, fun k => ?_, fun k => ?_, fun k => ?_⟩
+        · have := mo k; simp at this
+        · have := mb (Or.inl k); simp at this
+        · have := mb (Or.inr (Or.inl k)); simp at this
+        · have := mb (Or.inr (Or.inr k)); simp at this
+      · obtain ⟨x, hx, rfl⟩ := among_mem _ _ h1
+        have hr := h.about x.slot
+        obtain ⟨_, h9⟩ := hr.2.2.1 x hx
+        have hne := h.cids _ h9 rfl
+        have hv := hr.2.2.2.2.2 (by rw [h4]; exact hne)
+        rw [about_slot, h4] at hv
+        exact ⟨x.id, h9, hv⟩
+    · rw [put_about_at (r := { st.about b.slot with over := true }) _ _ (about_slot st b.slot)]
+      exact ⟨fun e => by rcases e with e | e <;> simp at e, fun _ => rfl,
+        fun e => by rcases e with e | e | e <;> simp at e⟩
 
 theorem inv_skip (st : State) (x : UInt64) (h : Inv r0 sn st) : Good r0 sn st (st.skip x) := by
   unfold State.skip; dsimp only; split
-  · have g1 := inv_put st { st.about x with skipped := true } h (h.about x) (fun _ => by simp [Slot.any])
-    refine good_trans g1 (inv_does _ _ _ _ g1.1 (fun e => absurd e (by decide)) ?_)
-    intro _ _
-    rw [put_about_at (r := { st.about x with skipped := true }) _ _ (about_slot st x)]; simp [Slot.any]
+  · have g1 := inv_put st { st.about x with skipped := true } h (h.about x)
+      (mono_at st x _ (about_slot _ _) ⟨fun _ => by simp [Slot.any], keep, fun _ => by simp [Slot.bad]⟩)
+    refine good_trans g1 (inv_does _ _ _ _ g1.1 (vote_other _ _ _ (by decide) (by decide)) ?_)
+    intro _
+    rw [put_about_at (r := { st.about x with skipped := true }) _ _ (about_slot st x)]
+    exact ⟨fun _ => by simp [Slot.any], fun e => by simp at e, fun _ => by simp [Slot.bad]⟩
   · exact good_refl h
 
 theorem inv_skipWindow (st : State) (s : UInt64) (h : Inv r0 sn st) : Good r0 sn st (st.skipWindow s) := by
@@ -389,9 +458,11 @@ theorem inv_notarFallback (st : State) (b : Block) (h : Inv r0 sn st) : Good r0 
   split
   · exact good_refl g1.1
   · have g2 := inv_put s1 { s1.about b.slot with fallbacks := (s1.about b.slot).fallbacks.push b.id } g1.1
-      (g1.1.about b.slot) (hany_same s1 b.slot _ rfl (about_slot _ _))
-    exact good_trans g2 (inv_does _ _ _ _ g2.1 (fun e => absurd e (by decide))
-      (fun e => absurd e (kind_ne (by decide) (by decide))))
+      (g1.1.about b.slot) (mono_at s1 b.slot _ (about_slot _ _) ⟨keep, keep, fun _ => by simp [Slot.bad]⟩)
+    refine good_trans g2 (inv_does _ _ _ _ g2.1 (vote_other _ _ _ (by decide) (by decide)) (fun _ => ?_))
+    rw [put_about_at (r := { s1.about b.slot with fallbacks := (s1.about b.slot).fallbacks.push b.id }) _ _ (about_slot s1 b.slot)]
+    exact ⟨fun e => by rcases e with e | e <;> simp at e, fun e => by simp at e,
+      fun _ => by simp [Slot.bad]⟩
 
 theorem inv_skipFallbackVote (st : State) (s : UInt64) (h : Inv r0 sn st) : Good r0 sn st (st.skipFallbackVote s) := by
   unfold State.skipFallbackVote; dsimp only
@@ -401,9 +472,11 @@ theorem inv_skipFallbackVote (st : State) (s : UInt64) (h : Inv r0 sn st) : Good
   split
   · exact good_refl g1.1
   · have g2 := inv_put s1 { s1.about s with skipFallback := true } g1.1
-      (g1.1.about s) (hany_same s1 s _ rfl (about_slot _ _))
-    exact good_trans g2 (inv_does _ _ _ _ g2.1 (fun e => absurd e (by decide))
-      (fun e => absurd e (kind_ne (by decide) (by decide))))
+      (g1.1.about s) (mono_at s1 s _ (about_slot _ _) ⟨keep, keep, fun _ => by simp [Slot.bad]⟩)
+    refine good_trans g2 (inv_does _ _ _ _ g2.1 (vote_other _ _ _ (by decide) (by decide)) (fun _ => ?_))
+    rw [put_about_at (r := { s1.about s with skipFallback := true }) _ _ (about_slot s1 s)]
+    exact ⟨fun e => by rcases e with e | e <;> simp at e, fun e => by simp at e,
+      fun _ => by simp [Slot.bad]⟩
 
 /-- A loop each of whose steps keeps `P` of the elements it runs over keeps `P`. -/
 theorem forIn_mem {α β : Type} (P : β → Prop) (l : List α) (init : β) (f : α → β → Id (ForInStep β))
@@ -472,12 +545,13 @@ theorem inv_tryNotarize (st : State) (b p : Block) (h : Inv r0 sn st) (hb : (⟨
         ⟨hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1, hr.2.2.2.2.1, fun _ => by
           show (⟨1, (st.about b.slot).slot, b.id⟩ : Act) ∈ _
           rw [about_slot]; simp⟩
-        (fun hc => by
-          have : (st.about (st.about b.slot).slot).any = false := by rw [about_slot]; exact hna
-          rw [this] at hc; simp at hc)
-        (fun _ => ⟨h.fresh b.slot hroot hna, p, hb, hpar⟩)
-        (fun _ _ => ⟨(about_slot st b.slot).symm, by simp [Slot.any, hids.1]⟩)
-      exact good_trans g1 (inv_tryFinal _ _ g1.1)
+        (mono_at st b.slot _ (about_slot _ _) ⟨fun hc => by rw [hna] at hc; simp at hc, keep, keep⟩)
+        ⟨fun _ => ⟨fun v hv hk he => by
+            have := (h.unmarked hroot hv he).1 hk
+            rw [hna] at this; simp at this, p, hb, hpar⟩, fun e => by simp at e⟩
+        (fun _ => ⟨(about_slot st b.slot).symm, fun _ => by simp [Slot.any, hids.1],
+          fun e => by simp at e, fun e => by rcases e with e | e | e <;> simp at e⟩)
+      exact good_trans g1 (inv_tryFinal _ _ g1.1 (by rw [does_root, put_root]; exact hroot))
     split
     · rename_i hfirst
       split
@@ -534,7 +608,7 @@ theorem inv_parentReady (st : State) (slot : UInt64) (p : Block) (now : UInt64) 
       · exact good_refl h
       · have hr := h.about slot
         refine inv_put _ _ h ⟨fun q hq => ?_, hr.2.1, hr.2.2.1, hr.2.2.2.1, hr.2.2.2.2.1, hr.2.2.2.2.2⟩
-          (hany_same st slot _ rfl (about_slot _ _))
+          (mono_at st slot _ (about_slot _ _) ⟨keep, keep, keep⟩)
         simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hq
         show ReadyAt r0 sn (st.about slot).slot q
         rw [about_slot]
@@ -589,7 +663,7 @@ theorem inv_tryRoot (st : State) (h : Inv r0 sn st) : Good r0 sn st st.tryRoot :
     generalize hF : forIn (m := Id) st.final (Array.emptyWithCapacity 4) (keepFinal st.best.slot) = F at hf
     generalize forIn (m := Id) st.timers (Array.emptyWithCapacity st.timers.size) (keepTimer st.best.slot) = T
     have i1 : Inv r0 sn ({ st with root := st.best.slot, rootId := st.best.id, slots := S, final := F, timers := T } : State) := by
-      refine { ids := h.ids, since := h.since, recs := ?_, final := ?_, fresh := ?_ }
+      refine { ids := h.ids, cids := h.cids, since := h.since, recs := ?_, final := ?_, marks := ?_ }
       · intro r hr
         change r ∈ S.toList at hr
         rw [hs] at hr
@@ -598,18 +672,18 @@ theorem inv_tryRoot (st : State) (h : Inv r0 sn st) : Good r0 sn st st.tryRoot :
         change b ∈ F.toList at hb'
         rw [hf] at hb'
         exact h.final b (List.mem_filter.mp hb').1
-      · intro x hx hn v hv hk
-        change st.best.slot < x at hx
-        have he : ({ st with root := st.best.slot, rootId := st.best.id, slots := S, final := F, timers := T } : State).about x = st.about x := by
+      · intro v hv hx
+        change st.best.slot < v.slot at hx
+        have he : ({ st with root := st.best.slot, rootId := st.best.id, slots := S, final := F, timers := T } : State).about v.slot = st.about v.slot := by
           rw [about_eq, about_eq]
           show (S.toList.find? _).getD _ = _
           rw [hs, find_keep _ _ _ (UInt64.le_of_lt hx)]
-        rw [he] at hn
-        exact h.fresh x (UInt64.lt_trans hlt hx) hn v hv hk
+        rw [he]
+        exact h.marks v hv (UInt64.lt_trans hlt hx)
     have g1 : Good r0 sn st ({ st with root := st.best.slot, rootId := st.best.id, slots := S, final := F, timers := T } : State) :=
       ⟨i1, [], by simp, NewOk.nil⟩
-    exact good_trans g1 (inv_does _ _ _ _ i1 (fun e => absurd e (by decide))
-      (fun e => absurd e (kind_ne (by decide) (by decide))))
+    exact good_trans g1 (inv_does _ _ _ _ i1 (vote_other _ _ _ (by decide) (by decide))
+      (fun _ => marks_other _ _ _ (by decide)))
 
 /-! ## Finality -/
 
@@ -646,7 +720,7 @@ theorem inv_settle (st0 : State) (b : Block) (now : UInt64) (h : Inv r0 sn st0) 
 
 theorem inv_pushFinal (st : State) (b : Block) (h : Inv r0 sn st) (hb : isFinal sn b) :
     Good r0 sn st ({ st with final := st.final.push b } : State) := by
-  refine ⟨{ ids := h.ids, since := h.since, recs := h.recs, final := ?_, fresh := h.fresh }, [], by simp, NewOk.nil⟩
+  refine ⟨{ ids := h.ids, cids := h.cids, since := h.since, recs := h.recs, final := ?_, marks := h.marks }, [], by simp, NewOk.nil⟩
   intro x hx
   change x ∈ (st.final.push b).toList at hx
   simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hx
@@ -701,7 +775,7 @@ theorem inv_spread (st0 : State) (from_ : UInt64) (parents : Array Block) (now :
         · rename_i h4
           have hr := hs.1.about p.2
           refine good_trans hs (inv_put _ _ hs.1 ⟨fun x hx => ?_, hr.2.1, hr.2.2.1, hr.2.2.2.1, hr.2.2.2.2.1, hr.2.2.2.2.2⟩
-            (hany_same s p.2 _ rfl (about_slot _ _)))
+            (mono_at s p.2 _ (about_slot _ _) ⟨keep, keep, keep⟩))
           simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hx
           show ReadyAt r0 sn (s.about p.2).slot x
           rw [about_slot]
@@ -735,7 +809,7 @@ theorem inv_certifiedAbove (st : State) (b : Block) (now floor : UInt64) (h : In
   split
   · exact good_refl h
   · have g1 := inv_put st { st.about b.slot with certified := (st.about b.slot).certified.push b } h (h.about b.slot)
-      (hany_same st b.slot _ rfl (about_slot _ _))
+      (mono_at st b.slot _ (about_slot _ _) ⟨keep, keep, keep⟩)
     have g2 := inv_spread _ (b.slot + 1) ((Array.emptyWithCapacity 1 : Array Block).push b) now g1.1 (by
       intro q hq
       simp at hq
@@ -790,8 +864,8 @@ theorem inv_certificate (st0 : State) (kind : UInt8) (slot : UInt64) (id : ByteA
               rcases hx with hx | rfl
               · exact q3 x hx
               · exact ⟨rfl, hc⟩, hr.2.2.2.1, hr.2.2.2.2.1, hr.2.2.2.2.2⟩
-            (hany_same st0 slot _ rfl (about_slot _ _))
-          have g2 := inv_tryFinal _ ⟨slot, id⟩ g1.1
+            (mono_at st0 slot _ (about_slot _ _) ⟨keep, keep, keep⟩)
+          have g2 := inv_tryFinal _ ⟨slot, id⟩ g1.1 (by rw [put_root]; exact UInt64.not_le.mp hroot)
           have g3 := inv_wants _ ⟨slot, id⟩ g2.1
           have g4 := inv_certifiedBlock _ ⟨slot, id⟩ now g3.1 (Or.inr (Or.inl hc))
           have h1 := good_trans g1 (good_trans g2 (good_trans g3 g4))
@@ -810,7 +884,7 @@ theorem inv_certificate (st0 : State) (kind : UInt8) (slot : UInt64) (id : ByteA
             have g0 := inv_put st0 { st0.about slot with finalCert := true } h
               ⟨hr.1, hr.2.1, hr.2.2.1, fun _ => by show ∃ i, (7, (st0.about slot).slot, i) ∈ sn.certs; rw [about_slot]; exact ⟨id, hc⟩,
                 hr.2.2.2.2.1, hr.2.2.2.2.2⟩
-              (hany_same st0 slot _ rfl (about_slot _ _))
+              (mono_at st0 slot _ (about_slot _ _) ⟨keep, keep, keep⟩)
             refine forIn_mem (fun s => Good r0 sn st0 s) _ _ _ ?_ g0
             intro x hx s hs
             obtain ⟨e, h9⟩ := q3 x hx
@@ -834,7 +908,7 @@ theorem inv_certificate (st0 : State) (kind : UInt8) (slot : UInt64) (id : ByteA
               have g1 := inv_put st0 { st0.about slot with skipCert := true } h
                 ⟨hr.1, fun _ => by show isSkipped sn (st0.about slot).slot ∧ (st0.about slot).slot ≠ 0; rw [about_slot]; exact ⟨hsk, hnz⟩,
                   hr.2.2.1, hr.2.2.2.1, hr.2.2.2.2.1, hr.2.2.2.2.2⟩
-                (hany_same st0 slot _ rfl (about_slot _ _))
+                (mono_at st0 slot _ (about_slot _ _) ⟨keep, keep, keep⟩)
               refine good_trans g1 (inv_spread _ _ _ _ g1.1 (fun q hq => ?_))
               by_cases hz : slot + 1 = 0
               · right; exact hz
@@ -845,7 +919,7 @@ theorem inv_certificate (st0 : State) (kind : UInt8) (slot : UInt64) (id : ByteA
 
 theorem inv_withSafe (st : State) (slot : UInt64) (safe : Array Block) (h : Inv r0 sn st) : Good r0 sn st (st.withSafe slot safe) := by
   unfold State.withSafe; dsimp only; split
-  · have g := inv_put st { st.about slot with safe := safe } h (h.about slot) (hany_same st slot _ rfl (about_slot _ _))
+  · have g := inv_put st { st.about slot with safe := safe } h (h.about slot) (mono_at st slot _ (about_slot _ _) ⟨keep, keep, keep⟩)
     exact good_trans g (inv_trySafe _ g.1)
   · exact good_refl h
 
@@ -863,7 +937,7 @@ theorem inv_hold (st : State) (b p : Block) (h : Inv r0 sn st) (hb : (⟨b, p⟩
   · exact good_refl h
   · have hr := h.about b.slot
     refine inv_put _ _ h ⟨hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1, fun x hx => ?_, hr.2.2.2.2.2⟩
-      (hany_same st b.slot _ rfl (about_slot _ _))
+      (mono_at st b.slot _ (about_slot _ _) ⟨keep, keep, keep⟩)
     simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hx
     rcases hx with hx | rfl
     · exact hr.2.2.2.2.1 x hx
@@ -947,9 +1021,10 @@ theorem rec_seen {a b : Seen} (hle : a.le b) {acts : List Act} {r : Slot} (h : R
   · obtain ⟨id, h⟩ := h4 hf; exact ⟨id, hle.1 _ h⟩
 
 theorem inv_seen {a b : Seen} {st : State} (h : Inv r0 a st) (hle : a.le b)
-    (hids : ∀ x ∈ b.held, x.block.id.size ≠ 0 ∧ x.parent.id.size ≠ 0) : Inv r0 b st :=
-  { ids := hids, since := h.since, recs := fun r hr => rec_seen hle (h.recs r hr),
-    final := fun x hx => final_mono hle (h.final x hx), fresh := h.fresh }
+    (hids : ∀ x ∈ b.held, x.block.id.size ≠ 0 ∧ x.parent.id.size ≠ 0)
+    (hcids : ∀ c ∈ b.certs, c.1 = 9 → c.2.2.size ≠ 0) : Inv r0 b st :=
+  { ids := hids, cids := hcids, since := h.since, recs := fun r hr => rec_seen hle (h.recs r hr),
+    final := fun x hx => final_mono hle (h.final x hx), marks := h.marks }
 
 theorem le_add (sn : Seen) (e : Event) : sn.le (sn.add e) := by
   cases e with
@@ -970,6 +1045,20 @@ theorem ids_add (sn : Seen) (e : Event) (h : ∀ x ∈ sn.held, x.block.id.size 
     · exact h x hx
   | _ => exact h
 
+theorem cids_add (sn : Seen) (e : Event) (h : ∀ c ∈ sn.certs, c.1 = 9 → c.2.2.size ≠ 0)
+    (he : e.ids) : ∀ c ∈ (sn.add e).certs, c.1 = 9 → c.2.2.size ≠ 0 := by
+  cases e with
+  | certificate k s id now =>
+    intro c hc
+    simp only [Seen.add, List.mem_cons] at hc
+    rcases hc with rfl | hc
+    · exact he
+    · exact h c hc
+  | block => exact h
+  | weigh => exact h
+  | stall => exact h
+  | tick => exact h
+
 end
 
 /-! ## Any run of events -/
@@ -979,7 +1068,7 @@ theorem inv_run (r0 : Block) (sn : Seen) (st : State) (es : List Event) (h : Inv
   induction es generalizing sn st with
   | nil => exact h
   | cons e es ih =>
-    have h1 : Inv r0 (sn.add e) st := inv_seen h (le_add sn e) (ids_add sn e h.ids (hids e (by simp)))
+    have h1 : Inv r0 (sn.add e) st := inv_seen h (le_add sn e) (ids_add sn e h.ids (hids e (by simp))) (cids_add sn e h.cids (hids e (by simp)))
     exact ih (sn.add e) _ (inv_apply st e h1).1 (fun x hx => hids x (by simp [hx]))
 
 theorem inv_start (root : Block) (T now : UInt64) : Inv root Seen.none (start root T now) := by
@@ -987,25 +1076,22 @@ theorem inv_start (root : Block) (T now : UInt64) : Inv root Seen.none (start ro
   dsimp only
   have h0 : Inv root Seen.none (⟨root.slot, Array.emptyWithCapacity 64, Array.emptyWithCapacity 4, Array.emptyWithCapacity 24,
       0, T, 0, Array.emptyWithCapacity 8, false, 0, root.id⟩ : State) :=
-    { ids := (by simp [Seen.none]), since := rfl, recs := (by simp), final := (by simp), fresh := (by simp) }
+    { ids := (by simp [Seen.none]), cids := (by simp [Seen.none]), since := rfl, recs := (by simp), final := (by simp), marks := (by simp) }
   refine (inv_parentReady _ _ _ _ h0 (fun hlt => Or.inl ⟨Or.inr rfl, hlt, fun x h1 h2 => ?_⟩)).1
   have hz : root.slot + 1 ≠ 0 := by
     intro hz; change root.slot < root.slot + 1 at hlt; rw [hz] at hlt
     exact absurd hlt (by simp [UInt64.lt_iff_toNat_lt])
   exact absurd h1 (UInt64.not_lt.mpr (le_of_lt_succ _ _ hz h2))
 
-/-- **`Voter` refines Algorithm 1's votes to notarize.** From `start`, after any events `es`, the next
-event `e` only appends to the acts, and every vote to notarize it appends meets `TRYNOTAR`'s guard,
-given the certificates and blocks seen up to and including `e` and the votes cast before it: none in its
-slot yet (to notarize or skip); a block held here, built on a parent that is ready for its slot if the
-slot opens a window (Definition 15, or the final-block departure, `ByFinal`), and otherwise is the block
-of the slot before, which this validator voted to notarize. Block ids are assumed not empty. -/
-theorem notar_votes (root : Block) (T now : UInt64) (es : List Event) (e : Event) (hids : ∀ x ∈ es ++ [e], x.ids) :
+/-- **`Voter` refines Algorithm 1.** From `start`, after any events `es`, the next event `e` only appends
+to the acts, and every vote it appends meets the guard of its kind (`VoteOk`), given the certificates and
+blocks seen up to and including `e` and the votes cast before it. Block ids are assumed not empty. -/
+theorem votes_refine (root : Block) (T now : UInt64) (es : List Event) (e : Event) (hids : ∀ x ∈ es ++ [e], x.ids) :
     let st := run (start root T now) es
     ∃ l, (e.apply st).acts.toList = st.acts.toList ++ l ∧ NewOk root (seenOf (es ++ [e])) st.acts.toList l := by
   intro st
   have h := inv_run root Seen.none _ es (inv_start root T now) (fun x hx => hids x (by simp [hx]))
-  have h1 := inv_seen h (le_add _ e) (ids_add _ e h.ids (hids e (by simp)))
+  have h1 := inv_seen h (le_add _ e) (ids_add _ e h.ids (hids e (by simp))) (cids_add _ e h.cids (hids e (by simp)))
   have g := inv_apply st e h1
   have e1 : seenOf (es ++ [e]) = (es.foldl Seen.add Seen.none).add e := by
     simp [seenOf, List.foldl_append]
@@ -1013,13 +1099,13 @@ theorem notar_votes (root : Block) (T now : UInt64) (es : List Event) (e : Event
   exact g.2
 
 /-- What `start` casts (nothing, in fact) meets the guard as well. -/
-theorem notar_votes_start (root : Block) (T now : UInt64) :
+theorem votes_refine_start (root : Block) (T now : UInt64) :
     NewOk root Seen.none [] (start root T now).acts.toList := by
   unfold start
   dsimp only
   have h0 : Inv root Seen.none (⟨root.slot, Array.emptyWithCapacity 64, Array.emptyWithCapacity 4, Array.emptyWithCapacity 24,
       0, T, 0, Array.emptyWithCapacity 8, false, 0, root.id⟩ : State) :=
-    { ids := (by simp [Seen.none]), since := rfl, recs := (by simp), final := (by simp), fresh := (by simp) }
+    { ids := (by simp [Seen.none]), cids := (by simp [Seen.none]), since := rfl, recs := (by simp), final := (by simp), marks := (by simp) }
   have g := inv_parentReady _ (root.slot + 1) root now h0 (fun hlt => Or.inl ⟨Or.inr rfl, hlt, fun x h1 h2 => by
     have hz : root.slot + 1 ≠ 0 := by
       intro hz; change root.slot < root.slot + 1 at hlt; rw [hz] at hlt
