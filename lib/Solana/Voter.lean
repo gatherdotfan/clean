@@ -437,12 +437,22 @@ def State.finalized (st0 : State) (b : Block) (now : UInt64) : State :=
   else if among st.final b then st.settle b now
   else (({ st with final := st.final.push b }).wants b).settle b now
 
+/-- The highest slot with a record (0: none). -/
+def State.lastSlot (st : State) : UInt64 := Id.run do
+  let mut top : UInt64 := 0
+  for r in st.slots do
+    if r.slot > top then
+      top := r.slot
+  return top
+
 /-- The blocks of `parents` are ready to be built on in slot `s`, and in every slot after it while
-the slots between are certified skipped. -/
+the slots between are certified skipped. A slot past the last one with a record has no certificate,
+so the walk stops there at the latest, however many slots were skipped. -/
 def State.spread (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) : State := Id.run do
   let mut st := st0
   let mut s := from_
-  for _ in [0:1024] do
+  let top := st0.lastSlot
+  for _ in [0:(if from_ <= top then (top - from_).toNat + 2 else 1)] do
     for p in parents do
       let t := st.about s
       if !(among t.ready p) then

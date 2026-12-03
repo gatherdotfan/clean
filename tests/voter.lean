@@ -110,4 +110,13 @@ def main : IO Unit := do
   -- nothing final for a while: the deadlines grow, 1.05 times a window (400 ms × 1.05ⁿ rounded up, as Agave)
   IO.println s!"wait for slot 416: {st2.delay 416} ms; stalled at 408: {(st2.stall 408).delay 416} ms, for slot 420: {(st2.stall 408).delay 420} ms, for slot 448: {(st2.stall 408).delay 448} ms, slot 100000: {(st2.stall 408).delay 100000} ms"
   IO.println s!"votes to send again after slot 411: {(st2.cast 411).size}"
+  -- a parent's certificate that comes after the skip certificates of more than a thousand slots after
+  -- it: it is ready past all of them, and a block of the first window after them, built on it, is voted for
+  let x := block 1000 "X"
+  let mut st4 ← after "start at root 999 S" (start (block 999 "S") 200 9000)
+  for i in [1001:2104] do
+    st4 := st4.certificate 11 (UInt64.ofNat i) ByteArray.empty 9100
+  st4 ← after "certificates: slots 1001 to 2103 skipped" st4
+  st4 ← after "certificate: 1000 X notarized" (st4.certificate 9 1000 x.id 9200)
+  st4 ← after "block 2104 Y on X" (st4.block (block 2104 "Y") x 9300)
 
