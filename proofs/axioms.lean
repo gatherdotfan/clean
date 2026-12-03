@@ -8,6 +8,7 @@ import Proofs.AlpenglowProgress
 import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
+import Proofs.VoterLive
 
 /-! What each theorem the README names rests on. `make proofs` runs this after `lake build Proofs` and
 requires every line to list only Lean's three standard axioms (`propext`, `Classical.choice`,
@@ -66,3 +67,5 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Alpenglow.Safety.Live.reach_spread
 #print axioms Alpenglow.Safety.Live.keeps_going
 #print axioms Alpenglow.Safety.Witness.hypotheses_hold
+-- what `Voter` does on an endless run that keeps a network going (layer 2)
+#print axioms Voter.Stream.timer_voted
