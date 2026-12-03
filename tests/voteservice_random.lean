@@ -64,7 +64,8 @@ def file (ks : Array Nat) (stakes : Array UInt64) (keys : Array ByteArray) : Byt
 def blockOf (slot variant : UInt64) : ByteArray := Wire.putU64 (Wire.putU64 ByteArray.empty slot) variant ++ Fast.zeroed 16 16
 
 /-- The votes there are to deliver: from each of validators 0 to 5, for the first `slots` slots of the
-epoch, a vote for block 0, for block 1, to finalize and to skip; some are delivered on another validator's
+epoch, a vote for block 0, for block 1, to finalize and to skip, and the fallback votes for each block and
+to skip; some are delivered on another validator's
 connection, where they count for that one. They all carry one signature (`sig`): the pairings that check
 a certificate are what `tests/voteservice.lean` covers, and would take the official toolchain's
 interpreter hours here. -/
@@ -77,6 +78,9 @@ def votesFor (slots : Nat) (sig : ByteArray) : Array (Nat × Votes.Message) := I
       out := out.push (k, ⟨1, slot, blockOf slot 1, sig, ByteArray.empty⟩)
       out := out.push (k, ⟨2, slot, ByteArray.empty, sig, ByteArray.empty⟩)
       out := out.push (k, ⟨3, slot, ByteArray.empty, sig, ByteArray.empty⟩)
+      out := out.push (k, ⟨4, slot, blockOf slot 0, sig, ByteArray.empty⟩)
+      out := out.push (k, ⟨4, slot, blockOf slot 1, sig, ByteArray.empty⟩)
+      out := out.push (k, ⟨5, slot, ByteArray.empty, sig, ByteArray.empty⟩)
   return out
 
 /-- What the histories have come to: the digest, and counts. -/

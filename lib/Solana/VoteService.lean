@@ -13,10 +13,14 @@ import Solana.Voter
   another without dropping any (`Outbox`);
 * **what to make of what arrives**. A vote counts as its connection's, whose identity the handshake
   proved; it is counted for a slot near the root, from a validator of that slot's epoch, once, and not
-  if it contradicts a vote the same validator cast in the slot (`rankFor`, `Pool.vote`). When votes of
-  three fifths of the stake agree, their signatures added up are a certificate, which is checked like
-  any other before it is used. A certificate that arrives is checked against the slot's epoch's
-  validators, and used and sent on only the first time (`Pool.certificate`).
+  if it contradicts a vote the same validator cast in the slot, by the rules Agave's pool keeps
+  (`rankFor`, `Tally.admits`, `Pool.vote`). When votes of three fifths of the stake agree, their
+  signatures added up are a certificate, which is checked like any other before it is used. The second
+  votes count too: votes to notarize a block and to notarize it as a fallback make, together, a
+  notarize-fallback certificate, and votes to skip a slot and to skip it as a fallback a skip
+  certificate, each signer marked in the bitmap as having cast the one or the other. A certificate that
+  arrives is checked against the slot's epoch's validators, and used and sent on only the first time
+  (`Pool.certificate`).
 -/
 
 namespace VoteService
@@ -184,7 +188,8 @@ structure Heard where
   made : UInt8
   deriving Inhabited
 
-/-- One slot's votes: what each rank voted in it (bits: 1 for a block, 2 final, 4 skip), and the votes by message. -/
+/-- One slot's votes: what each rank voted in it (bits: 1 for a block, 2 final, 4 skip, 8 skip as a fallback,
+and from 16 on the number of blocks it voted for as a fallback), and the votes by message. -/
 structure Tally where
   slot : UInt64
   marks : ByteArray
@@ -218,16 +223,84 @@ def Pool.prune (p : Pool) (root : UInt64) : Pool := Id.run do
       known := known.push c
   return ⟨root, tallies, known⟩
 
+/-- The mark of a vote of `kind` among a rank's marks in a slot (`Tally.marks`); a notarize-fallback
+vote is counted from 16 on instead. -/
+def markOf (kind : UInt8) : UInt8 :=
+  if kind == 1 then 1 else if kind == 2 then 2 else if kind == 3 then 4 else if kind == 5 then 8 else 0
+
+/-- The votes heard for a message, if any. -/
+def findHeard (hs : Array Heard) (kind : UInt8) (block : ByteArray) : Option Heard := Id.run do
+  for x in hs do
+    if x.kind == kind && x.block == block then
+      return some x
+  return none
+
+/-- `x` in place of the votes heard for its message, or after the others if there were none. -/
+def putHeard (hs : Array Heard) (x : Heard) : Array Heard := Id.run do
+  let mut out : Array Heard := Array.emptyWithCapacity (hs.size + 1)
+  let mut placed := false
+  for y in hs do
+    if y.kind == x.kind && y.block == x.block then
+      out := out.push x
+      placed := true
+    else
+      out := out.push y
+  if !placed then
+    out := out.push x
+  return out
+
+/-- Did rank `rank` vote `kind` for `block` in the slot (as counted)? -/
+def Tally.cast (t : Tally) (kind : UInt8) (block : ByteArray) (rank : Nat) : Bool :=
+  match findHeard t.heard kind block with
+  | none => false
+  | some x => Wire.u8 x.ranks rank == 1
+
+/-- May rank `rank` vote `m` in the slot, after what it voted there before? The rules of Agave's pool
+(spec 7.4): one vote to notarize, and not after a skip, nor for a block it voted for as a fallback; a
+skip not after a vote to notarize, to finalize or to skip as a fallback; a skip as a fallback not after
+a vote to finalize or to skip; a vote to finalize not after a skip, nor after any fallback vote; and
+fallback votes for at most three blocks, not after a vote to finalize, nor for the block it voted to
+notarize. Each vote once. -/
+def Tally.admits (t : Tally) (rank : Nat) (m : Votes.Message) : Bool :=
+  let mark := (Wire.u8 t.marks rank).toUInt8
+  if m.kind == 1 then mark &&& 5 == 0 && !(t.cast 4 m.block rank)
+  else if m.kind == 2 then mark &&& 0xFE == 0
+  else if m.kind == 3 then mark &&& 0x0F == 0
+  else if m.kind == 5 then mark &&& 0x0E == 0
+  else if m.kind == 4 then mark &&& 2 == 0 && mark >>> 4 < 3 && !(t.cast 4 m.block rank) && !(t.cast 1 m.block rank)
+  else false
+
+/-- A notarize-fallback (10) or skip (11) certificate of the votes `first` (to notarize the block, or to
+skip the slot; if any) and `second` (the fallback votes), and whether one was tried: there must be three
+fifths of the stake in them together. Each signer is marked in the bitmap as having cast the first vote or
+the second (a bitmap in threes), and the signature is all of theirs added up. A part whose signatures add
+up to nothing counts for nothing, as in Agave's pool. -/
+def combined (e : Epoch) (kind : UInt8) (slot : UInt64) (block : ByteArray) (first : Option Heard)
+    (second : Heard) (version : UInt64) : Option Votes.Message × Bool := Id.run do
+  let one : Heard := match first with
+    | some x => if x.signature.isInfinity then ⟨x.kind, x.block, ByteArray.empty, Bls12381.Point.infinity, 0, x.made⟩ else x
+    | none => ⟨0, ByteArray.empty, ByteArray.empty, Bls12381.Point.infinity, 0, 0⟩
+  let two : Heard := if second.signature.isInfinity then ⟨second.kind, second.block, ByteArray.empty, Bls12381.Point.infinity, 0, second.made⟩ else second
+  let stake := one.stake + two.stake
+  if stake == 0 || 5 * stake < 3 * e.signers.total then
+    return (none, false)
+  let mut roles : Array Nat := Array.emptyWithCapacity e.members.size
+  for r in [0:e.members.size] do
+    roles := roles.push (if Wire.u8 one.ranks r == 1 then 1 else if Wire.u8 two.ranks r == 1 then 2 else 0)
+  let c : Votes.Message := ⟨kind, slot, block, (one.signature.add two.signature).toWide, Votes.bitmapOf roles⟩
+  return (if Votes.certified c e.signers version then some c else none, true)
+
 /-- A vote of the validator of rank `rank` in the slot's epoch `e` (found by `rankFor`). It is counted
-once; not if it contradicts what that validator voted in the slot before (a block and a skip exclude
-each other, and so do final and skip; spec 7.4); and the weaker second votes are not counted. Returns
-the certificate the votes of its kind now make, if that is new and holds (none for a slot at or before the
-root, whose votes are kept only for rewards). -/
+once, and not if it contradicts what that validator voted in the slot before (`Tally.admits`). Returns
+the certificate the votes now make, if that is new and holds (none for a slot at or before the root,
+whose votes are kept only for rewards): votes to notarize a block make it notarized at three fifths of the
+stake and final at once at four; votes to finalize the slot final, at three fifths. With the second votes:
+a block's votes to notarize it and to notarize it as a fallback make a notarize-fallback certificate, at
+three fifths together (unless the block is notarized already); the slot's votes to skip it and to skip it
+as a fallback make a skip certificate, at three fifths together. -/
 def Pool.vote (p : Pool) (e : Epoch) (rank : Nat) (m : Votes.Message) (version : UInt64) : Pool × Option Votes.Message := Id.run do
-  let bit : UInt8 := if m.kind == 1 then 1 else if m.kind == 2 then 2 else if m.kind == 3 then 4 else 0
-  let excluded : UInt8 := if bit == 4 then 7 else bit ||| 4
   let count := e.members.size
-  if bit == 0 || m.slot + rewardDelay <= p.root then
+  if m.kind == 0 || m.kind > 5 || m.slot + rewardDelay <= p.root then
     return (p, none)
   if h : e.members.size ≤ rank then
     return (p, none)
@@ -237,36 +310,64 @@ def Pool.vote (p : Pool) (e : Epoch) (rank : Nat) (m : Votes.Message) (version :
     if p.tallies[k].slot == m.slot then
       at_ := k
   let t : Tally := if h : at_ < p.tallies.size then p.tallies[at_] else ⟨m.slot, Fast.zeroed count count, Array.emptyWithCapacity 3⟩
-  let mark := (Wire.u8 t.marks rank).toUInt8
-  if mark &&& excluded != 0 then
+  if !(t.admits rank m) then
     return (p, none)
-  let marks := if h : rank < t.marks.size then t.marks.set rank (mark ||| bit) h else t.marks
-  let mut which := t.heard.size
-  for h : k in [0:t.heard.size] do
-    if t.heard[k].kind == m.kind && t.heard[k].block == m.block then
-      which := k
-  let was : Heard := if h : which < t.heard.size then t.heard[which] else ⟨m.kind, m.block, Fast.zeroed count count, Bls12381.Point.infinity, 0, 0⟩
+  let mark := (Wire.u8 t.marks rank).toUInt8
+  let marks := if h : rank < t.marks.size then t.marks.set rank (if m.kind == 4 then mark + 16 else mark ||| markOf m.kind) h else t.marks
+  let was : Heard := match findHeard t.heard m.kind m.block with
+    | some x => x
+    | none => ⟨m.kind, m.block, Fast.zeroed count count, Bls12381.Point.infinity, 0, 0⟩
   let ranks := if h : rank < was.ranks.size then was.ranks.set rank 1 h else was.ranks
   let stake := was.stake + (e.members[rank]'(by omega)).stake
   let mut heard : Heard := ⟨m.kind, m.block, ranks, was.signature.add (Votes.point m), stake, was.made⟩
-  -- a certificate, if the stake is there: notarized (or final at once, at four fifths), final, skipped
-  let fast := m.kind == 1 && 5 * stake >= 4 * e.signers.total
-  let reached : UInt8 := if fast then 2 else if 5 * stake >= 3 * e.signers.total then 1 else 0
-  let kind : UInt8 := if fast then 8 else if m.kind == 1 then 9 else if m.kind == 2 then 7 else 11
+  let mut heards := putHeard t.heard heard
   let mut made : Option Votes.Message := none
   let mut known := p.known
-  if m.slot > p.root && reached != 0 && heard.made &&& (reached ||| 4) == 0 && !(p.knows kind m.slot m.block) then
-    let mut roles : Array Nat := Array.emptyWithCapacity count
-    for r in ranks do
-      roles := roles.push r.toNat
-    let c : Votes.Message := ⟨kind, m.slot, m.block, heard.signature.toWide, Votes.bitmapOf roles⟩
-    if Votes.certified c e.signers version then
-      made := some c
-      known := known.push ⟨kind, m.slot, m.block⟩
-      heard := { heard with made := heard.made ||| reached ||| (if fast then 1 else 0) }
-    else
-      heard := { heard with made := heard.made ||| 4 }
-  let heards := if h : which < t.heard.size then t.heard.set which heard else t.heard.push heard
+  let total := e.signers.total
+  if m.slot > p.root then
+    -- a certificate of one kind of vote: notarized (or final at once, at four fifths), final, skipped
+    -- (a skip with no fallback votes to skip beside it)
+    if m.kind == 1 || m.kind == 2 || (m.kind == 3 && (findHeard heards 5 ByteArray.empty).isNone) then
+      let fast := m.kind == 1 && 5 * stake >= 4 * total
+      let reached : UInt8 := if fast then 2 else if 5 * stake >= 3 * total then 1 else 0
+      let kind : UInt8 := if fast then 8 else if m.kind == 1 then 9 else if m.kind == 2 then 7 else 11
+      if reached != 0 && heard.made &&& (reached ||| 4) == 0 && !(p.knows kind m.slot m.block) then
+        let mut roles : Array Nat := Array.emptyWithCapacity count
+        for r in ranks do
+          roles := roles.push r.toNat
+        let c : Votes.Message := ⟨kind, m.slot, m.block, heard.signature.toWide, Votes.bitmapOf roles⟩
+        if Votes.certified c e.signers version then
+          made := some c
+          known := known.push ⟨kind, m.slot, m.block⟩
+          heard := { heard with made := heard.made ||| reached ||| (if fast then 1 else 0) }
+        else
+          heard := { heard with made := heard.made ||| 4 }
+        heards := putHeard heards heard
+    -- with the second votes: notarize-fallback, for a block not notarized by its votes alone; skip
+    let nf := m.kind == 4 || (m.kind == 1 && 5 * stake < 3 * total)
+    let sk := m.kind == 5 || m.kind == 3
+    let block := if nf then m.block else ByteArray.empty
+    let cKind : UInt8 := if nf then 10 else 11
+    let k : Pool := ⟨p.root, p.tallies, known⟩
+    if made.isNone && (nf || sk) && !(k.knows cKind m.slot block) &&
+        !(nf && (k.knows 8 m.slot block || k.knows 9 m.slot block)) then
+      match findHeard heards (if nf then 4 else 5) block with
+      | none => pure ()
+      | some second =>
+        let first := findHeard heards (if nf then 1 else 3) block
+        let gaveUp := second.made &&& 4 != 0 || (match first with | some x => x.made &&& 4 != 0 | none => false)
+        if !gaveUp then
+          let (cert, tried) := combined e cKind m.slot block first second version
+          match cert with
+          | some c =>
+            made := some c
+            known := known.push ⟨cKind, m.slot, block⟩
+          | none =>
+            if tried then
+              heards := putHeard heards { second with made := second.made ||| 4 }
+              match first with
+              | some x => heards := putHeard heards { x with made := x.made ||| 4 }
+              | none => pure ()
   let t2 : Tally := ⟨t.slot, marks, heards⟩
   let tallies := if h : at_ < p.tallies.size then p.tallies.set at_ t2 else p.tallies.push t2
   return (⟨p.root, tallies, known⟩, made)

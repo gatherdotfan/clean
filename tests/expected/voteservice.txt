@@ -37,6 +37,14 @@ of the next slot: for B by ranks 0 1 2; they hold: true
 of the slot after, with a false signature among the votes for A: none
 with the root past it, validator 0 votes for A, 1 and 2 for B: no certificate; the rewards: for B by ranks 1 2; they hold: true
 a vote eight slots before the root: 3 slots of votes, as before
+in slot 475200104 validator 0 votes for A, 1 for A as a fallback: no certificate; certificate of kind 10, bitmap 01040007
+the notarize-fallback certificate holds: true
+refused: 0's fallback vote for the block it voted for (fallback stake for A 40), 1's vote for A after its fallback vote for A (stake for A 50), 1's vote to finalize after a fallback vote (stake to finalize 0)
+validator 2's fallback votes for B, C, D and E: for D counted 30, for E 0 (three blocks at most)
+in slot 475200105 validator 0 votes to skip, 1 to skip as a fallback: no certificate; certificate of kind 11, bitmap 01040007
+the skip certificate holds: true
+refused: 1's skip after its fallback skip (stake to skip 50), 0's fallback skip after its skip (fallback stake 40), 2's fallback skip after its vote to finalize (fallback stake 40)
+in slot 475200106 validator 3 votes for B as a fallback, then 0 and 1 for B: certificate of kind 9, bitmap 00040003
 before the restart, the votes: 1 (1 in slot 475200100)
 the record: 81 bytes
 after it, block B of the same slot: 0 votes

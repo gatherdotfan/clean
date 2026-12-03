@@ -1,5 +1,5 @@
-96 votes from 6 validators, for 4 slots
-after 250 histories: votes counted 5475, certificates made 0; certificates that arrived: 0 new, 1062 false, 463 passed over; messages sent 11661, dropped 3342; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 9931604982214365777
-after 500 histories: votes counted 10852, certificates made 0; certificates that arrived: 0 new, 2073 false, 941 passed over; messages sent 24316, dropped 6046; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 8709536847068807086
-after 750 histories: votes counted 16093, certificates made 0; certificates that arrived: 0 new, 3149 false, 1413 passed over; messages sent 35351, dropped 7822; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 4365817428226851542
-after 1000 histories: votes counted 21422, certificates made 0; certificates that arrived: 0 new, 4163 false, 1859 passed over; messages sent 47386, dropped 10236; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 7519124814377297113
+168 votes from 6 validators, for 4 slots
+after 250 histories: votes counted 5511, certificates made 0; certificates that arrived: 0 new, 1062 false, 463 passed over; messages sent 11661, dropped 3342; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 15741771295838266977
+after 500 histories: votes counted 10888, certificates made 0; certificates that arrived: 0 new, 2073 false, 941 passed over; messages sent 24316, dropped 6046; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 3586743563119690671
+after 750 histories: votes counted 16227, certificates made 0; certificates that arrived: 0 new, 3149 false, 1413 passed over; messages sent 35351, dropped 7822; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 18249349198451679754
+after 1000 histories: votes counted 21546, certificates made 0; certificates that arrived: 0 new, 4163 false, 1859 passed over; messages sent 47386, dropped 10236; beyond the budget 0, beyond the queue 0, counted out of reach 0; digest 7980157214567347225
