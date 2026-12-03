@@ -387,6 +387,7 @@
     <a class="link opt" href="#why">Why proofs</a>
     <a class="link opt" href="#build">Build with it</a>
     <a class="link opt" href="#inside">Inside</a>
+    <a class="link opt" href="/stake">Stake</a>
     <a class="link opt" href="/verify">Verify</a>
     <a class="link opt" href="/programs">Profile</a>
     <a class="link mid" href="#node">Live node</a>
@@ -902,7 +903,9 @@ async function validator() {
     const left = v.slotsInEpoch - v.slotIndex;
     const toVoting = left + v.slotsInEpoch * Math.max(0, VOTING_FROM - v.epoch - 1);
     $('v-epoch').textContent = `${fmt(v.epoch)} · ${(100 * v.slotIndex / v.slotsInEpoch).toFixed(1)}% through`;
-    $('v-stake').textContent = v.activeStake > 0 ? `${sol(v.activeStake)} active` : `${sol(v.delegated)} delegated, activating`;
+    const activating = Math.max(0, (v.totalDelegated || v.delegated) - v.activeStake);
+    $('v-stake').textContent = (v.activeStake > 0 ? `${sol(v.activeStake)} active` : '') + (activating > 1e6
+      ? `${v.activeStake > 0 ? ' · ' : ''}${sol(activating)} activating at epoch ${fmt(v.epoch + 1)}, in about ${span(left * 0.212)}` : (v.activeStake > 0 ? '' : `${sol(v.delegated)} delegated`));
     $('v-balance').textContent = sol(v.voteBalance);
     $('v-commission').textContent = v.commission == null ? '—' : v.commission + '%';
     if (v.epoch < VOTING_FROM) {
@@ -941,8 +944,10 @@ async function tick() {
       $('v-run').firstChild.textContent = d.replay.stopped ? 'Stopped' : fmt(d.replay.executed);
       $('v-slot').textContent = fmt(d.replay.slot);
       $('v-behind').textContent = d.replay.behind === 0 ? 'at the tip' : `${fmt(d.replay.behind)} slots`;
-      if (d.replay.early != null && d.replay.executed > 0)
-        $('v-early').textContent = `${Math.round(100 * d.replay.early / d.replay.executed)}% of blocks executed before mainnet made them final`;
+      if (d.replay.recentFinal >= 200)
+        $('v-early').textContent = `${(100 * d.replay.recentEarly / d.replay.recentFinal).toFixed(1)}% of the last ${d.replay.recentFinal.toLocaleString('en-US')} blocks executed before mainnet made them final`;
+      else if (d.replay.early != null && d.replay.executed > 0)
+        $('v-early').textContent = `${Math.round(100 * d.replay.early / d.replay.executed)}% of blocks executed before mainnet made them final (since the executor started, catching up included)`;
     }
     if (d.vote) {
       const v = lastVote = d.vote, slots = v.agreed + v.other + v.skipped;

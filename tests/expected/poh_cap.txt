@@ -7,3 +7,7 @@ the cap: 4000000 hashes
 4000001 hashes: refused, matching no entry: true
 9223372036854775808 hashes: refused, matching no entry: true
 18446744073709551615 hashes: refused, matching no entry: true
+the first batch alone: passes, 3000000 hashes counted
+then the rest, as the follow tile checks it: entry 1 takes the block past the 4000000 hashes a slot may stand for
+the whole block at once: entry 1 takes the block past the 4000000 hashes a slot may stand for
+3,999,999, then 0, then a tick of 1: proof of history breaks at entry 2
