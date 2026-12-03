@@ -142,7 +142,7 @@ def hashCheckProgram : ByteArray := Hex.decode (
   "000000003b00000000000000000000000000000001000000000000000000000000000000")
 
 /-- Wraps raw instructions in the smallest ELF file the loader accepts: a
-header, the code, a section-name table and three section headers. Used to
+header (with the fields Agave's parser checks), the code, a section-name table and three section headers. Used to
 write programs that break the rules, which no compiler will produce. -/
 def wrap (code : ByteArray) : ByteArray := Id.run do
   let names := Hex.decode "002e74657874002e736873747274616200"   -- "", ".text", ".shstrtab"
@@ -151,8 +151,12 @@ def wrap (code : ByteArray) : ByteArray := Id.run do
   f := (Hex.decode "7f454c46020101").copySlice 0 f 0 7
   f := Sbpf.storeAt f 16 2 3            -- a shared object
   f := Sbpf.storeAt f 18 2 247          -- for the BPF machine
+  f := Sbpf.storeAt f 20 4 1            -- of the current ELF version
   f := Sbpf.storeAt f 24 8 64           -- entry: the first instruction
   f := Sbpf.storeAt f 40 8 table.toUInt64
+  f := Sbpf.storeAt f 52 2 64           -- the sizes of the header and of program and section headers
+  f := Sbpf.storeAt f 54 2 56
+  f := Sbpf.storeAt f 58 2 64
   f := Sbpf.storeAt f 60 2 3
   f := Sbpf.storeAt f 62 2 2
   f := code.copySlice 0 f 64 code.size
@@ -161,7 +165,8 @@ def wrap (code : ByteArray) : ByteArray := Id.run do
   f := Sbpf.storeAt f (table + 64 + 16) 8 64
   f := Sbpf.storeAt f (table + 64 + 24) 8 64
   f := Sbpf.storeAt f (table + 64 + 32) 8 code.size.toUInt64
-  f := Sbpf.storeAt f (table + 128) 4 7         -- .shstrtab
+  f := Sbpf.storeAt f (table + 128) 4 7         -- .shstrtab, a string table
+  f := Sbpf.storeAt f (table + 128 + 4) 4 3
   f := Sbpf.storeAt f (table + 128 + 24) 8 (64 + code.size).toUInt64
   f := Sbpf.storeAt f (table + 128 + 32) 8 names.size.toUInt64
   return f

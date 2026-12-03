@@ -11,7 +11,10 @@ version does not have, a jump out of the code or into the second slot of a
 no width, a write to r10, a register above 10, a call through a register that
 is none. Agave refuses to deploy each of them. A few cases change instructions
 in ways the verifier allows, and those programs deploy. An upgrade is checked
-the same way.
+the same way. Then the files themselves: headers, tables and sections that
+Agave's ELF parser refuses (a big-endian file, a wrong header size, a section
+past the end or named twice `.text`, a writable section, a malformed dynamic
+table, and for v3 any byte of the identification that is not as it must be).
 
 `tests/oracle` runs the same transactions on Agave (`oracle verifier`), from
 the same table; `make oracle` requires the two reports to be identical. -/
@@ -111,6 +114,44 @@ def cases : Array Case := #[
 /-- Where each file's instructions begin. -/
 def textAt : Array Nat := #[120, 288, 288, 3144]
 
+/-- Files the loader must refuse, and one it must accept, for what is in their headers and tables: the
+same files with bytes replaced (file offset, hex). The same table is in tests/oracle/src/main.rs. -/
+def fileCases : Array Case := #[
+  ⟨0, "a big-endian file", #[(5, "02")]⟩,
+  ⟨0, "a file of ELF version 0", #[(6, "00")]⟩,
+  ⟨0, "an operating system ABI", #[(7, "03")]⟩,
+  ⟨0, "an executable, not a shared object", #[(16, "0200")]⟩,
+  ⟨0, "a header of version 0", #[(20, "00000000")]⟩,
+  ⟨0, "a header 63 bytes long", #[(52, "3f00")]⟩,
+  ⟨0, "program headers 55 bytes long", #[(54, "3700")]⟩,
+  ⟨0, "section headers 65 bytes long", #[(58, "4100")]⟩,
+  ⟨0, "no section name table", #[(62, "0000")]⟩,
+  ⟨0, "program headers inside the file header", #[(32, "0800000000000000")]⟩,
+  ⟨0, "a segment past the end of the file", #[(96, "0010000000000000")]⟩,
+  ⟨0, "a first section that is not the null section", #[(1068, "01000000")]⟩,
+  ⟨0, "a section name with no end", #[(1192, "11000000")]⟩,
+  ⟨0, "two .text sections", #[(1192, "01000000")]⟩,
+  ⟨0, "a section past the end of the file", #[(1224, "0010000000000000")]⟩,
+  ⟨0, "a .bss section", #[(1047, "2e62737300")]⟩,
+  ⟨0, "allowed: machine 263", #[(18, "0701")]⟩,
+  ⟨1, "v1: relocation entries 8 bytes long", #[(67136, "0800000000000000")]⟩,
+  ⟨1, "v1: an empty relocation table", #[(67120, "0000000000000000")]⟩,
+  ⟨1, "v1: dynamic symbols at no section's address", #[(67168, "0100000000000000")]⟩,
+  ⟨1, "v1: a writable .data section", #[(74356, "00")]⟩,
+  ⟨3, "v3: machine 263", #[(18, "0701")]⟩,
+  ⟨3, "v3: an ABI version", #[(8, "01")]⟩,
+  ⟨3, "v3: padding that is not zero", #[(12, "01")]⟩,
+  ⟨3, "v3: an operating system ABI", #[(7, "03")]⟩,
+  ⟨3, "v3: a header of version 0", #[(20, "00000000")]⟩,
+  ⟨3, "v3: a header 63 bytes long", #[(52, "3f00")]⟩,
+  ⟨3, "v3: a big-endian file", #[(5, "02")]⟩,
+  ⟨3, "v3: a file of ELF version 0", #[(6, "00")]⟩]
+
+/-- `code` with the bytes `hex` at file offset `at_`. -/
+def patchBytes (code : ByteArray) (at_ : Nat) (hex : String) : ByteArray :=
+  let bytes := Hex.decode hex
+  bytes.copySlice 0 code at_ bytes.size
+
 /-- `code` with the eight bytes `word` (hex) at instruction `slot` of the text that begins at `start`. -/
 def patch (code : ByteArray) (start slot : Nat) (word : String) : ByteArray :=
   (Hex.decode word).copySlice 0 code (start + 8 * slot) 8
@@ -160,3 +201,11 @@ def main : IO Unit := do
   bank ← signed "upgrade it to an opcode that is no instruction" withBuffer (Array.emptyWithCapacity 0) #[tagged loader 3 ByteArray.empty
     #[w programData, w program, w buffer, w payer, r rent, r clock, rs payer]]
   showAccount bank "program data" programData
+  let mut f := 0
+  for c in fileCases do
+    let mut code := codes[c.file]!
+    for change in c.changes do
+      code := patchBytes code change.1 change.2
+    let deployed ← deploy bank s!"deploy {c.what}" s!"file program {f}" code
+    bank := deployed.1
+    f := f + 1

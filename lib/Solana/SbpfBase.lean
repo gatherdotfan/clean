@@ -462,8 +462,12 @@ a call instruction says in its source field whether it calls a function
 (by relative offset) or a system call (by the hash of its name). -/
 def loadStrict (elf : ByteArray) : Program := Id.run do
   let headers := (Wire.u16 elf 56).toNat
+  -- (the identification bytes after the class, the header's version and size, and the machine, which
+  -- for v3 must be 247, are checked as Agave's strict parser checks them)
   if elf.size < 64 + 56 || Wire.u64 elf 32 != 64 || Wire.u16 elf 54 != 56 || headers < 1 || 64 + 56 * headers >= elf.size
-      || (Wire.u16 elf 18 != 247 && Wire.u16 elf 18 != 263) || Wire.u8 elf 4 != 2 then
+      || Wire.u16 elf 18 != 247 || Wire.u8 elf 4 != 2 || Wire.u8 elf 5 != 1 || Wire.u8 elf 6 != 1
+      || Wire.u8 elf 7 != 0 || Wire.u8 elf 8 != 0 || Wire.u64 elf 8 >>> 8 != 0 || Wire.u32 elf 20 != 1
+      || Wire.u16 elf 52 != 64 then
     return Program.failed elf "malformed sBPF v3 file header"
   -- the first header describes constants if it is marked read-only; otherwise there are none
   let constants := Wire.u32 elf (64 + 4) == 4
@@ -513,6 +517,263 @@ def loadStrict (elf : ByteArray) : Program := Id.run do
   return ⟨elf, textOff, count, 0, roSize, ((entry - programStart) / 8).toNat, syscalls.toArray, Array.replicate count 0, "", 32768,
     3, roOff, programStart, 0, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
 
+-- --------------------------------------------------------- the file's structure
+--
+-- Agave reads a file of sBPF v0 to v2 with its own ELF parser (`Elf64::parse`
+-- in solana-sbpf 0.23) and then checks it (`Executable::validate`). Either
+-- refuses a file whose header, tables or sections are malformed, and it finds
+-- the relocations and the dynamic symbols through the dynamic table, not by
+-- section name.
+
+/-- Whether `a + b` overflows 64 bits, which Agave's parser treats as an error. -/
+def overflows (a b : UInt64) : Bool := a + b < a
+
+/-- Whether the ranges `[a, b)` and `[c, d)` do not overlap. -/
+def apart (a b c d : UInt64) : Bool := b <= c || d <= a
+
+/-- Whether a table of `size` bytes, in entries of `unit` bytes, at `off` lies in `elf` at an offset that
+is a multiple of 8 (a file is read from memory aligned to 16, and its tables must be aligned to 8). -/
+def tableFits (elf : ByteArray) (off size unit : UInt64) : Bool :=
+  size % unit == 0 && !(overflows off size) && off + size <= elf.size.toUInt64 && off % 8 == 0
+
+/-- The length of the string at `at_` in the string table whose section header is at `h`: it must end
+with a zero byte within `most` bytes and within the table (`get_string_in_section`). `most` if it does not. -/
+def nameLength (elf : ByteArray) (h : Nat) (at_ most : UInt64) : UInt64 := Id.run do
+  if Wire.u32 elf (h + 4) != 3 then
+    return most
+  let off := Wire.u64 elf (h + 24)
+  let size := Wire.u64 elf (h + 32)
+  if overflows off at_ || overflows off size || overflows (off + at_) most then
+    return most
+  let start := off + at_
+  let stop := min (off + size) (start + most)
+  if start > stop || stop > elf.size.toUInt64 then
+    return most
+  for i in [start.toNat:stop.toNat] do
+    if Wire.u8 elf i == 0 then
+      return i.toUInt64 - start
+  return most
+
+/-- Whether the bytes at `o` begin with `prefix`. -/
+def prefixIs (b : ByteArray) (o : Nat) (pre : String) : Bool :=
+  let p := pre.toUTF8
+  o <= b.size && Wire.eqAt b o p 0 p.size
+
+/-- What the parser finds in a file of sBPF v0 to v2: why it refuses it, or where the relocations (DT_REL)
+and the dynamic symbols (DT_SYMTAB) are, as a file offset and a count (0 if there are none), and the
+section headers of `.dynstr` (0 if none) and `.text`. -/
+structure Elf where
+  error : String
+  relOff : Nat
+  relCount : Nat
+  symOff : Nat
+  symCount : Nat
+  dynstr : Nat
+  text : Nat
+
+def Elf.refused (why : String) : Elf := ⟨why, 0, 0, 0, 0, 0, 0⟩
+
+/-- The number, plus 1, of the first section whose address is `addr`; 0 if there is none. -/
+def sectionAt (elf : ByteArray) (shoff shnum : Nat) (addr : UInt64) : Nat := Id.run do
+  for i in [0:shnum] do
+    if Wire.u64 elf (shoff + 64 * i + 16) == addr then
+      return i + 1
+  return 0
+
+/-- The checks of `Elf64::parse` and `Executable::validate`, in the order Agave makes them. (Every sum of
+two fields of the file is made in 64 bits and checked for overflow, as Agave's parser checks it.) -/
+def readElf (elf : ByteArray) : Elf := Id.run do
+  let len := elf.size.toUInt64
+  if elf.size < 64 then
+    return Elf.refused "the file is shorter than an ELF header"
+  if Wire.u32 elf 0 != 0x464c457f || Wire.u8 elf 4 != 2 || Wire.u8 elf 5 != 1 || Wire.u8 elf 6 != 1
+      || Wire.u32 elf 20 != 1 || Wire.u16 elf 52 != 64 || Wire.u16 elf 54 != 56 || Wire.u16 elf 58 != 64
+      || Wire.u16 elf 62 >= Wire.u16 elf 60 then
+    return Elf.refused "invalid file header"
+  let phoff := Wire.u64 elf 32
+  -- (counts of 16 bits, and below offsets already found to lie inside the file: `min` makes both visible)
+  let phnum := min (Wire.u16 elf 56).toNat 65535
+  if overflows phoff (56 * phnum).toUInt64 || !(apart 0 64 phoff (phoff + (56 * phnum).toUInt64))
+      || !(tableFits elf phoff (56 * phnum).toUInt64 56) then
+    return Elf.refused "invalid program header table"
+  let phEnd := phoff + (56 * phnum).toUInt64
+  let shoff := Wire.u64 elf 40
+  let shnum := min (Wire.u16 elf 60).toNat 65535
+  if overflows shoff (64 * shnum).toUInt64 || !(apart 0 64 shoff (shoff + (64 * shnum).toUInt64))
+      || !(apart phoff phEnd shoff (shoff + (64 * shnum).toUInt64)) || !(tableFits elf shoff (64 * shnum).toUInt64 64) then
+    return Elf.refused "invalid section header table"
+  let shEnd := shoff + (64 * shnum).toUInt64
+  -- (both tables now lie inside the file)
+  let ph := min phoff.toNat elf.size
+  let sh := min shoff.toNat elf.size
+  if Wire.u32 elf (sh + 4) != 0 then
+    return Elf.refused "the first section is not the null section"
+  -- the loaded segments: in ascending order of address, and inside the file
+  let mut vaddr : UInt64 := 0
+  for i in [0:phnum] do
+    let h := ph + 56 * i
+    if Wire.u32 elf h == 1 then
+      if Wire.u64 elf (h + 16) < vaddr then
+        return Elf.refused "segments out of order"
+      if overflows (Wire.u64 elf (h + 8)) (Wire.u64 elf (h + 32)) || Wire.u64 elf (h + 8) + Wire.u64 elf (h + 32) > len then
+        return Elf.refused "a segment outside the file"
+      vaddr := Wire.u64 elf (h + 16)
+  -- the sections that have contents: apart from the headers, in order, inside the file
+  let mut reached : UInt64 := 0
+  for i in [0:shnum] do
+    let h := sh + 64 * i
+    if Wire.u32 elf (h + 4) != 8 then
+      let start := Wire.u64 elf (h + 24)
+      let size := Wire.u64 elf (h + 32)
+      if overflows start size then
+        return Elf.refused "a section past the end of the address space"
+      let stop := start + size
+      if !(apart start stop 0 64) || !(apart start stop phoff phEnd) || !(apart start stop shoff shEnd) then
+        return Elf.refused "a section overlaps the headers"
+      if start < reached then
+        return Elf.refused "sections out of order"
+      reached := stop
+      if stop > len then
+        return Elf.refused "a section outside the file"
+  -- every section's name: a string of at most 15 bytes in the name table; one .symtab, .strtab, .dynstr at most
+  let shstrndx := min (Wire.u16 elf 62).toNat 65535
+  if shstrndx == 0 then
+    return Elf.refused "no section name table"
+  let names := sh + 64 * shstrndx
+  for i in [0:shnum] do
+    if nameLength elf names (Wire.u32 elf (sh + 64 * i)) 16 == 16 then
+      return Elf.refused "a section name that is not a string of at most 15 bytes"
+  -- (so every name lies inside the file, at the table's offset plus the section's)
+  let namesOff := min (Wire.u64 elf (names + 24)).toNat elf.size
+  let mut symtab := false
+  let mut strtab := false
+  let mut dynstr := 0
+  for i in [0:shnum] do
+    let h := sh + 64 * i
+    let at_ := namesOff + min (Wire.u32 elf h).toNat elf.size
+    if cstrIs elf at_ ".symtab" then
+      if symtab then
+        return Elf.refused "two .symtab sections"
+      symtab := true
+    else if cstrIs elf at_ ".strtab" then
+      if strtab then
+        return Elf.refused "two .strtab sections"
+      strtab := true
+    else if cstrIs elf at_ ".dynstr" then
+      if dynstr != 0 then
+        return Elf.refused "two .dynstr sections"
+      dynstr := h
+  -- the dynamic table: the first PT_DYNAMIC segment if it is a table, else the first SHT_DYNAMIC section
+  let mut dynOff := 0
+  let mut dynSize := 0
+  let mut haveTable := false
+  let mut segment := false
+  for i in [0:phnum] do
+    let h := ph + 56 * i
+    if !segment && Wire.u32 elf h == 2 then
+      segment := true
+      if tableFits elf (Wire.u64 elf (h + 8)) (Wire.u64 elf (h + 32)) 16 then
+        dynOff := min (Wire.u64 elf (h + 8)).toNat elf.size
+        dynSize := min (Wire.u64 elf (h + 32)).toNat elf.size
+        haveTable := true
+  if !haveTable then
+    for i in [0:shnum] do
+      let h := sh + 64 * i
+      if !haveTable && Wire.u32 elf (h + 4) == 6 then
+        if !(tableFits elf (Wire.u64 elf (h + 24)) (Wire.u64 elf (h + 32)) 16) then
+          return Elf.refused "invalid dynamic section"
+        dynOff := min (Wire.u64 elf (h + 24)).toNat elf.size
+        dynSize := min (Wire.u64 elf (h + 32)).toNat elf.size
+        haveTable := true
+  let mut rel : UInt64 := 0
+  let mut relSize : UInt64 := 0
+  let mut relEntry : UInt64 := 0
+  let mut symAddr : UInt64 := 0
+  let table := min dynOff elf.size
+  for k in [0:min dynSize elf.size / 16] do
+    let tag := Wire.u64 elf (table + 16 * k)
+    if tag == 0 then
+      break
+    let value := Wire.u64 elf (table + 16 * k + 8)
+    if tag == 17 then rel := value
+    else if tag == 18 then relSize := value
+    else if tag == 19 then relEntry := value
+    else if tag == 6 then symAddr := value
+  -- the relocations: at the file offset of address DT_REL, found through the first segment that holds
+  -- that address, else through a section at that very address
+  let mut relOff := 0
+  let mut relCount := 0
+  if rel != 0 then
+    if relEntry != 16 || relSize == 0 then
+      return Elf.refused "invalid relocation table"
+    let mut located := false
+    let mut at_ : UInt64 := 0
+    for i in [0:phnum] do
+      let h := ph + 56 * i
+      if !located then
+        let start := Wire.u64 elf (h + 16)
+        let size := Wire.u64 elf (h + 40)
+        if overflows start size then
+          return Elf.refused "a segment past the end of the address space"
+        if rel >= start && rel < start + size then
+          if overflows (rel - start) (Wire.u64 elf (h + 8)) then
+            return Elf.refused "invalid relocation table"
+          at_ := rel - start + Wire.u64 elf (h + 8)
+          located := true
+    if !located then
+      let n := min (sectionAt elf sh shnum rel) shnum
+      if n == 0 then
+        return Elf.refused "invalid relocation table"
+      at_ := Wire.u64 elf (sh + 64 * (n - 1) + 24)
+    if !(tableFits elf at_ relSize 16) then
+      return Elf.refused "invalid relocation table"
+    relOff := at_.toNat
+    relCount := (relSize / 16).toNat
+  -- the dynamic symbols: the section at address DT_SYMTAB
+  let mut symOff := 0
+  let mut symCount := 0
+  if symAddr != 0 then
+    let n := min (sectionAt elf sh shnum symAddr) shnum
+    if n == 0 then
+      return Elf.refused "invalid dynamic symbol table"
+    let h := sh + 64 * (n - 1)
+    if Wire.u32 elf (h + 4) != 2 && Wire.u32 elf (h + 4) != 11 then
+      return Elf.refused "the dynamic symbols are not a symbol table"
+    if !(tableFits elf (Wire.u64 elf (h + 24)) (Wire.u64 elf (h + 32)) 24) then
+      return Elf.refused "invalid dynamic symbol table"
+    symOff := (Wire.u64 elf (h + 24)).toNat
+    symCount := (Wire.u64 elf (h + 32) / 24).toNat
+  -- Executable::validate
+  let machine := Wire.u16 elf 18
+  if Wire.u8 elf 7 != 0 || (machine != 247 && machine != 263) || Wire.u16 elf 16 != 3 then
+    return Elf.refused "not an sBPF shared object (operating system ABI, machine or file type)"
+  let mut texts := 0
+  let mut text := 0
+  for i in [0:shnum] do
+    let h := sh + 64 * i
+    let at_ := namesOff + min (Wire.u32 elf h).toNat elf.size
+    if cstrIs elf at_ ".text" then
+      texts := texts + 1
+      if text == 0 then
+        text := h
+    let writable := Wire.u64 elf (h + 8) &&& 3 == 3
+    if prefixIs elf at_ ".bss" || (writable && prefixIs elf at_ ".data" && !(prefixIs elf at_ ".data.rel")) then
+      return Elf.refused "a writable section"
+  if texts != 1 then
+    return Elf.refused "not exactly one .text section"
+  for i in [0:shnum] do
+    let h := sh + 64 * i
+    if overflows (Wire.u64 elf (h + 24)) (Wire.u64 elf (h + 32)) || Wire.u64 elf (h + 24) + Wire.u64 elf (h + 32) > len then
+      return Elf.refused "a section outside the file"
+  let entry := Wire.u64 elf 24
+  let textAddr := Wire.u64 elf (min text elf.size + 16)
+  let textSize := Wire.u64 elf (min text elf.size + 32)
+  -- (the end of .text's addresses, at most 2⁶⁴ - 1)
+  let textEnd := if overflows textAddr textSize then 0xFFFFFFFFFFFFFFFF else textAddr + textSize
+  if entry < textAddr || entry >= textEnd then
+    return Elf.refused "the entry point is outside .text"
+  return ⟨"", relOff, relCount, symOff, symCount, dynstr, text⟩
+
 /-- Parses and relocates an sBPF ELF file as written by Solana toolchains. Versions 0 to 2 share
 this loader; version 3 has its own. -/
 def parse (image : ByteArray) : Program := Id.run do
@@ -527,6 +788,9 @@ def parse (image : ByteArray) : Program := Id.run do
     return Program.failed elf "unknown sBPF version (e_flags is more than 3)"
   if version == 3 then
     return loadStrict elf
+  let checked := readElf elf
+  if checked.error != "" then
+    return Program.failed elf checked.error
   let shoff64 := Wire.u64 elf 40
   let shnum := (Wire.u16 elf 60).toNat
   let shstrndx := (Wire.u16 elf 62).toNat
