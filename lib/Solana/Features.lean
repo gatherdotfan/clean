@@ -98,6 +98,33 @@ def keys : Array ByteArray := Id.run do
 genesis, slot 0, as Agave's `activated_at: Some(0)`.) -/
 def off : UInt64 := 0xFFFFFFFFFFFFFFFF
 
+/-- The features that say when inflation started (Agave's `get_inflation_start_slot`): full inflation on
+devnet and testnet (`ids[0]`); mainnet's full inflation, a vote for it and then the switch; and pico
+inflation. Mainnet turned the last three on long ago (the switch in epoch 150), so they are not among `ids`. -/
+def inflationKeys : Array ByteArray := #[
+  Base58.decode "DT4n6ABDqs6w4bnfwrXT9rsprcPf6cdDga1egctaPkLC",
+  Base58.decode "BzBBveUDymEYoYzcMWNQCx3cd4jQs7puaVFHLtsbB6fm",
+  Base58.decode "7XRJcS5Ud5vxGB54JbK9N2vBZVwnwdBNeJW1ibRgD9gx",
+  Base58.decode "4RWNif6C2WCNiKVW7otP4G7dkmkHGyKQWRpuZ1pxKU5m"]
+
+/-- No slot: a feature that is not on. -/
+def never : UInt64 := off
+
+/-- When the `i`-th of `on` was turned on, or `never`. -/
+def slotIn (on : Array (Option UInt64)) (i : Nat) : UInt64 :=
+  if h : i < on.size then
+    match on[i] with
+    | some s => s
+    | none => never
+  else never
+
+/-- The slot inflation was turned on at, from when each of `inflationKeys` was (`none`: it is not on):
+the earliest full inflation on (mainnet's only once both its features are), else pico inflation, else
+slot 0 (Agave's `get_inflation_start_slot`). -/
+def inflationStart (on : Array (Option UInt64)) : UInt64 :=
+  let full := min (slotIn on 0) (if slotIn on 1 != never then slotIn on 2 else never)
+  if full != never then full else if slotIn on 3 != never then slotIn on 3 else 0
+
 /-- When each feature was turned on, as its account (one for each of `keys`, as it was at `slot`) says:
 the slot, or `off` if it is off or waiting. -/
 def slots (accounts : Array Sbpf.Account) (slot : UInt64) : Array UInt64 := Id.run do

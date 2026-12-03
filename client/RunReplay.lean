@@ -717,7 +717,7 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   record := Wire.putU64 (Wire.putU64 (Sbpf.zeros record 16) (Wire.u64 oldBudget.data 0)) (paid + incinerated + burned)
   writes := writes.push { oldRewards with data := record.push 1 }
   -- the new epoch's budget, from the supply as these rewards will leave it; the old one stays beside it
-  let budget := Epoch.budget manifest.regimes manifest.inflation epoch manifest.slotsPerEpoch (supply + paid + stakeRewards)
+  let budget := Epoch.budget manifest.regimes manifest.inflationFrom manifest.inflation epoch manifest.slotsPerEpoch (supply + paid + stakeRewards)
   let mut state := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 49) budget) manifest.slotsPerEpoch) epoch
   state := if oldBudget.data.size >= 24 then state.push 1 ++ oldBudget.data.extract 0 24 else state.push 0
   writes := writes.push ⟨voteRewardAccount, Sbpf.systemProgram, machine.rentMinimum state.size, state, false⟩
@@ -1039,7 +1039,7 @@ def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt
     slots := slots.push (if s == Features.off || s <= since then Features.off else s)
   let at_ := if h : Features.doubleDisinflation < slots.size then slots[Features.doubleDisinflation] else 0
   let at_ := if at_ == Features.off then 0 else at_
-  return Features.inflation m.inflation slots (Epoch.years m.regimes 64368000 ((scheduleOf m).firstSlot (epochOf m at_)))
+  return Features.inflation m.inflation slots (Epoch.years m.regimes m.inflationFrom ((scheduleOf m).firstSlot (epochOf m at_)))
 
 /-- The features' accounts, in the order of `Features.keys`. -/
 def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
@@ -1048,14 +1048,26 @@ def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
     out := out.push (← w.get key)
   return out
 
-/-- When each slot-time feature (`SlotTime.reductions`) was turned on, by its account, if it was. -/
-def slotTimeActivations (w : World) : IO (Array (Option UInt64)) := do
-  let mut out : Array (Option UInt64) := Array.emptyWithCapacity 4
-  for r in SlotTime.reductions do
-    let a ← w.get (Base58.decode r.1)
+/-- When each of the features `keys` was turned on, by its account, if it was. -/
+def activationsOf (w : World) (keys : Array ByteArray) : IO (Array (Option UInt64)) := do
+  let mut out : Array (Option UInt64) := Array.emptyWithCapacity keys.size
+  for key in keys do
+    let a ← w.get key
     let on := a.owner == Features.program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 1
     out := out.push (if on then some (Wire.u64 a.data 1) else none)
   return out
+
+/-- When each slot-time feature (`SlotTime.reductions`) was turned on, by its account, if it was. -/
+def slotTimeActivations (w : World) : IO (Array (Option UInt64)) := do
+  let mut keys : Array ByteArray := Array.emptyWithCapacity 4
+  for r in SlotTime.reductions do
+    keys := keys.push (Base58.decode r.1)
+  activationsOf w keys
+
+/-- The slot inflation's years are counted from, by the features as `w` has them (`Epoch.inflationFrom`). -/
+def inflationFromIn (w : World) (m : Snapshot.Manifest) : IO UInt64 := do
+  let start := Features.inflationStart (← activationsOf w Features.inflationKeys)
+  return Epoch.inflationFrom start m.slotsPerEpoch m.firstNormalEpoch m.firstNormalSlot
 
 /-- Whether `blockhash` is among the `recent` ones (32 bytes each). -/
 def knownIn (recent blockhash : ByteArray) : Bool := Id.run do
@@ -1393,6 +1405,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         touchedHashes := touchedHashes.push (world.hashOf was.key)
         world := world.keep a true
       machine := { machine with features := Features.setOf after }
+      -- (full inflation turned on now starts inflation's years, as Agave counts them, from the epoch before)
+      manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
       manifest := { manifest with inflation := inflationAfter manifest after (slot - 1) }
       IO.println s!"slot {slot}: turned on {Features.names newly}"
   -- (what an account must hold is asked of the machine below: it needs the chain's rent from the start)
@@ -2464,6 +2478,9 @@ def main : IO Unit := do
   if now.ns != manifest.nsPerSlot || now.perYear != manifest.perYear then
     stopAt stopFile slot s!"slots last {manifest.nsPerSlot} ns here, by the manifest, but {now.ns} ns by the features: this client cannot tell how long they lasted before"
   manifest := { manifest with regimes := regimes }
+  -- when inflation started, by the features (on mainnet, the first slot of epoch 149)
+  manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
+  IO.println s!"inflation    counted from slot {manifest.inflationFrom}"
   manifest := { manifest with inflation := inflationAfter manifest featureSlots manifest.slot }
   let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := interpret, features := features }
   -- the last block known to be final, and the blocks executed since that are not yet known to be
