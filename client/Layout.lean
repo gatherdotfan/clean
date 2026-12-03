@@ -146,6 +146,11 @@ structure Config where
   followTiles : Nat
   /-- The leader schedule (`LeaderSchedule.table`), computed from the stakes in a loaded snapshot; empty without one. -/
   schedule : ByteArray
+  /-- The identities of the validators with stake in the loaded snapshot's epochs, 32 bytes each (the gossip
+  tile keeps their rows in its node table come what may), and the first epoch after those; empty and 0
+  without a snapshot. -/
+  staked : ByteArray
+  stakedNext : UInt64
   /-- The state directory (`--state`), shared with the executor and the vote service: each epoch's stakes as it
   turns (`STATE/live/stakes-EPOCH.bin`, for the schedules of the epochs after the snapshot's) and the vote
   service's counters (`STATE/vote.json`); empty for none. -/

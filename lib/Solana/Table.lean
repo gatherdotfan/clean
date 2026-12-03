@@ -129,16 +129,31 @@ def append (n : Nodes) (b : ByteArray) (o : Nat) : Nodes := Id.run do
     i := i + 1
   return ⟨index, keys, info, count⟩
 
-/-- The table with only the rows whose wallclock lies in `[from_, to]`, in a new index of the same
-capacity (rows are numbered afresh: a row's number holds only within one copy of the table). A row is
-otherwise kept for good, and a full table takes no new node: rows nobody has refreshed lately, or that
-claim a time still to come, give way. -/
-def prune (n : Nodes) (from_ to : UInt64) : Nodes := Id.run do
+/-- Whether the key `b[o .. o + 32)` has a row. -/
+def has (n : Nodes) (b : ByteArray) (o : Nat) : Bool := n.find b o != notFound
+
+/-- The table with a row for the key `b[o .. o + 32)`, added if it had none (and if there is room). -/
+def insert (n : Nodes) (b : ByteArray) (o : Nat) : Nodes :=
+  if n.has b o then n else n.append b o
+
+/-- Whether a node with the key `b[o .. o + 32)` and no row yet may take one. Once stakes are known (`staked`
+is not empty), the last quarter of the table is kept for staked validators: made-up nodes cost nothing, and
+however many of them there are, a validator with stake still finds a row (as Agave lets its unstaked records
+go first). -/
+def admits (n : Nodes) (staked : Nodes) (b : ByteArray) (o : Nat) : Bool :=
+  n.count < n.capacity && (staked.count == 0 || n.count < n.capacity - n.capacity / 4 || staked.has b o)
+
+/-- The table with only the rows of keys in `staked` and the rows whose wallclock lies in `[from_, to]`, in
+a new index of the same capacity (rows are numbered afresh: a row's number holds only within one copy of the
+table). A row is otherwise kept for good, and a full table takes no new node: rows nobody has refreshed
+lately, or that claim a time still to come, give way, unless they are a staked validator's. -/
+def prune (n : Nodes) (staked : Nodes) (from_ to : UInt64) : Nodes := Id.run do
   -- (an empty table as large as this one)
   let mut out : Nodes := ⟨Array.replicate n.index.size 0, ByteArray.emptyWithCapacity n.keys.size, Array.emptyWithCapacity n.info.size, 0⟩
   -- (a table has far fewer than 2^24 rows: the gossip tile's has 32,768)
   for row in [0:min n.count 0x1000000] do
-    if row < 0x1000000 && 32 * row + 32 <= n.keys.size && n.get row fWallclock >= from_ && n.get row fWallclock <= to then
+    if row < 0x1000000 && 32 * row + 32 <= n.keys.size
+        && (staked.has n.keys (32 * row) || (n.get row fWallclock >= from_ && n.get row fWallclock <= to)) then
       let at_ := out.count
       out := out.append n.keys (32 * row)
       if out.count > at_ then
