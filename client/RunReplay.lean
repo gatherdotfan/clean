@@ -711,15 +711,16 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   writes := writes.push ashes
   -- the rewards about to be paid, on record: from which block on, over how many, and how much of the
   -- budget of the epoch that ended has gone out
-  -- (2048 rewards to a block, in one block at least and in no more than a tenth of the epoch's)
-  let partitions := min (max ((rows.size / 56 + 2047) / 2048) 1) (manifest.slotsPerEpoch / 10).toNat
+  -- (2048 rewards to a block, in one block at least and in no more than a tenth of a normal epoch's; in one
+  -- block in a warm-up epoch: `Epoch.rewardBlocks`)
+  let partitions := (Epoch.rewardBlocks (scheduleOf manifest) epoch (rows.size / 56).toUInt64 2048).toNat
   let oldRewards ← world.get Sbpf.epochRewardsSysvar
   let oldBudget ← world.get voteRewardAccount
   let mut record := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 81) (height + 1)) partitions.toUInt64 ++ blockhash
   record := Wire.putU64 (Wire.putU64 (Sbpf.zeros record 16) (Wire.u64 oldBudget.data 0)) (paid + incinerated + burned)
   writes := writes.push { oldRewards with data := record.push 1 }
   -- the new epoch's budget, from the supply as these rewards will leave it; the old one stays beside it
-  let budget := Epoch.budget manifest.regimes manifest.inflationFrom manifest.inflation epoch manifest.slotsPerEpoch (supply + paid + stakeRewards)
+  let budget := Epoch.budget manifest.regimes manifest.inflationFrom manifest.inflation (scheduleOf manifest) epoch (supply + paid + stakeRewards)
   let mut state := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 49) budget) manifest.slotsPerEpoch) epoch
   state := if oldBudget.data.size >= 24 then state.push 1 ++ oldBudget.data.extract 0 24 else state.push 0
   writes := writes.push ⟨voteRewardAccount, Sbpf.systemProgram, machine.rentMinimum state.size, state, false⟩

@@ -2,11 +2,12 @@ import Double
 import Crypto.SipHash
 import Solana.Alpenglow
 import Solana.SlotTime
+import Solana.EpochSchedule
 
 /-!
 # The end of an epoch
 
-Every 432,000 slots the chain settles the epoch that ended: stake that was
+At each epoch's end the chain settles the epoch that ended: stake that was
 warming up or cooling down moves on, every stake account is owed a share of
 what its validator earned, and the next epoch is given its budget. These
 are the calculations, as Agave makes them; `client/RunReplay.lean` applies
@@ -201,16 +202,31 @@ def inflationFrom (start slotsPerEpoch firstNormalEpoch firstNormalSlot : UInt64
   let e := SlotTime.epochOf slotsPerEpoch firstNormalEpoch firstNormalSlot start
   SlotTime.firstSlot slotsPerEpoch firstNormalEpoch firstNormalSlot (if e == 0 then 0 else e - 1)
 
-/-- The most an epoch can pay in rewards: the inflation rate at its start (which has fallen by `taper` a
-year from `initial` since slot `from_`, `inflationFrom`, and stops at `terminal`), times the supply, times
-the epoch's length in years, in double precision as the chain computes it. `inflation` is the snapshot
+/-- The most epoch `epoch` can pay in rewards: the inflation rate at its first slot (which has fallen by
+`taper` a year from `initial` since slot `from_`, `inflationFrom`, and stops at `terminal`), times the
+supply, times the epoch's length in years, in double precision as the chain computes it (Agave's
+`calculate_epoch_inflation_rewards`). The epoch's first slot and its length are the schedule's
+(`get_first_slot_in_epoch`, `get_slots_in_epoch`), so a warm-up epoch is as short as it is; its length in
+years is at the slot time of its first slot (`slots_per_year_for_epoch`). `inflation` is the snapshot
 manifest's: initial, terminal, taper, the foundation's share and its term. -/
-def budget (rs : Array SlotTime.Regime) (from_ : UInt64) (inflation : ByteArray) (epoch slotsPerEpoch supply : UInt64) : UInt64 :=
-  let year := years rs from_ (epoch * slotsPerEpoch)
+def budget (rs : Array SlotTime.Regime) (from_ : UInt64) (inflation : ByteArray) (schedule : EpochSchedule.Schedule)
+    (epoch supply : UInt64) : UInt64 :=
+  let first := schedule.firstSlot epoch
+  let year := years rs from_ first
   let tapered := Double.mul (Wire.u64 inflation 0) (Double.pow (Double.sub 0x3FF0000000000000 (Wire.u64 inflation 16)) year)
   let total := if tapered > Wire.u64 inflation 8 then tapered else Wire.u64 inflation 8
   let rate := if year < Wire.u64 inflation 32 then Double.sub total (Double.mul total (Wire.u64 inflation 24)) else total
-  let length := Double.div (Double.ofU64 slotsPerEpoch) (SlotTime.perYearAt rs (epoch * slotsPerEpoch))
+  let length := Double.div (Double.ofU64 (schedule.length epoch)) (SlotTime.perYearAt rs first)
   Double.toU64 (Double.mul (Double.mul rate (Double.ofU64 supply)) length)
+
+/-- How many blocks pay an epoch's `rewards` stake rewards, `perBlock` to a block (Agave's
+`get_reward_distribution_num_blocks`): one in a warm-up epoch; otherwise as many as they need, at least one
+and no more than a tenth of a normal epoch's slots (at least one). -/
+def rewardBlocks (schedule : EpochSchedule.Schedule) (epoch rewards perBlock : UInt64) : UInt64 :=
+  if epoch < schedule.firstNormalEpoch then 1
+  else
+    let need := if perBlock == 0 then 1 else (rewards + perBlock - 1) / perBlock
+    let most := max (schedule.slotsPerEpoch / 10) 1
+    min (max need 1) most
 
 end Epoch

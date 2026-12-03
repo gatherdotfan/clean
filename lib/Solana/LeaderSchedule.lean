@@ -2,6 +2,7 @@ import Sys
 import Crypto.ChaCha
 import Solana.Snapshot
 import Solana.Resume
+import Solana.EpochSchedule
 
 /-!
 # The leader schedule
@@ -165,12 +166,15 @@ def entry (e : Snapshot.EpochStakes) (first slots : UInt64) (what : Nat) : ByteA
     t := Wire.putU16 t p.toUInt64
   return t
 
-/-- The schedules of every epoch whose stakes the manifest records. -/
+/-- The schedules of every epoch whose stakes the manifest records, each over its slots as the cluster's
+epoch schedule lays them out: a warm-up epoch as short as it is (Agave's `leader_schedule`, over
+`get_slots_in_epoch`). -/
 def table (m : Snapshot.Manifest) (what : Nat) : ByteArray := Id.run do
+  let schedule : EpochSchedule.Schedule := ⟨m.slotsPerEpoch, m.firstNormalEpoch, m.firstNormalSlot⟩
   let mut t := ByteArray.emptyWithCapacity 1200000
   for e in m.epochStakes do
-    if m.slotsPerEpoch != 0 && e.epoch >= m.firstNormalEpoch then
-      t := t ++ entry e (m.firstNormalSlot + (e.epoch - m.firstNormalEpoch) * m.slotsPerEpoch) m.slotsPerEpoch what
+    if m.slotsPerEpoch != 0 then
+      t := t ++ entry e (schedule.firstSlot e.epoch) (schedule.length e.epoch) what
   return t
 
 /-- The identity that leads `slot` according to the table, or nothing if the table does not cover the slot. -/

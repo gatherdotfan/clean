@@ -67,8 +67,8 @@ def main : IO Unit := do
     s := if h : Features.doubleDisinflation < s.size then s.set Features.doubleDisinflation 476064000 h else s
     let inf := Features.inflation mainnet s year
     IO.println s!"inflation, {names[c]'hc.upper}: {Hex.encode inf}"
-    IO.println s!"  epoch 1102's budget on 600M SOL: {Epoch.budget SlotTime.mainnet 64368000 inf 1102 432000 600000000000000000}"
-  IO.println s!"as it is now: {Epoch.budget SlotTime.mainnet 64368000 mainnet 1102 432000 600000000000000000}"
+    IO.println s!"  epoch 1102's budget on 600M SOL: {Epoch.budget SlotTime.mainnet 64368000 inf EpochSchedule.mainnet 1102 600000000000000000}"
+  IO.println s!"as it is now: {Epoch.budget SlotTime.mainnet 64368000 mainnet EpochSchedule.mainnet 1102 600000000000000000}"
   -- #27: a program given its accounts' addresses. Two accounts of 3 and 100 bytes of data, the first named
   -- again, and 5 bytes of instruction data: the input ends with 3 zeros (to a multiple of eight) and the
   -- addresses of the records (the third, a repeat, the first's), each of 8 bytes.
