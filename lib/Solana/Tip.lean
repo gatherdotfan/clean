@@ -45,6 +45,77 @@ shred's root was checked against the key the schedule names for its slot). -/
 def raise (tip slot : UInt64) (scheduled : Bool) : UInt64 :=
   if scheduled && slot > tip then slot else tip
 
+/-! ## The newest slot a follow tile goes by
+
+A follow tile drops a shred 48 slots or more below the newest slot it has taken, as a late or replayed
+one. That newest slot used to be the highest slot of any shred its leader signed. A leader can sign
+shreds for any slot of its own, however far ahead, so one leader could move it far ahead, and the tile
+would then drop every shred of the slots in between, which are the chain as it is. Now it is the newest
+slot of the second leader: each leader counts once, at its own newest slot, and the newest slot goes by
+the second highest of those. One leader cannot move it, not even with many slots of its own. While only
+one leader has been seen (a cluster with a single leader, or just after starting), its newest slot is
+used.
+
+Only a slot's scheduled leader counts, when there is a schedule (`Leaders.take`). A shred whose signer was
+merely found among the nodes gossip knows does not: gossip identities cost nothing to make, and two made
+up ones would otherwise move the newest slot as one leader used to. Without a schedule (no snapshot loaded)
+every signer the tile takes counts, as there is nothing better to go by. -/
+
+/-- The leaders seen, each with the newest slot it signed shreds for: the eight with the newest slots. -/
+structure Leaders where
+  keys : Array ByteArray
+  slots : Array UInt64
+
+def Leaders.none : Leaders := ⟨Array.emptyWithCapacity 9, Array.emptyWithCapacity 9⟩
+
+/-- After a shred of `slot` that `leader` signed. -/
+def Leaders.add (l : Leaders) (leader : ByteArray) (slot : UInt64) : Leaders := Id.run do
+  let mut keys := l.keys
+  let mut slots := l.slots
+  let mut found := false
+  for h : i in [0:keys.size] do
+    if keys[i]'h.upper == leader then
+      found := true
+      if hs : i < slots.size then
+        if slot > slots[i] then
+          slots := slots.set i slot
+  if !found then
+    keys := keys.push leader
+    slots := slots.push slot
+  -- the eight newest kept: the one with the oldest slot goes
+  if keys.size > 8 then
+    let mut low := 0
+    for h : i in [0:slots.size] do
+      if hl : low < slots.size then
+        if slots[i]'h.upper < slots[low] then
+          low := i
+    let mut k2 : Array ByteArray := Array.emptyWithCapacity 9
+    let mut s2 : Array UInt64 := Array.emptyWithCapacity 9
+    for h : i in [0:keys.size] do
+      if i != low then
+        k2 := k2.push (keys[i]'h.upper)
+        s2 := s2.push (if hs : i < slots.size then slots[i] else 0)
+    keys := k2
+    slots := s2
+  return ⟨keys, slots⟩
+
+/-- After a shred the tile took, of `slot`, whose root `leader` signed: counted if `leader` is the one the
+schedule names for the slot (`scheduled`), or if there is no schedule (`hasSchedule` false). -/
+def Leaders.take (l : Leaders) (leader : ByteArray) (slot : UInt64) (scheduled hasSchedule : Bool) : Leaders :=
+  if scheduled || !hasSchedule then l.add leader slot else l
+
+/-- The newest slot to go by: the second highest of the leaders' newest slots, or the only one's. -/
+def Leaders.newest (l : Leaders) : UInt64 := Id.run do
+  let mut a : UInt64 := 0
+  let mut b : UInt64 := 0
+  for s in l.slots do
+    if s > a then
+      b := a
+      a := s
+    else if s > b then
+      b := s
+  return if l.slots.size >= 2 then b else a
+
 /-- The chain's tip: what three nodes vouch for, or the newest slot its scheduled leader signed shreds for,
 whichever is higher. -/
 def chain (vouched shreds : UInt64) : UInt64 := if shreds > vouched then shreds else vouched

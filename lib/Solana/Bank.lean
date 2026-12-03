@@ -1,6 +1,7 @@
 import Solana.Sbpf
 import Solana.Transaction
 import Crypto.P256
+import Solana.FeeRate
 
 /-!
 # Processing whole transactions
@@ -55,6 +56,8 @@ structure Bank where
   accounts : Array Sbpf.Account
   /-- The latest blockhash. If set (32 bytes), transactions must name it. -/
   blockhash : ByteArray
+  /-- what the bank registered with the latest blockhash (`FeeRate.derive`), which a durable nonce records
+  when it advances; not what a signature costs, which is `FeeRate.perSignature` -/
   lamportsPerSignature : UInt64
   deriving Inhabited
 
@@ -654,8 +657,8 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   let signatures := asked.signatures
 
   -- 3. the fee: per signature, plus the price offered for every unit of the limit, in millionths of a lamport
-  let fee := if priority > 0xFFFFFFFFFFFFFFFF - bank.lamportsPerSignature * signatures then 0xFFFFFFFFFFFFFFFF
-    else bank.lamportsPerSignature * signatures + priority
+  let fee := if priority > 0xFFFFFFFFFFFFFFFF - FeeRate.perSignature * signatures then 0xFFFFFFFFFFFFFFFF
+    else FeeRate.perSignature * signatures + priority
   -- programs deployed through the loader are run from their accounts
   let bank := bank.withPrograms keys false
   let payer := bank.get (keyAt keys 0)

@@ -168,12 +168,15 @@ structure Manifest where
   /-- how long slots lasted and will last (`SlotTime`): until the features are read, only the regime in
   force -/
   regimes : Array SlotTime.Regime
+  /-- the fee rate governor (33 bytes: the target lamports a signature and signatures a slot, the minimum
+  and maximum, the burn percent); `lamportsPerSignature` is the bank's own number from it -/
+  governor : ByteArray
   deriving Inhabited
 
 def Manifest.failed (why : String) : Manifest :=
   ⟨why, 0, 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, ByteArray.empty,
     0, ByteArray.empty, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, ByteArray.empty,
-    0, 0, Array.emptyWithCapacity 0⟩
+    0, 0, Array.emptyWithCapacity 0, ByteArray.empty⟩
 
 /-- Reads a map of vote accounts (address, stake, account). Returns the offset after it, and the voters
 with stake if `keep` is set. An account is: lamports, data (length-prefixed), owner, executable, rent epoch. -/
@@ -256,6 +259,7 @@ def parse (b : ByteArray) : Manifest := Id.run do
   let blockHeight := Wire.u64 b (o + 64)
   let leader := b.extract (o + 72) (o + 104)
   -- (collector fees, fee calculator, fee rate governor 33, collected rent, rent collector 66)
+  let governor := b.extract (o + 120) (o + 153)
   o := o + 104 + 16 + 33 + 8 + 66
   let slotsPerEpoch := Wire.u64 b o
   let leaderScheduleOffset := Wire.u64 b (o + 8)
@@ -354,6 +358,6 @@ def parse (b : ByteArray) : Manifest := Id.run do
   return ⟨"", slot, parentSlot, hash, parentHash, blockhash, blockHeight, (if epoch == 0 then counted else epoch), capitalization, accountsDataLen, transactionCount,
     signatureCount, tickHeight, ticksPerSlot, hashesPerTick, lamportsPerSignature, slotsPerEpoch, leaderScheduleOffset, warmup,
     firstNormalEpoch, firstNormalSlot, leader, blockhashes, queue, lastHashIndex, voteCount, delegations, epochStakes, ltHash, blockId, inflation, stakeKeys,
-    nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩]⟩
+    nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩], governor⟩
 
 end Snapshot

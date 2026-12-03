@@ -5,6 +5,7 @@ blockhash BU1kXYGZFfCv3EsCMFCeN2yGtXknh6Lp3bZDhMybTCDV (301 kept) · leader E3Bd
 supply 503000582023076742 lamports · 1585787 bytes of account data · 1218 transactions so far, 2 signatures in this slot
 ticks: 8 per slot, height 9608, 0 hashes each · 5000 lamports per signature
 slots: 50000000 ns each, 4738577582003297714 a year (a double)
+fee rate governor: 10000 lamports at 20000 signatures a slot, from 5000 to 100000, burn 50% · the next bank's lamports per signature 5000
 epochs: 64 slots, leader schedule 64 slots ahead, warm-up false, first normal epoch 0 at slot 0
 stakes: 1 vote accounts, 1 delegations
   epoch 17: E3BdbTnv1aBDcJQjQybYzKc476d2psgFB6HaaKfX1qdV votes with 4y5juuSiEeuoDq5FbDNH9j7h3GkQSCrApskB9zKDcjVs, stake 1000058144880310 of 1000058144880310

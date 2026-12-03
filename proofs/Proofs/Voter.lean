@@ -704,6 +704,122 @@ theorem forIn_value {α β : Type} (P : β → Prop) (l : List α) (init : β) (
     | done c => exact h1
     | yield c => exact ih c h1
 
+/-! ## `spread`'s two loops, as one walk -/
+
+section walk
+variable {A B : Type} (g : A × B → Id (ForInStep (A × B)))
+
+/-- A step `g` that also keeps a flag, turned false when `g` stops. -/
+def liftF (p : A × B × Bool) : Id (ForInStep (A × B × Bool)) :=
+  match g (p.1, p.2.1) with
+  | .done q => pure (.done (q.1, q.2, false))
+  | .yield q => pure (.yield (q.1, q.2, p.2.2))
+
+/-- A pass of `M` flagged steps, unless the flag is already false. -/
+def outerF (M : Nat) (p : A × B × Bool) : Id (ForInStep (A × B × Bool)) :=
+  if (!p.2.2) = true then pure (.done (p.1, p.2.1, p.2.2))
+  else pure (.yield (forIn (m := Id) (List.range' 0 M) (p.1, p.2.1, p.2.2) (fun _ q => liftF g q)))
+
+theorem forIn_len : ∀ (l l' : List Nat), l.length = l'.length → ∀ a,
+    forIn (m := Id) l a (fun _ p => g p) = forIn (m := Id) l' a (fun _ p => g p)
+  | [], [], _, _ => rfl
+  | _ :: l, _ :: l', h, a => by
+    rw [List.forIn_cons, List.forIn_cons]
+    generalize g a = s
+    cases s with
+    | done _ => rfl
+    | yield b => exact forIn_len l l' (by simpa using h) b
+
+theorem lift_run (l2 : List Nat) : ∀ (l : List Nat) (a : A × B),
+    ((forIn (m := Id) l (a.1, a.2, true) (fun _ p => liftF g p)).2.2 = false →
+      forIn (m := Id) (l ++ l2) a (fun _ p => g p) =
+        ((forIn (m := Id) l (a.1, a.2, true) (fun _ p => liftF g p)).1,
+          (forIn (m := Id) l (a.1, a.2, true) (fun _ p => liftF g p)).2.1)) ∧
+    ((forIn (m := Id) l (a.1, a.2, true) (fun _ p => liftF g p)).2.2 = true →
+      forIn (m := Id) (l ++ l2) a (fun _ p => g p) =
+        forIn (m := Id) l2 ((forIn (m := Id) l (a.1, a.2, true) (fun _ p => liftF g p)).1,
+          (forIn (m := Id) l (a.1, a.2, true) (fun _ p => liftF g p)).2.1) (fun _ p => g p))
+  | [], a => ⟨fun h => absurd h (by simp), fun _ => rfl⟩
+  | _ :: l, (a1, a2) => by
+    rw [List.cons_append, List.forIn_cons, List.forIn_cons]
+    simp only [liftF]
+    generalize g (a1, a2) = s
+    cases s with
+    | done q => exact ⟨fun _ => rfl, fun h => absurd h (by simp)⟩
+    | yield q => exact lift_run l2 l q
+
+/-- From a false flag, the passes do nothing. -/
+theorem outer_off (M : Nat) : ∀ (L : List Nat) (p : A × B × Bool), p.2.2 = false →
+    forIn (m := Id) L p (fun _ q => outerF g M q) = p
+  | [], _, _ => rfl
+  | _ :: _, (a, b, m), h => by
+    rw [List.forIn_cons]
+    simp only at h
+    subst h
+    rfl
+
+theorem outer_run (M : Nat) : ∀ (L : List Nat) (a : A × B),
+    (forIn (m := Id) L (a.1, a.2, true) (fun _ p => outerF g M p)).1 =
+      (forIn (m := Id) (List.range' 0 (L.length * M)) a (fun _ p => g p)).1
+  | [], _ => by rw [List.length_nil, Nat.zero_mul]; rfl
+  | _ :: L, a => by
+    rw [List.forIn_cons]
+    have hs : List.range' 0 ((L.length + 1) * M) = List.range' 0 M ++ List.range' M (L.length * M) := by
+      have := @List.range'_append 0 M (L.length * M) 1
+      rw [Nat.succ_mul, Nat.add_comm]; simpa using this.symm
+    rw [List.length_cons, hs]
+    obtain ⟨h1, h2⟩ := lift_run g (List.range' M (L.length * M)) (List.range' 0 M) a
+    show (forIn (m := Id) L (forIn (m := Id) (List.range' 0 M) (a.1, a.2, true) (fun _ q => liftF g q))
+      (fun _ p => outerF g M p)).1 = _
+    generalize e : forIn (m := Id) (List.range' 0 M) (a.1, a.2, true) (fun _ q => liftF g q) = r at h1 h2
+    obtain ⟨r1, r2, m⟩ := r
+    cases m with
+    | false =>
+      exact (congrArg Prod.fst (outer_off g M L (r1, r2, false) rfl)).trans (congrArg Prod.fst (h1 rfl)).symm
+    | true =>
+      rw [h2 rfl, forIn_len g (List.range' M (L.length * M)) (List.range' 0 (L.length * M)) (by simp)]
+      exact outer_run M L (r1, r2)
+
+theorem id_bind' {α β : Type} (x : Id α) (f : α → Id β) : x >>= f = f x := rfl
+
+theorem eta3 {α β γ : Type} (x : α × β × γ) : (x.1, x.2.1, x.2.2) = x := rfl
+
+/-- One step of `spread`'s walk from `(st, s)`: the parents ready at `s`, then on to `s + 1` if `s` is
+certified skipped (else the walk stops). -/
+def spreadStep (parents : Array Block) (now : UInt64) (p : State × UInt64) : Id (ForInStep (State × UInt64)) := do
+  let r ← forIn (m := Id) parents p.1 fun q st =>
+    if (!among (st.about p.2).ready q) = true then
+      pure (ForInStep.yield (if (p.2 % 4 == 0) = true then st.parentReady p.2 q now
+        else st.put { st.about p.2 with ready := (st.about p.2).ready.push q }))
+    else pure (ForInStep.yield st)
+  if (!(r.about p.2).skipCert) = true then pure (ForInStep.done (r, p.2)) else pure (ForInStep.yield (r, p.2 + 1))
+
+/-- `spread`'s two loops are one walk of `2⁶⁴ - 4` steps. -/
+theorem spread_flat (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) :
+    st0.spread from_ parents now =
+      (forIn (m := Id) (List.range' 0 18446744073709551612) (st0, from_) (fun _ p => spreadStep parents now p)).1 := by
+  have h := outer_run (spreadStep parents now) 4611686018427387903 (List.range' 0 4) (st0, from_)
+  rw [show (List.range' 0 4).length * 4611686018427387903 = 18446744073709551612 from rfl] at h
+  rw [← h]
+  unfold State.spread
+  simp only [Id.run, Std.Legacy.Range.forIn_eq_forIn_range',
+    show [:4].size = 4 from rfl, show [:4611686018427387903].size = 4611686018427387903 by simp [Std.Legacy.Range.size]]
+  refine congrArg Prod.fst (congrArg (forIn (m := Id) (List.range' 0 4) (st0, from_, true))
+    (funext fun _ => funext fun p => ?_))
+  obtain ⟨st, s, m⟩ := p
+  cases m
+  · unfold outerF; rw [ite_eq_left (show (!false) = true from rfl), ite_eq_left (show (!false) = true from rfl)]
+  · show pure (ForInStep.yield _) = pure (ForInStep.yield _)
+    simp only [eta3]
+    congr 3
+    funext _ q
+    obtain ⟨st', s', m'⟩ := q
+    simp only [liftF, spreadStep]
+    generalize forIn (m := Id) parents st' _ = r
+    simp only [id_bind']
+    cases (r.about s').skipCert <;> rfl
+end walk
+
 theorem keeps_notarFallback (st : State) (b : Block) : Keeps st (st.notarFallback b) := by
   unfold State.notarFallback
   split
@@ -881,11 +997,10 @@ theorem keeps_finalized (st0 : State) (b : Block) (now : UInt64) : Keeps st0 (st
       exact keeps_trans h0 (keeps_trans (keeps_trans e1 e2) e3)
 
 theorem keeps_spread (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) : Keeps st0 (st0.spread from_ parents now) := by
-  unfold State.spread
-  simp only [Id.run]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  rw [spread_flat]
   refine forIn_value (fun p : State × UInt64 => Keeps st0 p.1) _ (st0, from_) _ ?_ (keeps_refl _)
   intro _ p hp
+  dsimp only [spreadStep]
   rw [← Array.forIn_toList]
   have inner := forIn_value (fun s => Keeps st0 s) parents.toList p.1
     (fun q s => if (!among (s.about p.2).ready q) = true then

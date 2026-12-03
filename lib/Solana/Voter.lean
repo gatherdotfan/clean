@@ -447,19 +447,25 @@ def State.lastSlot (st : State) : UInt64 := Id.run do
 
 /-- The blocks of `parents` are ready to be built on in slot `s`, and in every slot after it while
 the slots between are certified skipped. A slot past the last one with a record has no certificate,
-so the walk stops there at the latest, however many slots were skipped (up to four billion). -/
+so the walk stops there at the latest, however many slots were skipped: the loops allow 2⁶⁴ - 4 steps,
+four passes of 2⁶² - 1 (a bound the proven build can check), and the walk leaves both as soon as it
+meets a slot not certified skipped. -/
 def State.spread (st0 : State) (from_ : UInt64) (parents : Array Block) (now : UInt64) : State := Id.run do
   let mut st := st0
   let mut s := from_
-  let gap := st0.lastSlot - from_
-  for _ in [0:(if gap > 0xFFFFFFFF then 0xFFFFFFFF else gap).toNat + 2] do
-    for p in parents do
-      let t := st.about s
-      if !(among t.ready p) then
-        st := if s % 4 == 0 then st.parentReady s p now else st.put { t with ready := t.ready.push p }
-    if !(st.about s).skipCert then
+  let mut more := true
+  for _ in [0:4] do
+    if !more then
       break
-    s := s + 1
+    for _ in [0:0x3FFFFFFFFFFFFFFF] do
+      for p in parents do
+        let t := st.about s
+        if !(among t.ready p) then
+          st := if s % 4 == 0 then st.parentReady s p now else st.put { t with ready := t.ready.push p }
+      if !(st.about s).skipCert then
+        more := false
+        break
+      s := s + 1
   return st
 
 /-- Block `b` has some certificate: it can be built on (if after `floor`). -/

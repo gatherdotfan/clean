@@ -1,0 +1,7 @@
+Agave's default governor, from none, at 20,000 signatures: 5000
+a target of 100 at 100 signatures: first 50; up to 1000 in 190 banks; down to 50 in 190; at the target, 100 in 10
+mainnet, from 5,000, signatures:next bank's 0:5000 2000:5000 8000:5000 10000:5000 10001:5000 10002:5500 15000:5500 40000:5500 1000000:5500
+mainnet, from 5,500 at 4,000 signatures: 5000; from 100,000 at endless: 100000
+no target number of signatures: a target of 5,000 gives 5000 and 5000; of 10,000, 10000 and 10000
+from 33 bytes: 10000 at 0; from 32: 10000 (mainnet's)
+a transfer at a bank that registered 10000: success, fee 5000
