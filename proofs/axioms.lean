@@ -1,6 +1,7 @@
 import Proofs.Ask
 import Proofs.VoterPaper
 import Proofs.VoterModel
+import Proofs.VoterEvents
 import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
@@ -37,3 +38,4 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Paper.voter_final_notarized
 -- `Voter` runs the paper's Algorithms 1 and 2
 #print axioms Voter.Model.voter_runs_model
+#print axioms Voter.Events.voter_events
