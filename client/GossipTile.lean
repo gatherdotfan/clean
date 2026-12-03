@@ -3,6 +3,7 @@ import Net.Ip
 import Solana.Gossip
 import Solana.Table
 import Solana.Snapshot
+import Solana.Tip
 import Directory
 
 /-!
@@ -184,11 +185,8 @@ def publish (st : State) (sh : Shared) : IO Unit := do
   let mut clients : Vector UInt64 16 := Vector.replicate 16 0
   let mut versions := Tally.create 64
   -- the three newest snapshot slots, each vouched for by a different node
-  let mut t0 : UInt64 := 0
-  let mut t1 : UInt64 := 0
-  let mut t2 : UInt64 := 0
+  let mut top := Tip.Top3.none
   let mut known : UInt64 := 0
-  let mut reporters : UInt64 := 0
   for row in [0:min nodes.count Directory.capacity] do
     let client := nodes.get row Nodes.fClient
     if client != 0 then
@@ -196,22 +194,13 @@ def publish (st : State) (sh : Shared) : IO Unit := do
       let bucket := min (client - 1).toNat 14
       clients := clients.set bucket (clients[bucket]'(by omega) + 1) (by omega)
       versions := versions.add (nodes.get row Nodes.fVersion)
-    let snap := nodes.get row Nodes.fSnapshot
-    if snap != 0 then
-      reporters := reporters + 1
-    if snap > t0 then
-      t2 := t1
-      t1 := t0
-      t0 := snap
-    else if snap > t1 then
-      t2 := t1
-      t1 := snap
-    else if snap > t2 then
-      t2 := snap
+    top := top.add (nodes.get row Nodes.fSnapshot)
   m.set M.nodes known
-  -- report a tip only once three nodes agree it is at least this high
-  m.set M.tipSlot t2
-  m.set M.tipReporters reporters
+  -- the tip: a snapshot slot three nodes agree the chain is at least at, or the newest slot whose
+  -- scheduled leader signed the shreds the follow tiles took, whichever is higher (`Tip`). On a small
+  -- cluster fewer than three nodes announce snapshots, and the shreds alone say where the chain is.
+  m.set M.tipSlot (Tip.chain top.vouched (← m.get M.shredTip))
+  m.set M.tipReporters top.reporters
   m.set M.stored st.prefixes.size.toUInt64
   m.set M.valuesNew st.fresh
   m.set M.valuesDup st.dups
@@ -220,9 +209,9 @@ def publish (st : State) (sh : Shared) : IO Unit := do
   for h : c in [0:16] do
     m.set (M.clients + c) (clients[c]'h.upper)
   -- the eight most common versions
-  let top := versions.ranked
+  let ranked := versions.ranked
   for i in [0:8] do
-    let (key, count) := if h : i < top.size then top[i] else (0, 0)
+    let (key, count) := if h : i < ranked.size then ranked[i] else (0, 0)
     m.set (M.versions + 2 * i) key
     m.set (M.versions + 2 * i + 1) count
 

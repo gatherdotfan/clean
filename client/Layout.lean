@@ -49,6 +49,8 @@ def otherRx : Nat := 13
 def valuesNew : Nat := 14
 def valuesDup : Nat := 15
 def nodes : Nat := 16
+/-- The chain's tip (`Tip.chain`): the snapshot slot three nodes vouch for in gossip, or `shredTip`,
+whichever is higher. -/
 def tipSlot : Nat := 17
 def stored : Nat := 18
 def maskBits : Nat := 19
@@ -120,6 +122,8 @@ def repairPings : Nat := 235
 /-- Transactions taken whole from TPU streams, and those passed on to the executor (new, and valid on their own). -/
 def tpuReceived : Nat := 236
 def tpuPassed : Nat := 237
+/-- The newest slot a follow tile took a shred of whose root the slot's scheduled leader signed (`Tip.raise`). -/
+def shredTip : Nat := 238
 
 end M
 

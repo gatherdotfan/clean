@@ -197,6 +197,16 @@ def set (m : Metrics) (i : Nat) (v : UInt64) : IO Unit := Mem.store64 (m.base + 
 
 def get (m : Metrics) (i : Nat) : IO UInt64 := Mem.load64 (m.base + i.toUInt64 * 8)
 
+/-- Raises counter `i` to `v` if it is lower, atomically (several tiles may raise it at once). -/
+def raise (m : Metrics) (i : Nat) (v : UInt64) : IO Unit := do
+  let at_ := m.base + i.toUInt64 * 8
+  for _ in [0:64] do
+    let cur ← Mem.load64 at_
+    if v <= cur then
+      return
+    if (← Mem.cas64 at_ cur v) == cur then
+      return
+
 end Metrics
 
 end Ipc

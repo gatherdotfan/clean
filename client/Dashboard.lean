@@ -85,7 +85,7 @@ def frame (sh : Shared) (cfg : Config) (startMs : Nat) (prev cur : Sample) : IO 
   let malformed ← m.get M.malformed
   s := s ++ s!" {bold}CLUSTER{reset}  {dim}every record below passed an Ed25519 check written in Lean{reset}{eol}"
   s := s ++ row "nodes in gossip" (Fmt.thousands nodes) ++ "     " ++
-    row "chain tip (gossip)" (if tip == 0 then "…" else Fmt.thousands tip) ++ eol
+    row "chain tip" (if tip == 0 then "…" else Fmt.thousands tip) ++ eol
   s := s ++ row "signatures verified" (green ++ Fmt.padLeft (Fmt.thousands sigOk) 13 ++ reset) ++ "     " ++
     row "bad signatures" ((if sigBad == 0 then dim else red) ++ Fmt.padLeft (Fmt.thousands sigBad) 13 ++ reset) ++ eol
   s := s ++ row "records stored" (Fmt.thousands (← m.get M.stored)) ++ "     " ++
