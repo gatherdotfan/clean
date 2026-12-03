@@ -16,15 +16,13 @@ derives an address from 16 seeds: success, fee 5000, 1653 units
   signature 3CK2ZtAJ53NBLfgJYZhoQ6kqMgyfhXWHub717wxFdJoH9TzvnHhbLzrvyZdmhX4oP7mzfKspB45K5vtJD352ywRp
   log: 0x1, 0x0, 0x0, 0x0, 0x0
   payer 9999980000, alice 2000000000
-derives an address from 17 seeds: success, fee 5000, 1656 units
+derives an address from 17 seeds: InstructionError(0, ProgramFailedToComplete), fee 5000, 1548 units
   signature 54ofLhSHvGanekPVWA6dNSu9Szzp22eGx8WDqUVvXYHQnPH7xhr6WoboXiViQfNgMp61ceNsaZrJWRbticrG6F7P
-  log: 0x1, 0x0, 0x0, 0x0, 0x0
   payer 9999975000, alice 2000000000
-derives an address from a seed of 33 bytes: success, fee 5000, 1625 units
+derives an address from a seed of 33 bytes: InstructionError(0, ProgramFailedToComplete), fee 5000, 1517 units
   signature 1sVQe1jKWPahVHFxJvBdN2VzAPvfEihNfqKZPUqoDN387mVgb8zKxYdviQurGNtKAEnaSgSnw2PfcA3V4vqzyQh
-  log: 0x1, 0x0, 0x0, 0x0, 0x0
   payer 9999970000, alice 2000000000
-finds an address from 17 seeds: InstructionError(0, ComputationalBudgetExceeded), fee 5000, 200000 units
+finds an address from 17 seeds: InstructionError(0, ProgramFailedToComplete), fee 5000, 1552 units
   signature 2NSqVfqMeyxCafCxBwtBxP2L2x1zfxpUd8m92Yx1vC8L2jgasHA4sK2u4Vd8pAbZqEcA2E71AXNZS2e3sR7R4ddP
   payer 9999965000, alice 2000000000
 logs 64 fields of data: success, fee 5000, 6811 units
@@ -32,8 +30,10 @@ logs 64 fields of data: success, fee 5000, 6811 units
   log: data: eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA==
   log: after
   payer 9999960000, alice 2000000000
-logs 65 fields of data: InstructionError(0, ProgramFailedToComplete), fee 5000, 6745 units
+logs 65 fields of data: success, fee 5000, 6915 units
   signature sLcoMxHJQn3SHNDFQwSxNaYSE4tgqQAGHBuj7me2eZtUaHN5bek9JHAXfEjfH6eUDCSUkghauVtQ7sKyi6xguN7
+  log: data: eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA== eA==
+  log: after
   payer 9999955000, alice 2000000000
 copies 8 bytes onto themselves shifted by one: success, fee 5000, 132 units
   signature EHo6bAme2VyoQfSm4FBGcTJjputXrC4y8TYwXUNLeFYgX3wCgMKRrNKLsxwnUnJSsBjjHFF8AXP3Q3xFXTnDk3H
@@ -89,6 +89,6 @@ calls the first BPF loader: InstructionError(0, MissingAccount), fee 5000, 984 u
 calls the system program with 10,240 bytes of data: InstructionError(0, MissingAccount), fee 5000, 1025 units
   signature 29QfwZXY8jWg3ezPYMWb2VNUSdteu4JSHZcCSJHE5uboG3BEM2Lbon53SP5Pa765XYZ5nQBWdYfKRurGxSb9249Z
   payer 9999880000, alice 2000000000
-calls the system program with 10,241 bytes of data: InstructionError(0, MissingAccount), fee 5000, 1026 units
+calls the system program with 10,241 bytes of data: InstructionError(0, ProgramFailedToComplete), fee 5000, 986 units
   signature KNDyxw59waiMCQcY2nB25eJPY7FSLndZ1a2Y5MAkf5XboSuz2criBnR6sztEbVB3HFQx7gfcSr7Scbf96CLXHHn
   payer 9999875000, alice 2000000000
