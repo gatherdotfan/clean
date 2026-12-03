@@ -18,6 +18,7 @@ import FollowTile
 import RepairTile
 import TpuTile
 import Net.Dns
+import Net.Limits
 
 /-!
 # lean-solana-client
@@ -100,6 +101,22 @@ def isNumber (s : String) : Bool := Id.run do
     if c < 48 || c > 57 then
       return false
   return true
+
+/-- Says if the kernel gave socket `fd` (for `what`) less receive buffer than `asked` (`Limits`). -/
+def warnShort (what : String) (fd asked : UInt64) : IO Unit := do
+  let got ← Sys.recvBuffer fd
+  if got < asked then
+    let rmem := Limits.decimal (← Sys.readFile "/proc/sys/net/core/rmem_max" 64)
+    IO.eprintln (Limits.warning what asked got rmem)
+
+/-- What the kernel dropped for lack of room on the gossip and shred ports (`Limits.drops`). -/
+def udpDrops (port tvuPort : UInt16) : IO UInt64 := do
+  let v4 ← Sys.readFile "/proc/net/udp" 0x400000
+  let v6 ← Sys.readFile "/proc/net/udp6" 0x400000
+  let mut n := Limits.drops v4 port + Limits.drops v6 port
+  if tvuPort != 0 && tvuPort != port then
+    n := n + Limits.drops v4 tvuPort + Limits.drops v6 tvuPort
+  return n
 
 /-- The numeric value of option `name`, or exit with a message. -/
 def numberArg (name value : String) : IO Nat := do
@@ -335,6 +352,7 @@ def main : IO Unit := do
   if Sys.isErr (← Sys.bind sock 0 port) then
     die s!"cannot bind UDP port {port}"
   Sys.setRecvBuffer sock 0x800000
+  warnShort "gossip" sock 0x800000
   Sys.setTimeout sock 20 500
   let boundPort ← Sys.localPort sock
   -- how the port's datagrams move: the network card's queues if this process may set that up (then it
@@ -408,6 +426,7 @@ def main : IO Unit := do
     if Sys.isErr (← Sys.bind tvuSock 0 tvuPort) then
       die s!"cannot bind UDP port {tvuPort} for shreds"
     Sys.setRecvBuffer tvuSock 0x2000000
+    warnShort "shred" tvuSock 0x2000000
   let mut toBlocks : Array Ipc.Ring := #[]
   for _ in [0:followTiles] do
     toBlocks := toBlocks.push (← Ipc.Ring.create 16384 1536 (← Ipc.Waiter.create))
@@ -484,6 +503,7 @@ def main : IO Unit := do
   -- ----------------------------------------------------------- the supervisor
   let mut prev ← Dash.sample sh
   let mut lastFile := 0
+  let mut lastDrops := 0
   let mut fileWarned := false
   if !plain then
     IO.print "\x1b[2J"
@@ -507,6 +527,9 @@ def main : IO Unit := do
       if !ok && !fileWarned then
         fileWarned := true
         IO.eprintln s!"leansol: cannot write {jsonFile}"
+    if cur.ms - lastDrops >= 5000 then
+      lastDrops := cur.ms
+      sh.metrics.set M.udpDrops (← udpDrops cfg.port cfg.tvuPort)
     prev := cur
     if duration != 0 && (cur.ms - startMs) / 1000 >= duration then
       break

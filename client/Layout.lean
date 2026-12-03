@@ -57,6 +57,9 @@ def maskBits : Nat := 19
 def tipReporters : Nat := 20
 /-- Monotonic clock (ms) when the supervisor started. -/
 def startMs : Nat := 21
+/-- Datagrams the kernel dropped for lack of room on the node's gossip and shred sockets (`Limits.drops`):
+lost before the node saw them. -/
+def udpDrops : Nat := 22
 /-- 14 counters, one per CRDS record type. -/
 def kinds : Nat := 32
 /-- 16 buckets: client ids 0..13, then "other". -/

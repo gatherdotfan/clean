@@ -237,6 +237,9 @@ def prometheus (sh : Shared) (cfg : Config) : IO String := do
     "Shreds not on a Merkle path to a root signed by a known node." (← m.get M.shredsRejected)
   s := s ++ sample "leansol_shreds_dropped_total" "counter" "Shreds dropped because a follow tile fell behind."
     (← m.get M.shredsDropped)
+  s := s ++ sample "leansol_udp_kernel_dropped_total" "counter"
+    "Datagrams the kernel dropped for lack of room on the gossip and shred sockets, before the node saw them (raise net.core.rmem_max)."
+    (← m.get M.udpDrops)
   s := s ++ sample "leansol_signatures_verified_total" "counter" "Records whose Ed25519 signature verified."
     (← m.get M.sigOk)
   s := s ++ sample "leansol_signatures_bad_total" "counter" "Records or pings whose signature did not verify."
