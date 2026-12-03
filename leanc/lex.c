@@ -228,13 +228,19 @@ TokenStream lex(const char *file, const char *src, u64 len, int line0, int col0)
       if (c == '0' && (c1 == 'x' || c1 == 'X')) {
         advance(lx, 2);
         while (lx->pos < len && (hexval((u8)src[lx->pos]) >= 0 || src[lx->pos] == '_')) {
-          if (src[lx->pos] != '_') v = v * 16 + (u64)hexval((u8)src[lx->pos]);
+          if (src[lx->pos] != '_') {
+            if (v >> 60) fatal_at(file, line, col, "integer literal does not fit in 64 bits");
+            v = v * 16 + (u64)hexval((u8)src[lx->pos]);
+          }
           advance(lx, 1);
         }
       } else if (c == '0' && (c1 == 'b' || c1 == 'B')) {
         advance(lx, 2);
         while (lx->pos < len && (src[lx->pos] == '0' || src[lx->pos] == '1' || src[lx->pos] == '_')) {
-          if (src[lx->pos] != '_') v = v * 2 + (u64)(src[lx->pos] - '0');
+          if (src[lx->pos] != '_') {
+            if (v >> 63) fatal_at(file, line, col, "integer literal does not fit in 64 bits");
+            v = v * 2 + (u64)(src[lx->pos] - '0');
+          }
           advance(lx, 1);
         }
       } else {
