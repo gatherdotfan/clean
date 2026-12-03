@@ -45,6 +45,43 @@ def printable (b : ByteArray) : String := Id.run do
     out := out.push (if c >= 32 && c < 127 then c else 63)
   return String.fromUTF8! out
 
+/-- Whether `b` is UTF-8 as Rust's `str::from_utf8` takes it, which is how Agave reads a program's text:
+no overlong forms, no surrogates, nothing past U+10FFFF, and no sequence cut short. -/
+def utf8 (b : ByteArray) : Bool := Id.run do
+  let mut need : Nat := 0 -- continuation bytes still to come
+  let mut lo : UInt8 := 0x80 -- the range the next one must be in
+  let mut hi : UInt8 := 0xBF
+  for c in b do
+    if need > 0 then
+      if c < lo || c > hi then
+        return false
+      lo := 0x80
+      hi := 0xBF
+      need := need - 1
+    else if c < 0x80 then
+      need := 0
+    else if c >= 0xC2 && c <= 0xDF then
+      need := 1
+    else if c == 0xE0 then
+      need := 2
+      lo := 0xA0
+    else if (c >= 0xE1 && c <= 0xEC) || c == 0xEE || c == 0xEF then
+      need := 2
+    else if c == 0xED then
+      need := 2
+      hi := 0x9F
+    else if c == 0xF0 then
+      need := 3
+      lo := 0x90
+    else if c >= 0xF1 && c <= 0xF3 then
+      need := 3
+    else if c == 0xF4 then
+      need := 3
+      hi := 0x8F
+    else
+      return false
+  return need == 0
+
 def hex64 (v : UInt64) : String := Id.run do
   let mut s := "0x"
   let mut started := false
@@ -579,7 +616,13 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             units := units + (if a2 > 100 then a2 else 100)
             match readBytes p mem input a1 a2 with
             | none => status := accessViolation
-            | some text => logs := logs.push (printable text)
+            | some text =>
+              -- Agave logs the text as it is, and ends the program if it is not UTF-8
+              if utf8 text then
+                logs := logs.push (String.fromUTF8! text)
+              else
+                status := runtimeError
+                detail := "ProgramFailedToComplete"
           else if id == sysLog64 then
             units := units + 100
             logs := logs.push s!"{hex64 a1}, {hex64 a2}, {hex64 a3}, {hex64 a4}, {hex64 a5}"
