@@ -94,20 +94,24 @@ def keys : Array ByteArray := Id.run do
     out := out.push (Base58.decode id)
   return out
 
+/-- What `slots` says of a feature that is off or waiting. (Not 0: a cluster can turn a feature on at its
+genesis, slot 0, as Agave's `activated_at: Some(0)`.) -/
+def off : UInt64 := 0xFFFFFFFFFFFFFFFF
+
 /-- When each feature was turned on, as its account (one for each of `keys`, as it was at `slot`) says:
-the slot, or 0 if it is off or waiting. -/
+the slot, or `off` if it is off or waiting. -/
 def slots (accounts : Array Sbpf.Account) (slot : UInt64) : Array UInt64 := Id.run do
   let mut out : Array UInt64 := Array.emptyWithCapacity accounts.size
   for a in accounts do
     let on := a.owner == program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 1
-    out := out.push (if on && Wire.u64 a.data 1 <= slot then Wire.u64 a.data 1 else 0)
+    out := out.push (if on && Wire.u64 a.data 1 <= slot then Wire.u64 a.data 1 else off)
   return out
 
 /-- The set of the features on, from `slots`. -/
 def setOf (slots : Array UInt64) : UInt64 := Id.run do
   let mut set : UInt64 := 0
   for hi : i in [0:slots.size] do
-    if slots[i]'hi.upper != 0 && i < 64 then
+    if slots[i]'hi.upper != off && i < 64 then
       set := set ||| bit i
   return set
 
@@ -118,8 +122,8 @@ def activate (slots0 : Array UInt64) (accounts : Array Sbpf.Account) (slot : UIn
   let mut writes : Array Sbpf.Account := Array.emptyWithCapacity 2
   for hi : i in [0:accounts.size] do
     let a := accounts[i]'hi.upper
-    let off := if hs : i < slots.size then slots[i]'hs == 0 else false
-    if off && a.owner == program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 0 then
+    let waiting := if hs : i < slots.size then slots[i]'hs == off else false
+    if waiting && a.owner == program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 0 then
       writes := writes.push { a with data := (Wire.putU64 (ByteArray.empty.push 1) slot).copySlice 0 a.data 0 9 }
       slots := if hs : i < slots.size then slots.set i slot hs else slots
   return (slots, writes)
@@ -149,22 +153,22 @@ def rentAt (old : Sbpf.Account) (perByte : UInt64) : Sbpf.Account :=
 the features leave it: full inflation sets the first three to 8%, 1.5% and 15% and the foundation's to
 nothing; the doubled disinflation sets the taper to 30% and moves the initial rate so that the rate where
 it was turned on is unchanged. Each applies as of when it was turned on, the later last (in the same epoch,
-full inflation first). `year` is the time from inflation's start to the start of the epoch in which the
-doubled disinflation was turned on, in years (a double). -/
+full inflation first; one `off` in `slots` does not apply). `year` is the time from inflation's start to the
+start of the epoch in which the doubled disinflation was turned on, in years (a double). -/
 def inflation (base : ByteArray) (slots : Array UInt64) (year : UInt64) : ByteArray := Id.run do
-  let fullAt := if h : fullInflation < slots.size then slots[fullInflation] else 0
-  let doubleAt := if h : doubleDisinflation < slots.size then slots[doubleDisinflation] else 0
+  let fullAt := if h : fullInflation < slots.size then slots[fullInflation] else off
+  let doubleAt := if h : doubleDisinflation < slots.size then slots[doubleDisinflation] else off
   let full := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 ByteArray.empty
     0x3FB47AE147AE147B) 0x3F8EB851EB851EB8) 0x3FC3333333333333) 0) 0
   let mut out := base
-  if fullAt != 0 && (doubleAt == 0 || fullAt <= doubleAt) then
+  if fullAt != off && (doubleAt == off || fullAt <= doubleAt) then
     out := full
-  if doubleAt != 0 then
+  if doubleAt != off then
     let tapered := Double.mul (Wire.u64 out 0) (Double.pow (Double.sub 0x3FF0000000000000 (Wire.u64 out 16)) year)
     let anchor := if tapered > Wire.u64 out 8 then tapered else Wire.u64 out 8
     let initial := Double.div anchor (Double.pow (Double.sub 0x3FF0000000000000 0x3FD3333333333333) year)
     out := (Wire.putU64 (Wire.putU64 (Wire.putU64 ByteArray.empty initial) (Wire.u64 out 8)) 0x3FD3333333333333) ++ out.extract 24 40
-  if fullAt != 0 && doubleAt != 0 && fullAt > doubleAt then
+  if fullAt != off && doubleAt != off && fullAt > doubleAt then
     out := full
   return out
 

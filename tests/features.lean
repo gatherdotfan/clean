@@ -33,6 +33,17 @@ def main : IO Unit := do
     IO.println s!"  rewrites {Base58.encode a.key}: {Hex.encode a.data}, {a.lamports} lamports"
   IO.println s!"the CPI depth: {Features.has (Features.setOf after) Features.cpiNesting8}; sha512 offered: {Features.offered (Features.setOf after) Sbpf.sysSha512}; blake3 offered: {Features.offered (Features.setOf after) Sbpf.sysBlake3}"
   IO.println s!"missing among them: {Features.names (Features.setOf after &&& Features.missing)}"
+  -- a cluster's genesis can turn a feature on at slot 0 (its account then says `01` and slot 0): it is on,
+  -- and the first block of an epoch leaves its account alone
+  let mut atGenesis : Array Sbpf.Account := Array.emptyWithCapacity keys.size
+  for hi : i in [0:keys.size] do
+    let key := keys[i]'hi.upper
+    atGenesis := atGenesis.push (
+      if i == Features.bigModExp then account key feature 953520 (Wire.putU64 (ByteArray.empty.push 1) 0)
+      else account key system 0 ByteArray.empty)
+  let genesisSlots := Features.slots atGenesis 432000
+  let (_, genesisWrites) := Features.activate genesisSlots atGenesis 432000
+  IO.println s!"on from slot 0: {Features.names (Features.setOf genesisSlots)}; big_mod_exp offered: {Features.offered (Features.setOf genesisSlots) Sbpf.sysBigModExp}; rewritten at slot 432000: {genesisWrites.size}"
   -- rent, as several steps turn on together
   for newly in #[Features.bit Features.rent2575, Features.bit Features.rent2575 ||| Features.bit Features.rent696,
       Features.bit Features.rent1322 ||| Features.bit Features.rent6960, Features.bit Features.sha512] do
@@ -49,10 +60,10 @@ def main : IO Unit := do
   let year := Epoch.years SlotTime.mainnet 64368000 (1102 * 432000)
   IO.println s!"years of inflation by epoch 1102: {Hex.encode (Wire.putU64 ByteArray.empty year)}"
   let names := #["doubled", "full then doubled", "doubled then full", "both at once"]
-  let fulls : Array UInt64 := #[0, 400, 476496000, 476064000]
+  let fulls : Array UInt64 := #[Features.off, 400, 476496000, 476064000]
   for hc : c in [0:names.size] do
-    let mut s := Array.replicate Features.ids.size (0 : UInt64)
-    s := if h : Features.fullInflation < s.size then s.set Features.fullInflation (if hf : c < fulls.size then fulls[c]'hf else 0) h else s
+    let mut s := Array.replicate Features.ids.size Features.off
+    s := if h : Features.fullInflation < s.size then s.set Features.fullInflation (if hf : c < fulls.size then fulls[c]'hf else Features.off) h else s
     s := if h : Features.doubleDisinflation < s.size then s.set Features.doubleDisinflation 476064000 h else s
     let inf := Features.inflation mainnet s year
     IO.println s!"inflation, {names[c]'hc.upper}: {Hex.encode inf}"
