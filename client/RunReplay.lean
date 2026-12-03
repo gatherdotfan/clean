@@ -1052,17 +1052,16 @@ def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
 def activationsOf (w : World) (keys : Array ByteArray) : IO (Array (Option UInt64)) := do
   let mut out : Array (Option UInt64) := Array.emptyWithCapacity keys.size
   for key in keys do
-    let a ← w.get key
-    let on := a.owner == Features.program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 1
-    out := out.push (if on then some (Wire.u64 a.data 1) else none)
+    out := out.push (Features.activatedAt (← w.get key))
   return out
 
 /-- When each slot-time feature (`SlotTime.reductions`) was turned on, by its account, if it was. -/
-def slotTimeActivations (w : World) : IO (Array (Option UInt64)) := do
-  let mut keys : Array ByteArray := Array.emptyWithCapacity 4
-  for r in SlotTime.reductions do
-    keys := keys.push (Base58.decode r.1)
-  activationsOf w keys
+def slotTimeActivations (w : World) : IO (Array (Option UInt64)) :=
+  activationsOf w SlotTime.keys
+
+/-- How long slots last, by the manifest and the slot-time features as `w` has them (`SlotTime.restored`). -/
+def slotRegimes (w : World) (m : Snapshot.Manifest) : IO (Array SlotTime.Regime) := do
+  return SlotTime.restored m.nsPerSlot m.perYear m.slot (← slotTimeActivations w) m.slotsPerEpoch m.firstNormalEpoch m.firstNormalSlot
 
 /-- The slot inflation's years are counted from, by the features as `w` has them (`Epoch.inflationFrom`). -/
 def inflationFromIn (w : World) (m : Snapshot.Manifest) : IO UInt64 := do
@@ -1409,6 +1408,22 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
       manifest := { manifest with inflation := inflationAfter manifest after (slot - 1) }
       IO.println s!"slot {slot}: turned on {Features.names newly}"
+    -- the slot-time features are turned on as the others are; slots shorten from the next epoch's first
+    -- slot, and the regimes are worked out anew from the same baseline (Agave's `refresh_slot_params`)
+    let mut timeAccounts : Array Sbpf.Account := Array.emptyWithCapacity 4
+    for key in SlotTime.keys do
+      timeAccounts := timeAccounts.push (← world.get key)
+    let (_, timeWrites) := Features.activate (Features.slots timeAccounts slot) timeAccounts slot
+    if timeWrites.size != 0 then
+      for a in timeWrites do
+        let was ← world.get a.key
+        touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
+        touched := touched.push was
+        touchedHashes := touchedHashes.push (world.hashOf was.key)
+        world := world.keep a true
+      manifest := { manifest with regimes := ← slotRegimes world manifest }
+      let next := SlotTime.at_ manifest.regimes (slot + manifest.slotsPerEpoch)
+      IO.println s!"slot {slot}: turned on {timeWrites.size} slot-time feature(s): from slot {next.from_}, slots last {next.ns / 1000000} ms"
   -- (what an account must hold is asked of the machine below: it needs the chain's rent from the start)
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
@@ -2465,16 +2480,12 @@ def main : IO Unit := do
   let features := Features.setOf featureSlots
   if features &&& Features.missing != 0 then
     stopAt stopFile slot s!"the chain has turned on features this client does not have the rules of yet: {Features.names (features &&& Features.missing)}"
-  -- how long slots last: the regime the manifest has, and those the slot-time features bring (`SlotTime`)
-  let slotTimes ← slotTimeActivations world
-  let reduced := SlotTime.regimes ⟨0, manifest.nsPerSlot, manifest.perYear⟩ slotTimes manifest.slotsPerEpoch
-    manifest.firstNormalEpoch manifest.firstNormalSlot
+  -- how long slots last: the regime the manifest has, and those the slot-time features bring (`SlotTime`);
   -- (once one is in force, the manifest holds the shortened length, and what came before is genesis's: Agave
-  -- then counts from genesis, which for mainnet, as for any cluster made with the defaults, is 400 ms)
-  let shortened := (SlotTime.at_ reduced slot).from_ != 0
-  let regimes := if !shortened then reduced
-    else SlotTime.regimes SlotTime.legacy slotTimes manifest.slotsPerEpoch manifest.firstNormalEpoch manifest.firstNormalSlot
-  let now := SlotTime.at_ regimes slot
+  -- then counts from genesis, which for mainnet, as for any cluster made with the defaults, is 400 ms. Asked
+  -- at the snapshot's slot: a run that resumes later has the snapshot's manifest, and the features since.)
+  let regimes ← slotRegimes world manifest
+  let now := SlotTime.at_ regimes manifest.slot
   if now.ns != manifest.nsPerSlot || now.perYear != manifest.perYear then
     stopAt stopFile slot s!"slots last {manifest.nsPerSlot} ns here, by the manifest, but {now.ns} ns by the features: this client cannot tell how long they lasted before"
   manifest := { manifest with regimes := regimes }

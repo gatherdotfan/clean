@@ -125,6 +125,10 @@ def inflationStart (on : Array (Option UInt64)) : UInt64 :=
   let full := min (slotIn on 0) (if slotIn on 1 != never then slotIn on 2 else never)
   if full != never then full else if slotIn on 3 != never then slotIn on 3 else 0
 
+/-- The slot a feature's account says it was turned on at, if it says it was. -/
+def activatedAt (a : Sbpf.Account) : Option UInt64 :=
+  if a.owner == program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 1 then some (Wire.u64 a.data 1) else none
+
 /-- When each feature was turned on, as its account (one for each of `keys`, as it was at `slot`) says:
 the slot, or `off` if it is off or waiting. -/
 def slots (accounts : Array Sbpf.Account) (slot : UInt64) : Array UInt64 := Id.run do
