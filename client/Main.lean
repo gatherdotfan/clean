@@ -350,6 +350,8 @@ def main : IO Unit := do
   let outsetUs := (← Sys.nowMs) * 1000
   -- the leader schedule, if a snapshot has been loaded: computed once here, inherited by every tile
   let mut schedule := ByteArray.empty
+  let mut staked := ByteArray.empty
+  let mut stakedNext : UInt64 := 0
   if stateDir != "" then
     let fd ← Sys.openFile s!"{stateDir}/manifest.bin" 0
     if Sys.isErr fd then
@@ -360,10 +362,16 @@ def main : IO Unit := do
     if manifest.error != "" then
       die s!"{stateDir}/manifest.bin: {manifest.error}"
     schedule ← LeaderSchedule.extend (LeaderSchedule.table manifest 0) s!"{stateDir}/live" 0
+    -- (and the validators with stake in those epochs, for the gossip tile)
+    for e in manifest.epochStakes do
+      stakedNext := max stakedNext (e.epoch + 1)
+      for v in e.voters do
+        if v.stake != 0 && v.node.size == 32 then
+          staked := staked ++ v.node
     let (low, high) := LeaderSchedule.covers schedule
     IO.eprintln s!"leansol: leader schedule for slots {low} to {high - 1}, from the stakes in the snapshot of slot {manifest.slot} and those the executor worked out since"
   let cfg : Config :=
-    { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule,
+    { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule, staked := staked, stakedNext := stakedNext,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
       cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool,
       stateDir := stateDir, net := netMode, tpuPort := tpuPort, transactions := transactions }

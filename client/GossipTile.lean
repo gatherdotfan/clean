@@ -2,6 +2,7 @@ import Layout
 import Net.Ip
 import Solana.Gossip
 import Solana.Table
+import Solana.Snapshot
 import Directory
 
 /-!
@@ -23,6 +24,10 @@ this node's clock its wallclock may be. -/
 def pruneAfterMs : UInt64 := 900000
 def aheadMs : UInt64 := 60000
 
+/-- How many staked validators' identities the tile can know (mainnet has about 1,500): as many rows as the
+node table keeps for them alone. -/
+def stakedCap : Nat := 8192
+
 /-- Everything the node has learned. A plain immutable value: `ingest`
 takes the old state and returns the new one, updating in place because the
 tile holds the only reference. -/
@@ -34,6 +39,9 @@ structure State where
   /-- Full 32-byte record hashes, back to back (bloom filters hash these). -/
   hashes : ByteArray
   nodes : Nodes
+  /-- The identities of the validators with stake, in the snapshot's epochs and those since; no rows of
+  their own (a membership set). Empty without a snapshot. -/
+  staked : Nodes
   /-- Records accepted, per CRDS type. -/
   kinds : Vector UInt64 16
   fresh : UInt64
@@ -41,15 +49,16 @@ structure State where
 
 namespace State
 
-def create (cap : Nat) : State :=
+def create (cap : Nat) (staked : Nodes) : State :=
   ⟨Set64.create (1 <<< 20), Array.emptyWithCapacity cap, ByteArray.emptyWithCapacity (cap * 32),
-    Nodes.create 32768, Vector.replicate 16 0, 0, 0⟩
+    Nodes.create 32768, staked, Vector.replicate 16 0, 0, 0⟩
 
-/-- Row of the node that owns the record, adding it if there is room. -/
-def rowFor (nodes : Nodes) (v : ByteArray) (origin : Nat) : Nodes × Nat :=
+/-- Row of the node that owns the record, adding it if there is room (`Nodes.admits`: once stakes are known,
+the last quarter of the table is kept for staked validators). -/
+def rowFor (nodes : Nodes) (staked : Nodes) (v : ByteArray) (origin : Nat) : Nodes × Nat :=
   let row := nodes.find v origin
   if row != Nodes.notFound then (nodes, row)
-  else if nodes.count < nodes.capacity then
+  else if nodes.admits staked v origin then
     let count := nodes.count
     (nodes.append v origin, count)
   else (nodes, Nodes.notFound)
@@ -61,7 +70,7 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
   let key := if pre == 0 then 1 else pre
   if st.seen.contains key then
     return { st with dups := st.dups + 1 }
-  let ⟨seen, prefixes, hashes, nodes, kinds, fresh, dups⟩ := st
+  let ⟨seen, prefixes, hashes, nodes, staked, kinds, fresh, dups⟩ := st
   let mut seen := seen
   let mut prefixes := prefixes
   let mut hashes := hashes
@@ -80,7 +89,7 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
   if info.kind == Crds.kindContactInfo then
     let c := Crds.parseContact v info.body
     if Wire.ok c.stop then
-      let (ns, row) := rowFor nodes v info.origin
+      let (ns, row) := rowFor nodes staked v info.origin
       nodes := ns
       if row != Nodes.notFound && c.wallclock >= nodes.get row Nodes.fWallclock then
         nodes := nodes.set row Nodes.fWallclock c.wallclock
@@ -95,7 +104,7 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
         nodes := nodes.set row Nodes.fVotes c.votes
   else if info.kind == Crds.kindSnapshotHashes then
     let slot := Crds.snapshotSlot v info.body
-    let (ns, row) := rowFor nodes v info.origin
+    let (ns, row) := rowFor nodes staked v info.origin
     nodes := ns
     if row != Nodes.notFound && slot > nodes.get row Nodes.fSnapshot && slot < 0x10000000000 then
       nodes := nodes.set row Nodes.fSnapshot slot
@@ -106,7 +115,7 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
       nodes := nodes.set row Nodes.fFullSlot full
       for i in [0:4] do
         nodes := nodes.set row (Nodes.fFullHash + i) (Wire.u64 v (info.body + 40 + 8 * i))
-  return ⟨seen, prefixes, hashes, nodes, kinds, fresh + 1, dups⟩
+  return ⟨seen, prefixes, hashes, nodes, staked, kinds, fresh + 1, dups⟩
 
 end State
 
@@ -221,7 +230,12 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
   -- (the store, at most `storeCap` records, with room for the new one being filled when the old is flushed)
   Tile.arena "gossip" 256
   Tile.lock "gossip"
-  let mut st := State.create storeCap
+  -- the validators with stake: those of the snapshot's epochs, then each epoch's as the executor leaves it
+  let mut staked := Nodes.create stakedCap
+  for k in [0:cfg.staked.size / 32] do
+    staked := staked.insert cfg.staked (32 * k)
+  let mut stakedNext := cfg.stakedNext
+  let mut st := State.create storeCap staked
   let rnd ← IO.getRandomBytes 8
   let mut rng := Wire.u64 rnd 0 ||| 1
   let mut lastPull := 0
@@ -252,14 +266,25 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
       publish st sh
     if now - lastPrune >= 60000 then
       -- Once three quarters full, the node table lets go of the nodes not heard from in 15 minutes and of
-      -- those that claim a time more than a minute ahead: otherwise a row, once taken, is taken for good,
-      -- and keys cost nothing to make (a running validator signs its contact info anew far more often).
+      -- those that claim a time more than a minute ahead, unless they have stake: otherwise a row, once
+      -- taken, is taken for good, and keys cost nothing to make (a running validator signs its contact info
+      -- anew far more often).
       lastPrune := now
+      -- (first, the stakes of any epoch that has turned since: the executor leaves them in the state directory)
+      if cfg.stateDir != "" then
+        for _ in [0:16] do
+          let b ← Sys.readFile s!"{cfg.stateDir}/live/stakes-{stakedNext}.bin" 0x1000000
+          if b.size < 16 then
+            break
+          for v in (Snapshot.EpochStakes.ofBytes b).voters do
+            if v.stake != 0 && v.node.size == 32 then
+              st := { st with staked := st.staked.insert v.node 0 }
+          stakedNext := stakedNext + 1
       if st.nodes.count >= st.nodes.capacity - st.nodes.capacity / 4 then
         let wall ← Sys.nowMs
-        let nodes := st.nodes.prune (wall - pruneAfterMs) (wall + aheadMs)
+        let nodes := st.nodes.prune st.staked (wall - pruneAfterMs) (wall + aheadMs)
         if nodes.count < st.nodes.count then
-          IO.eprintln s!"leansol: gossip: {st.nodes.count - nodes.count} of {st.nodes.count} nodes not heard from lately let go"
+          IO.eprintln s!"leansol: gossip: {st.nodes.count - nodes.count} of {st.nodes.count} nodes not heard from lately let go (staked validators are kept)"
         st := { st with nodes := nodes }
     if !busy then
       -- nothing queued: sleep on the futex until a verify tile publishes
