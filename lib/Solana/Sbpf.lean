@@ -365,6 +365,9 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
     regs := Jit.prepare regs budget heapSize input.len p.roRegion p.roLow (if p.roHigh < held then p.roHigh else held) p.roFile
     -- (of the input, the translation is given one stretch at a time: the one last used)
     regs := Jit.window regs heapSize (input.stretch 0)
+  -- A fault of the machine itself (a bad instruction, a division by zero, a call too deep or outside the
+  -- code, a call to no system call, a bad access) costs the program all it had left, as Agave charges it
+  -- (`deplete_cu_meter_on_vm_failure`); an error a system call returns costs only what was used.
   repeat
     -- The machine code is entered at any instruction it can carry out; it comes back at one it cannot,
     -- or at one where nothing has been translated yet: then the run that begins there is translated and
@@ -410,6 +413,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
       break
     if hp : pc >= count then
       status := executionOverrun
+      units := budget
       break
     else
       have hpc : pc < code.size ∧ pc < p.syscalls.size ∧ pc < p.calls.size := by omega
@@ -426,6 +430,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
       have hs : src < Jit.cpuWords := Jit.mask_lt _
       if dst > 10 || src > 10 then
         status := unsupportedInstruction
+        units := budget
         break
       let cls := opc &&& 7
       let op := opc &&& 0xf0
@@ -436,6 +441,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
         let size := if op == 0x90 then 8 else if op == 0x80 then 4 else if op == 0x30 then 2 else 1
         if cls == 4 && opc &&& 8 == 0 then
           status := unsupportedInstruction
+          units := budget
           break
         let addr := (if cls == 4 then regs[src] else regs[dst]) + off
         let inInput := addr >>> 32 == 4
@@ -466,6 +472,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
         let signed := op == 0x60 || op == 0x70 || op == 0xc0 || op == 0xd0
         if op == 0 || op == 0x80 || op == 0x90 || op > 0xd0 then
           status := unsupportedInstruction
+          units := budget
           break
         let b := if opc &&& 8 != 0 then regs[src] else imm
         let x := if signed then sext32 regs[dst] else regs[dst] &&& 0xFFFFFFFF
@@ -481,6 +488,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
         let b := if opc &&& 8 != 0 then regs[src] else if signed || kind == 0x80 then imm else imm32
         if kind == 0x00 || ((kind == 0x20 || kind == 0xa0) && !wide) then
           status := unsupportedInstruction
+          units := budget
           break
         else if kind == 0x80 then
           regs := regs.set dst (if wide then a * b else (a * b) &&& 0xFFFFFFFF)
@@ -493,10 +501,12 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           let y := if wide then b else if signed then sext32 b else b &&& 0xFFFFFFFF
           if y == 0 then
             status := divideByZero
+            units := budget
             break
           if signed && y == 0xFFFFFFFFFFFFFFFF && x == (if wide then 0x8000000000000000 else 0xFFFFFFFF80000000) then
             status := divideByZero
             detail := "the quotient does not fit"
+            units := budget
             break
           let r := if kind == 0x40 then x / y else if kind == 0x60 then x % y else if kind == 0xc0 then sdiv x y else srem x y
           regs := regs.set dst (if wide then r else r &&& 0xFFFFFFFF)
@@ -509,14 +519,17 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           let bytes := if imm32 == 64 then 8 else if imm32 == 32 then 4 else if imm32 == 16 then 2 else 0
           if bytes == 0 then
             status := unsupportedInstruction
+            units := budget
             break
           let low := if bytes == 8 then a else a &&& (((1 : UInt64) <<< (8 * bytes).toUInt64) - 1)
           regs := regs.set dst (if opc == 0xdc then bswap low bytes else low)
         else if op > 0xc0 then
           status := unsupportedInstruction
+          units := budget
           break
         else if (op == 0x30 || op == 0x90) && (if cls == 7 then b == 0 else b &&& 0xFFFFFFFF == 0) then
           status := divideByZero
+          units := budget
           break
         else if v2 then
           -- from v2: subtracting from an immediate computes immediate − register; 32-bit add and subtract
@@ -554,6 +567,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           have ht : through < Jit.cpuWords := Jit.mask_lt _
           if (opc == 0x8d && through > 10) || (v3 && opc == 0x85 && src != 1) then
             status := unsupportedInstruction
+            units := budget
             break
           let target := if opc == 0x8d then (regs[through] - p.textAddr) / 8
             else if !v3 && p.calls[pc]'(hpc.2.2) != 0 then p.calls[pc]'(hpc.2.2) - 1
@@ -569,11 +583,13 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           deepest := max deepest calls
           if calls == maxDepth.toUInt64 then
             status := callDepthExceeded
+            units := budget
             break
           if !ownStack then
             regs := regs.set 10 (regs[10]'(by decide) + frameBytes.toUInt64) (by decide)
           if target >= count.toUInt64 then
             status := executionOverrun
+            units := budget
             break
           next := target.toNat
         else if opc == 0x85 then
@@ -1191,6 +1207,8 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
               if id >= 0x100000000 && murmur3 name.toUTF8 == id - 0x100000000 then
                 wanted := name
             detail := s!"the program makes a system call this machine does not provide: {wanted}"
+            -- (to Agave a call to no system call is a fault of the machine, not an error of a system call)
+            units := budget
           if status != finished then
             break
           if units > budget then
@@ -1201,6 +1219,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           regs := regs.set 0 result (by decide)
         else if op == 0 || op == 0x80 || op == 0x90 || op > 0xd0 then
           status := unsupportedInstruction
+          units := budget
           break
         else
           let b := if opc &&& 8 != 0 then regs[src] else imm
@@ -1217,6 +1236,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
         let size := if width == 0x18 then 8 else if width == 0x00 then 4 else if width == 0x08 then 2 else 1
         if opc &&& 0xe0 != 0x60 then
           status := unsupportedInstruction
+          units := budget
           break
         let addr := (if cls == 1 then regs[src] else regs[dst]) + off
         let inInput := addr >>> 32 == 4
@@ -1241,6 +1261,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           stackHigh := max stackHigh (stackReach idx size)
       else
         status := unsupportedInstruction
+        units := budget
         break
       pc := next
   if status == unsupportedInstruction && detail == "" then

@@ -47,7 +47,11 @@ def modes : Array String := #[
   "calls the Ed25519 precompile",
   "calls the secp256k1 precompile",
   "calls the secp256r1 precompile",
-  "calls the fourth loader"]
+  "calls the fourth loader",
+  "divides by zero, with the divisor in a register",
+  "calls through a register to an address outside the code",
+  "calls itself through a register until the calls are too deep",
+  "calls a system call that does not exist"]
 
 def main : IO Unit := do
   let probe := key "syscall probe"

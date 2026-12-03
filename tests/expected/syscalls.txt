@@ -112,7 +112,7 @@ compares memory, with the result at an address not aligned to 4: InstructionErro
 logs data, with the fields at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 140 units
   signature xtmhwYvHz8EDmAJAr93xWxJ6KTS7Pc513qPKjgTuXJfsZ4u4k7ZqY2swukDgMmtj8LRi65dU5b5KzcMDYm72FwC
   payer 9999840000, alice 2000000000
-computes a modular power, with its parameters at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 45 units
+computes a modular power, with its parameters at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
   signature 5rfLDWkmFsWVzE9sQPnzfSZzeNXsZk5LusbkSK4A3zendDvc7zNr5SJ3A3RpRrRgQgJyzwQaVhpijwV2WVF2qqeP
   payer 9999835000, alice 2000000000
 hashes with Poseidon, with the inputs at an address that is not aligned: InstructionError(0, ProgramFailedToComplete), fee 5000, 649 units
@@ -161,3 +161,15 @@ calls the secp256r1 precompile: InstructionError(0, ProgramFailedToComplete), fe
 calls the fourth loader: InstructionError(0, MissingAccount), fee 5000, 1009 units
   signature 4jyUwrhuYUy2pHvjExWdTcx2y85C7Di96Evw8qi4TCr21a34hsRZys6aJo8cyYeJFkhGWKAPqf9LPd5k4JGaHNe4
   payer 9999760000, alice 2000000000
+divides by zero, with the divisor in a register: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+  signature 5KD1MLt845zTuUWnyUhMU6TKoxChhw2CxwF8A5GMk4XCT5Bj5XGvFWhAmTZMoBMuz7a49RioS4PtbvD2waMiyrh1
+  payer 9999755000, alice 2000000000
+calls through a register to an address outside the code: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+  signature 3qt6FwuDhStjAMGzPpXPorkqMYE1kZerjMGj711A5j8Qabfje9x7q4DA9uyEmapQBv413mTzUorfw8BwwXDdYi6E
+  payer 9999750000, alice 2000000000
+calls itself through a register until the calls are too deep: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+  signature 5hWy58QXu8MLfhcRVsrn4z7LxS1p6hf2VKVc6ukXTbf1796yuS9hrh4xB3qjauYTRWbF1bFQJakpsfd8zwfpmHho
+  payer 9999745000, alice 2000000000
+calls a system call that does not exist: InstructionError(0, ProgramFailedToComplete), fee 5000, 200000 units
+  signature 123xhi8A5ZpX3WESDKb7MLRUSUnpJr15yJDvAvqTSX4Ce7b5C9AXTbYLbUrqcqM9RzuJGjq3uWQafG1ZYud1Y8n1
+  payer 9999740000, alice 2000000000
