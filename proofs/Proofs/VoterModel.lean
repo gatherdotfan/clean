@@ -17,6 +17,9 @@ blocks (slot and id), so "the parent is the block of the slot before" means the 
 The model starts as a validator that has voted in every slot up to the root it starts from (`initAt`): a
 restarted validator casts no vote there, and neither does `Voter`. The root it starts from is past genesis
 (slot 1 or later); there `Voter`'s first window (slot 1) is not reached.
+
+That each of these events is one the Pool, Blokstor and the clock report on what `Voter` was told:
+`Proofs.VoterEvents`.
 -/
 
 namespace Voter.Model
@@ -631,11 +634,11 @@ theorem over_any {st : State} {m : MState} (h : Core st m) (hi : MInv m) (x : UI
 
 theorem core_tryNotarize {P : Alpenglow.Params} (hw : P.window = 4) {st : State} {m : MState} (h : Core st m)
     (hi : MInv m) (b p : Block) (hids : b.id.size ≠ 0 ∧ p.id.size ≠ 0) :
-    ∃ evs, Core (st.tryNotarize b p).1 (Alpenglow.run P m evs) := by
+    ∃ evs, (evs = [] ∨ evs = [.block ⟨b.slot.toNat, b, p⟩]) ∧ Core (st.tryNotarize b p).1 (Alpenglow.run P m evs) := by
   unfold State.tryNotarize
   simp only [Id.run]
   split
-  · exact ⟨[], h⟩
+  · exact ⟨[], Or.inl rfl, h⟩
   · rename_i hn
     have hna : (st.about b.slot).any = false := by simp at hn; simpa using hn.1
     have hroot : st.root < b.slot := by simp at hn; exact hn.2
@@ -649,10 +652,10 @@ theorem core_tryNotarize {P : Alpenglow.Params} (hw : P.window = 4) {st : State}
       · have := over_any h hi b.slot hroot e; rw [hna] at this; exact absurd this (by simp)
     have key : (P.first b.slot.toNat = true ∧ p ∈ (m.slots b.slot.toNat).parentReady) ∨
         (P.first b.slot.toNat = false ∧ p ∈ (m.slots (b.slot.toNat - 1)).votedNotar) →
-        ∃ evs, Core (((st.put { st.about b.slot with voted := b.id }).does 1 b.slot b.id).tryFinal b)
-          (Alpenglow.run P m evs) := by
+        ∃ evs, (evs = [] ∨ evs = [.block ⟨b.slot.toNat, b, p⟩]) ∧
+          Core (((st.put { st.about b.slot with voted := b.id }).does 1 b.slot b.id).tryFinal b) (Alpenglow.run P m evs) := by
       intro hc
-      refine ⟨[.block ⟨b.slot.toNat, b, p⟩], ?_⟩
+      refine ⟨[.block ⟨b.slot.toNat, b, p⟩], Or.inr rfl, ?_⟩
       rw [run_block m ⟨b.slot.toNat, b, p⟩ h.pending hmv hc]
       dsimp only
       have hput := put_about_same st { st.about b.slot with voted := b.id }
@@ -695,7 +698,7 @@ theorem core_tryNotarize {P : Alpenglow.Params} (hw : P.window = 4) {st : State}
     split
     · rename_i hfirst
       split
-      · exact ⟨[], h⟩
+      · exact ⟨[], Or.inl rfl, h⟩
       · rename_i hamong
         apply key
         left
@@ -709,7 +712,7 @@ theorem core_tryNotarize {P : Alpenglow.Params} (hw : P.window = 4) {st : State}
         simpa using hamong
     · rename_i hfirst
       split
-      · exact ⟨[], h⟩
+      · exact ⟨[], Or.inl rfl, h⟩
       · rename_i hpar
         apply key
         right
@@ -736,7 +739,7 @@ theorem core_tryNotarize {P : Alpenglow.Params} (hw : P.window = 4) {st : State}
 
 theorem step_tryNotarize {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (b p : Block)
     (hids : b.id.size ≠ 0 ∧ p.id.size ≠ 0) : Step P st (st.tryNotarize b p).1 :=
-  fun _ h hi => core_tryNotarize hw h hi b p hids
+  fun _ h hi => let ⟨evs, _, c⟩ := core_tryNotarize hw h hi b p hids; ⟨evs, c⟩
 
 /-! ## What the model does not see -/
 
@@ -839,6 +842,39 @@ theorem run_parentReady {P : Alpenglow.Params} (m : MState) (s : Nat) (b : Block
   rw [checkPending_none P (m.set s { m.slots s with parentReady := (m.slots s).parentReady ++ [b] }) hp]
   split <;> exact ⟨rfl, rfl, rfl⟩
 
+/-- A parent ready for a slot after the root, noted: the model's `ParentReady` if the slot is the first of
+its window. -/
+theorem core_ready {P : Alpenglow.Params} {st0 : State} {m : MState} (h : Core st0 m) (slot : UInt64) (p : Block)
+    (now : UInt64) (hlt : st0.root < slot) :
+    Core (st0.put { st0.about slot with ready := (st0.about slot).ready.push p })
+      (Alpenglow.run P m (if slot.toNat % 4 = 0 then [.parentReady slot.toNat p now.toNat] else [])) := by
+  have hput := put_about_same st0 { st0.about slot with ready := (st0.about slot).ready.push p }
+  rw [about_slot] at hput
+  by_cases hm : slot.toNat % 4 = 0
+  · rw [ite_t hm]
+    obtain ⟨e1, e2, e3⟩ := run_parentReady (P := P) m slot.toNat p now.toNat h.pending
+    refine core_at h slot (put_root _ _) (by rw [put_since]; exact h.since) (by rw [e2, put_acts]; exact h.sent)
+      (fun k => by rw [e3]; exact h.pending k) ?_
+      (fun y hy => put_about_other _ _ _ (by rw [about_slot]; exact hy))
+      (fun n hn => by rw [e1]; simp [hn]) (fun _ => ?_) (fun _ y => ?_) (fun _ y => ?_) (fun _ => ?_)
+      (fun _ => ?_) (fun _ _ y => ?_) (fun hv => by rw [e1]; simpa using hv)
+    · intro r' hr' y hy
+      rcases mem_put st0 _ r' hr' with rfl | hm'
+      · exact held_about h slot y hy
+      · exact h.held r' hm' y hy
+    · rw [e1, hput]; simpa [Slot.any] using h.voted slot hlt
+    · rw [e1, hput]; simpa using h.notar slot (UInt64.le_of_lt hlt) y
+    · rw [e1, hput]; simpa using h.bn slot hlt y
+    · rw [e1, hput]; simpa using h.over slot hlt
+    · rw [e1, hput]; simpa [Slot.bad] using h.bad slot hlt
+    · rw [e1, hput]
+      simp only [Alpenglow.set_slots, ite_true, List.mem_append, List.mem_singleton]
+      rw [h.ready slot hlt hm y, among_iff, among_iff]
+      simp
+  · rw [ite_f hm]
+    exact core_put_same h _ slot (about_slot _ _) (held_about h slot) rfl rfl rfl rfl rfl rfl
+      (fun _ hm' => absurd hm' hm)
+
 theorem step_parentReady {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State) (slot : UInt64) (p : Block)
     (now : UInt64) : Step P st0 (st0.parentReady slot p now) := by
   unfold State.parentReady
@@ -850,32 +886,7 @@ theorem step_parentReady {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State
     have s1 : Step P st0 (if among (st0.about slot).ready p then st0 else st0.put { st0.about slot with ready := (st0.about slot).ready.push p }) := by
       split
       · exact step_refl _
-      · intro m h _
-        have hput := put_about_same st0 { st0.about slot with ready := (st0.about slot).ready.push p }
-        rw [about_slot] at hput
-        by_cases hm : slot.toNat % 4 = 0
-        · refine ⟨[.parentReady slot.toNat p now.toNat], ?_⟩
-          obtain ⟨e1, e2, e3⟩ := run_parentReady (P := P) m slot.toNat p now.toNat h.pending
-          refine core_at h slot (put_root _ _) (by rw [put_since]; exact h.since) (by rw [e2, put_acts]; exact h.sent)
-            (fun k => by rw [e3]; exact h.pending k) ?_
-            (fun y hy => put_about_other _ _ _ (by rw [about_slot]; exact hy))
-            (fun n hn => by rw [e1]; simp [hn]) (fun _ => ?_) (fun _ y => ?_) (fun _ y => ?_) (fun _ => ?_)
-            (fun _ => ?_) (fun _ _ y => ?_) (fun hv => by rw [e1]; simpa using hv)
-          · intro r' hr' y hy
-            rcases mem_put st0 _ r' hr' with rfl | hm'
-            · exact held_about h slot y hy
-            · exact h.held r' hm' y hy
-          · rw [e1, hput]; simpa [Slot.any] using h.voted slot hlt
-          · rw [e1, hput]; simpa using h.notar slot (UInt64.le_of_lt hlt) y
-          · rw [e1, hput]; simpa using h.bn slot hlt y
-          · rw [e1, hput]; simpa using h.over slot hlt
-          · rw [e1, hput]; simpa [Slot.bad] using h.bad slot hlt
-          · rw [e1, hput]
-            simp only [Alpenglow.set_slots, ite_true, List.mem_append, List.mem_singleton]
-            rw [h.ready slot hlt hm y, among_iff, among_iff]
-            simp
-        · exact ⟨[], core_put_same h _ slot (about_slot _ _) (held_about h slot) rfl rfl rfl rfl rfl rfl
-            (fun _ hm' => absurd hm' hm)⟩
+      · exact fun m h _ => ⟨_, core_ready h slot p now hlt⟩
     have s2 := step_trans hw s1 (step_tryWaiting hw _)
     have s3 := step_trans hw s2 (step_startTimers _ slot now)
     exact step_trans hw s3 (step_highest _ _)
@@ -924,6 +935,44 @@ theorem skipWindow_all (st : State) (s : UInt64) :
     ∀ k : UInt64, k < 4 → (st.skipWindow s).root < first s + k → ((st.skipWindow s).about (first s + k)).any = true :=
   fun k hk hl => skipWindow_live st s k hk (by rwa [skipWindow_root] at hl)
 
+theorem core_nfCast {P : Alpenglow.Params} (hw : P.window = 4) {st : State} {m : MState} (h : Core st m) (b : Block)
+    (hlt : st.root < b.slot)
+    (hall : ∀ k : UInt64, k < 4 → st.root < first b.slot + k → (st.about (first b.slot + k)).any = true)
+    (hn : ¬ ((st.about b.slot).over || !(st.about b.slot).any || has (st.about b.slot).fallbacks b.id) = true) :
+    Core ((st.put { st.about b.slot with fallbacks := (st.about b.slot).fallbacks.push b.id }).does 4 b.slot b.id)
+      (Alpenglow.run P m [.safeToNotar b.slot.toNat b]) := by
+  have hov : (st.about b.slot).over = false := by
+    cases e : (st.about b.slot).over
+    · rfl
+    · simp [e] at hn
+  have hrun : Alpenglow.run P m [.safeToNotar b.slot.toNat b] =
+      (m.send (.notarFallback b.slot.toNat b)).set b.slot.toNat { m.slots b.slot.toNat with badWindow := true } := by
+    show Alpenglow.step P m (.safeToNotar b.slot.toNat b) = _
+    simp only [Alpenglow.step]
+    rw [trySkipWindow_noop P m _ (window_voted hw h b.slot hlt hall)]
+    rw [ite_t (by rw [h.over _ hlt]; exact hov)]
+  rw [hrun]
+  have hput := put_about_same st { st.about b.slot with fallbacks := (st.about b.slot).fallbacks.push b.id }
+  rw [about_slot] at hput
+  refine core_at h b.slot (by rw [does_root, put_root]) (by rw [does_since, put_since]; exact h.since)
+    ?_ (fun k => h.pending k) ?_ (fun y hy => by rw [does_about, put_about_other _ _ _ (by rw [about_slot]; exact hy)])
+    (fun n hn => by simp [hn]) (fun _ => ?_) (fun _ y => ?_) (fun _ y => ?_) (fun _ => ?_) (fun _ => ?_)
+    (fun _ _ y => ?_) (fun hv => by simpa using hv)
+  · rw [does_push _ _ _ _ (by rw [put_since]; exact h.since)]
+    show m.sent ++ [_] = _
+    rw [conv_push, put_acts, h.sent]; simp [conv]
+  · intro r hr y hy
+    rw [does_slots] at hr
+    rcases mem_put st _ r hr with rfl | hm
+    · exact held_about h b.slot y hy
+    · exact h.held r hm y hy
+  · rw [does_about, hput]; simpa [Slot.any] using h.voted b.slot hlt
+  · rw [does_about, hput]; simpa using h.notar b.slot (UInt64.le_of_lt hlt) y
+  · rw [does_about, hput]; simpa using h.bn b.slot hlt y
+  · rw [does_about, hput]; simpa using h.over b.slot hlt
+  · rw [does_about, hput]; simp [Slot.bad]
+  · rw [does_about, hput]; simpa using h.ready b.slot hlt (by assumption) y
+
 theorem step_nfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (b : Block) (hlt : st.root < b.slot)
     (hall : ∀ k : UInt64, k < 4 → st.root < first b.slot + k → (st.about (first b.slot + k)).any = true) :
     Step P st (if (st.about b.slot).over || !(st.about b.slot).any || has (st.about b.slot).fallbacks b.id then st
@@ -931,39 +980,7 @@ theorem step_nfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (b :
   split
   · exact step_refl _
   · rename_i hn
-    intro m h _
-    have hov : (st.about b.slot).over = false := by
-      cases e : (st.about b.slot).over
-      · rfl
-      · simp [e] at hn
-    refine ⟨[.safeToNotar b.slot.toNat b], ?_⟩
-    have hrun : Alpenglow.run P m [.safeToNotar b.slot.toNat b] =
-        (m.send (.notarFallback b.slot.toNat b)).set b.slot.toNat { m.slots b.slot.toNat with badWindow := true } := by
-      show Alpenglow.step P m (.safeToNotar b.slot.toNat b) = _
-      simp only [Alpenglow.step]
-      rw [trySkipWindow_noop P m _ (window_voted hw h b.slot hlt hall)]
-      rw [ite_t (by rw [h.over _ hlt]; exact hov)]
-    rw [hrun]
-    have hput := put_about_same st { st.about b.slot with fallbacks := (st.about b.slot).fallbacks.push b.id }
-    rw [about_slot] at hput
-    refine core_at h b.slot (by rw [does_root, put_root]) (by rw [does_since, put_since]; exact h.since)
-      ?_ (fun k => h.pending k) ?_ (fun y hy => by rw [does_about, put_about_other _ _ _ (by rw [about_slot]; exact hy)])
-      (fun n hn => by simp [hn]) (fun _ => ?_) (fun _ y => ?_) (fun _ y => ?_) (fun _ => ?_) (fun _ => ?_)
-      (fun _ _ y => ?_) (fun hv => by simpa using hv)
-    · rw [does_push _ _ _ _ (by rw [put_since]; exact h.since)]
-      show m.sent ++ [_] = _
-      rw [conv_push, put_acts, h.sent]; simp [conv]
-    · intro r hr y hy
-      rw [does_slots] at hr
-      rcases mem_put st _ r hr with rfl | hm
-      · exact held_about h b.slot y hy
-      · exact h.held r hm y hy
-    · rw [does_about, hput]; simpa [Slot.any] using h.voted b.slot hlt
-    · rw [does_about, hput]; simpa using h.notar b.slot (UInt64.le_of_lt hlt) y
-    · rw [does_about, hput]; simpa using h.bn b.slot hlt y
-    · rw [does_about, hput]; simpa using h.over b.slot hlt
-    · rw [does_about, hput]; simp [Slot.bad]
-    · rw [does_about, hput]; simpa using h.ready b.slot hlt (by assumption) y
+    exact fun m h _ => ⟨_, core_nfCast hw h b hlt hall hn⟩
 
 theorem step_notarFallback {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State) (b : Block) :
     Step P st0 (st0.notarFallback b) := by
@@ -975,6 +992,47 @@ theorem step_notarFallback {P : Alpenglow.Params} (hw : P.window = 4) (st0 : Sta
   exact step_trans hw (step_skipWindow hw st0 b.slot)
     (step_nfCast hw _ b (by rw [skipWindow_root]; exact UInt64.not_le.mp hroot) (skipWindow_all st0 b.slot))
 
+theorem core_sfCast {P : Alpenglow.Params} (hw : P.window = 4) {st : State} {m : MState} (h : Core st m) (s : UInt64)
+    (hall : ∀ k : UInt64, k < 4 → st.root < first s + k → (st.about (first s + k)).any = true)
+    (hn : ¬ (s <= st.root || (st.about s).over || !(st.about s).any || (st.about s).skipFallback) = true) :
+    Core ((st.put { st.about s with skipFallback := true }).does 5 s ByteArray.empty)
+      (Alpenglow.run P m [.safeToSkip s.toNat]) := by
+  have hlt : st.root < s := by
+    cases e : decide (s ≤ st.root)
+    · simpa using e
+    · simp at e; simp [e] at hn
+  have hov : (st.about s).over = false := by
+    cases e : (st.about s).over
+    · rfl
+    · simp [e] at hn
+  have hrun : Alpenglow.run P m [.safeToSkip s.toNat] =
+      (m.send (.skipFallback s.toNat)).set s.toNat { m.slots s.toNat with badWindow := true } := by
+    show Alpenglow.step P m (.safeToSkip s.toNat) = _
+    simp only [Alpenglow.step]
+    rw [trySkipWindow_noop P m _ (window_voted hw h s hlt hall)]
+    rw [ite_t (by rw [h.over _ hlt]; exact hov)]
+  rw [hrun]
+  have hput := put_about_same st { st.about s with skipFallback := true }
+  rw [about_slot] at hput
+  refine core_at h s (by rw [does_root, put_root]) (by rw [does_since, put_since]; exact h.since)
+    ?_ (fun k => h.pending k) ?_ (fun y hy => by rw [does_about, put_about_other _ _ _ (by rw [about_slot]; exact hy)])
+    (fun n hn => by simp [hn]) (fun _ => ?_) (fun _ y => ?_) (fun _ y => ?_) (fun _ => ?_) (fun _ => ?_)
+    (fun _ _ y => ?_) (fun hv => by simpa using hv)
+  · rw [does_push _ _ _ _ (by rw [put_since]; exact h.since)]
+    show m.sent ++ [_] = _
+    rw [conv_push, put_acts, h.sent]; simp [conv]
+  · intro r hr y hy
+    rw [does_slots] at hr
+    rcases mem_put st _ r hr with rfl | hm
+    · exact held_about h s y hy
+    · exact h.held r hm y hy
+  · rw [does_about, hput]; simpa [Slot.any] using h.voted s hlt
+  · rw [does_about, hput]; simpa using h.notar s (UInt64.le_of_lt hlt) y
+  · rw [does_about, hput]; simpa using h.bn s hlt y
+  · rw [does_about, hput]; simpa using h.over s hlt
+  · rw [does_about, hput]; simp [Slot.bad]
+  · rw [does_about, hput]; simpa using h.ready s hlt (by assumption) y
+
 theorem step_sfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (s : UInt64)
     (hall : ∀ k : UInt64, k < 4 → st.root < first s + k → (st.about (first s + k)).any = true) :
     Step P st (if s <= st.root || (st.about s).over || !(st.about s).any || (st.about s).skipFallback then st
@@ -982,43 +1040,7 @@ theorem step_sfCast {P : Alpenglow.Params} (hw : P.window = 4) (st : State) (s :
   split
   · exact step_refl _
   · rename_i hn
-    intro m h _
-    have hlt : st.root < s := by
-      cases e : decide (s ≤ st.root)
-      · simpa using e
-      · simp at e; simp [e] at hn
-    have hov : (st.about s).over = false := by
-      cases e : (st.about s).over
-      · rfl
-      · simp [e] at hn
-    refine ⟨[.safeToSkip s.toNat], ?_⟩
-    have hrun : Alpenglow.run P m [.safeToSkip s.toNat] =
-        (m.send (.skipFallback s.toNat)).set s.toNat { m.slots s.toNat with badWindow := true } := by
-      show Alpenglow.step P m (.safeToSkip s.toNat) = _
-      simp only [Alpenglow.step]
-      rw [trySkipWindow_noop P m _ (window_voted hw h s hlt hall)]
-      rw [ite_t (by rw [h.over _ hlt]; exact hov)]
-    rw [hrun]
-    have hput := put_about_same st { st.about s with skipFallback := true }
-    rw [about_slot] at hput
-    refine core_at h s (by rw [does_root, put_root]) (by rw [does_since, put_since]; exact h.since)
-      ?_ (fun k => h.pending k) ?_ (fun y hy => by rw [does_about, put_about_other _ _ _ (by rw [about_slot]; exact hy)])
-      (fun n hn => by simp [hn]) (fun _ => ?_) (fun _ y => ?_) (fun _ y => ?_) (fun _ => ?_) (fun _ => ?_)
-      (fun _ _ y => ?_) (fun hv => by simpa using hv)
-    · rw [does_push _ _ _ _ (by rw [put_since]; exact h.since)]
-      show m.sent ++ [_] = _
-      rw [conv_push, put_acts, h.sent]; simp [conv]
-    · intro r hr y hy
-      rw [does_slots] at hr
-      rcases mem_put st _ r hr with rfl | hm
-      · exact held_about h s y hy
-      · exact h.held r hm y hy
-    · rw [does_about, hput]; simpa [Slot.any] using h.voted s hlt
-    · rw [does_about, hput]; simpa using h.notar s (UInt64.le_of_lt hlt) y
-    · rw [does_about, hput]; simpa using h.bn s hlt y
-    · rw [does_about, hput]; simpa using h.over s hlt
-    · rw [does_about, hput]; simp [Slot.bad]
-    · rw [does_about, hput]; simpa using h.ready s hlt (by assumption) y
+    exact fun m h _ => ⟨_, core_sfCast hw h s hall hn⟩
 
 theorem step_skipFallbackVote {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State) (s : UInt64) :
     Step P st0 (st0.skipFallbackVote s) := by
@@ -1115,13 +1137,11 @@ theorem minv_chain {m : MState} (hi : MInv m) (y : Nat) (hy : (m.slots y).voted 
     have hm : y % 4 ≠ 0 := by omega
     exact ih (y - 1) (hi.down y hy hm) n (by omega) (by omega)
 
-theorem step_tryRoot {P : Alpenglow.Params} (st : State) : Step P st st.tryRoot := by
-  intro m h hi
+theorem core_tryRoot {st : State} {m : MState} (h : Core st m) (hi : MInv m) : Core st.tryRoot m := by
   by_cases hb : st.best.slot ≤ st.root
   · have : st.tryRoot = st := by unfold State.tryRoot; simp only [Id.run, hb, ite_true]; rfl
-    rw [this]; exact ⟨[], h⟩
-  · refine ⟨[], ?_⟩
-    show Core st.tryRoot m
+    rw [this]; exact h
+  · show Core st.tryRoot m
     rw [tryRoot_eq st hb]
     have hlt : st.root < st.best.slot := UInt64.not_le.mp hb
     have hany := best_any st hlt
@@ -1156,6 +1176,9 @@ theorem step_tryRoot {P : Alpenglow.Params} (st : State) : Step P st st.tryRoot 
     exact core_congr c1 (does_root _ _ _ _) (does_since _ _ _ _) (does_slots _ _ _ _)
       (by rw [does_push ({ st with root := st.best.slot, rootId := st.best.id, slots := S, final := F, timers := T } : State) _ _ _ h.since,
         conv_push, conv_other ⟨20, _, _⟩ (by show (6 : UInt8) ≤ 20; decide)]; simp)
+
+theorem step_tryRoot {P : Alpenglow.Params} (st : State) : Step P st st.tryRoot :=
+  fun _ h hi => ⟨[], core_tryRoot h hi⟩
 
 /-! ## Finality -/
 
@@ -1250,11 +1273,10 @@ theorem step_certifiedBlock {P : Alpenglow.Params} (hw : P.window = 4) (st : Sta
     Step P st (st.certifiedBlock b now) := step_certifiedAbove hw _ _ _ _
 
 /-- A notarization certificate for a block not yet known notarized: the model's `BlockNotarized`. -/
-theorem step_notarized {P : Alpenglow.Params} (st0 : State) (slot : UInt64) (id : ByteArray) (hid : id.size ≠ 0)
-    (hlt : st0.root < slot) (hnm : ¬ among (st0.about slot).notarized ⟨slot, id⟩ = true) :
-    Step P st0 ((st0.put { st0.about slot with notarized := (st0.about slot).notarized.push ⟨slot, id⟩ }).tryFinal ⟨slot, id⟩) := by
-  intro m h hi
-  refine ⟨[.blockNotarized slot.toNat ⟨slot, id⟩], ?_⟩
+theorem core_notarized {P : Alpenglow.Params} {st0 : State} {m : MState} (h : Core st0 m) (hi : MInv m) (slot : UInt64)
+    (id : ByteArray) (hid : id.size ≠ 0) (hlt : st0.root < slot) (hnm : ¬ among (st0.about slot).notarized ⟨slot, id⟩ = true) :
+    Core ((st0.put { st0.about slot with notarized := (st0.about slot).notarized.push ⟨slot, id⟩ }).tryFinal ⟨slot, id⟩)
+      (Alpenglow.run P m [.blockNotarized slot.toNat ⟨slot, id⟩]) := by
   have hrun : Alpenglow.run P m [.blockNotarized slot.toNat ⟨slot, id⟩] =
       Alpenglow.tryFinal (m.set slot.toNat { m.slots slot.toNat with blockNotarized := (m.slots slot.toNat).blockNotarized ++ [⟨slot, id⟩] }) slot.toNat ⟨slot, id⟩ := rfl
   rw [hrun]
@@ -1291,6 +1313,11 @@ theorem step_notarized {P : Alpenglow.Params} (st0 : State) (slot : UInt64) (id 
   have := (h.bn slot hlt y).mp hy2
   rw [hyeq, hv'] at this
   exact hnm this
+
+theorem step_notarized {P : Alpenglow.Params} (st0 : State) (slot : UInt64) (id : ByteArray) (hid : id.size ≠ 0)
+    (hlt : st0.root < slot) (hnm : ¬ among (st0.about slot).notarized ⟨slot, id⟩ = true) :
+    Step P st0 ((st0.put { st0.about slot with notarized := (st0.about slot).notarized.push ⟨slot, id⟩ }).tryFinal ⟨slot, id⟩) :=
+  fun _ h hi => ⟨_, core_notarized h hi slot id hid hlt hnm⟩
 
 theorem step_certificate {P : Alpenglow.Params} (hw : P.window = 4) (st0 : State) (kind : UInt8) (slot : UInt64)
     (id : ByteArray) (now : UInt64) (hid : kind = 9 → id.size ≠ 0) : Step P st0 (st0.certificate kind slot id now) := by
