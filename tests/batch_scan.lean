@@ -11,26 +11,26 @@ finds, and checking a stretch at a time must come to what checking the whole blo
 
 def ticks (n : Nat) : Array (Array ByteArray) := Array.replicate n (Array.emptyWithCapacity 0)
 
-/-- The data shreds of a block made of `pieces`, signed by a made-up leader. -/
-def dataShreds (pieces : Array ByteArray) : Array ByteArray := Id.run do
+/-- The data shreds of a block made of `pieces` (the last entry's hash `last`), signed by a made-up leader. -/
+def dataShreds (pieces : Array ByteArray × ByteArray) : Array ByteArray := Id.run do
   let seed := Sha256.hash "a leader".toUTF8
   let (shreds, _) := Block.make seed (Ed25519.publicKey seed) 1000 999 1 (Sha256.hash "a chained root".toUTF8)
-    (Sha256.hash "the parent's blockhash".toUTF8) pieces
+    pieces.2 pieces.1
   let mut data : Array ByteArray := Array.emptyWithCapacity shreds.size
   for p in shreds do
     if (Shred.parse p).isData then
       data := data.push p
   return data
 
-/-- Batches of so many ticks each, chained. -/
-def tickBatches (counts : Array Nat) : Array ByteArray := Id.run do
+/-- Batches of so many ticks each, chained, and the last entry's hash. -/
+def tickBatches (counts : Array Nat) : Array ByteArray × ByteArray := Id.run do
   let mut hash := Sha256.hash "the parent's blockhash".toUTF8
   let mut out : Array ByteArray := Array.emptyWithCapacity counts.size
   for n in counts do
     let (batch, next) := Block.entries hash (ticks n)
     out := out.push batch
     hash := next
-  return out
+  return (out, hash)
 
 /-- As the follow tile did before: from `done` up to the first shred missing, every shred looked at.
 The end of the last batch among them, and how many were looked at. -/
