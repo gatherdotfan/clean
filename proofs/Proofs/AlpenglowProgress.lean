@@ -37,7 +37,9 @@ Nothing here says blocks are finalized; that needs the network's timing (Theorem
   either the slot opens its window or its Pool certifies the block's parent. The node must know the
   parent, so this assumes, as the paper's proof of Lemma 39 does, that it gets hold of the block.
 * A block ready for a window's first slot (Definition 15) covers the window (Lemma 34): the node sets
-  the timeout of each slot of it, or holds a block final at or after the slot.
+  the timeout of each slot of it, or holds a block final at or after the slot. This is asked only of
+  slots after the genesis block's, like the next rule: a node does nothing at or below the block it
+  started from, and a correct node's Pool finds nothing ready, or final, there (`ready_above`).
 * A block it holds final covers its window from its slot on, or the node has a timeout in a later window
   already. This is the client's rule for a node that joins late: it takes the final block's parent as
   ready. It assumes the node gets hold of the block.
@@ -251,8 +253,8 @@ structure LHonest (v : N) : Prop where
     (X.first s = true ∨ V.NfH v t (X.slotOf (X.parent h)) (X.parent h)) →
     (∃ u, (Vote.notar s h, u) ∈ X.votes v ∨ (Vote.notarFallback s h, u) ∈ X.votes v) ∨
       (∃ u, (Vote.final s, u) ∈ X.votes v) ∨ ∃ b t', s ≤ X.slotOf b ∧ V.FinH v t' b
-  ready : ∀ w p t, X.first w = true → V.ReadyH v t w p → V.Covers v w
-  final : ∀ b t, V.FinH v t b → V.Covers v (X.slotOf b) ∨
+  ready : ∀ w p t, X.slotOf X.genesis < w → X.first w = true → V.ReadyH v t w p → V.Covers v w
+  final : ∀ b t, X.slotOf X.genesis < X.slotOf b → V.FinH v t b → V.Covers v (X.slotOf b) ∨
     ∃ k t', X.wstart (X.slotOf b) < X.wstart k ∧ V.timeout v k t'
   start : V.Covers v (X.slotOf X.genesis + 1)
   readyOf : ∀ s t, V.timeout v s t → ∃ w t', X.wstart s ≤ w ∧ w ≤ s ∧
@@ -298,6 +300,36 @@ theorem FinH.sure (hF : V.Fair) {v : N} (hv : v ∈ X.nodes) (cv : X.correct v =
   rcases hb with hb | ⟨h1, h2⟩
   · exact Or.inl (hF.sure v hv cv t _ hb)
   · exact Or.inr ⟨hF.sure v hv cv t _ h1, hF.sure v hv cv t _ h2⟩
+
+/-- A block a correct node's Pool certifies is above the genesis block: behind the certificate is a
+correct node's vote to notarize it. -/
+theorem nf_above (hA : X.A1) (hC : X.Correct) (hF : V.Fair) {v : N} (hv : v ∈ X.nodes) (cv : X.correct v = true)
+    {t s : Nat} {h : H} (hn : V.NfH v t s h) : X.slotOf X.genesis < s := by
+  have notar : ∀ {t q : Nat}, 1 ≤ q → X.Backed t q (· = Vote.notar s h) → X.slotOf X.genesis < s := by
+    intro t q hq hb
+    obtain ⟨n, hn, c, x, u, hx, _, e⟩ := X.someone hA hb hq
+    subst e
+    exact (hC n hn c).above _ _ _ hx
+  rcases hn with hn | hn | hn
+  · exact notar (by simp [Cert.q]) (hF.sure v hv cv t _ hn)
+  · obtain ⟨n, hn', c, x, u, hx, _, hok⟩ := X.someone hA (hF.sure v hv cv t _ hn) (by simp [Cert.q])
+    rcases hok with e | e <;> subst e
+    · exact (hC n hn' c).above _ _ _ hx
+    · rcases (hC n hn' c).nfStake _ _ _ hx with hb | ⟨_, hb⟩
+      · exact notar (by decide) hb
+      · exact notar (by decide) hb
+  · exact notar (by simp [Cert.q]) (hF.sure v hv cv t _ hn)
+
+theorem fin_above (hA : X.A1) (hC : X.Correct) (hF : V.Fair) {v : N} (hv : v ∈ X.nodes) (cv : X.correct v = true)
+    {t : Nat} {b : H} (hb : V.FinH v t b) : X.slotOf X.genesis < X.slotOf b :=
+  nf_above hA hC hF hv cv hb.nf
+
+/-- A slot a correct node's Pool finds a block ready for is after the genesis block's. -/
+theorem ready_above (hA : X.A1) (hC : X.Correct) (hF : V.Fair) {v : N} (hv : v ∈ X.nodes)
+    (cv : X.correct v = true) {t w : Nat} {p : H} (hp : V.ReadyH v t w p) : X.slotOf X.genesis < w := by
+  obtain ⟨hg | hn, hlt, _⟩ := hp
+  · subst hg; exact hlt
+  · have := nf_above hA hC hF hv cv hn; omega
 
 theorem nf_forward (hF : V.Fair) {u v : N} (hu : u ∈ X.nodes) (cu : X.correct u = true) (hv : v ∈ X.nodes)
     (cv : X.correct v = true) {t s : Nat} {h : H} (hn : V.NfH u t s h) : ∃ t', V.NfH v t' s h := by
@@ -620,19 +652,20 @@ theorem reach_mono {v : N} {K K' : Nat} (h : V.Reach v K) (hK : K' ≤ K) : V.Re
 
 /-- Corollary 35, with what follows: a timeout comes with the rest of the window from where it was found
 ready, or with a timeout in a later window. -/
-theorem timeout_covers {v : N} (hl : V.LHonest v) {s t : Nat} (ht : V.timeout v s t) :
+theorem timeout_covers (hA : X.A1) (hC : X.Correct) (hF : V.Fair) {v : N} (hv : v ∈ X.nodes)
+    (cv : X.correct v = true) (hl : V.LHonest v) {s t : Nat} (ht : V.timeout v s t) :
     (∃ w, X.wstart s ≤ w ∧ w ≤ s ∧ V.Covers v w) ∨ ∃ k t', X.wstart s < X.wstart k ∧ V.timeout v k t' := by
   obtain ⟨w, t', h1, h2, hr⟩ := hl.readyOf s t ht
   rcases hr with ⟨_, hf, p, hp⟩ | ⟨b, hb, hfin⟩ | hg
-  · exact Or.inl ⟨w, h1, h2, hl.ready w p t' hf hp⟩
-  · rcases hl.final b t' hfin with hc | ⟨k, t'', hk, hto⟩
+  · exact Or.inl ⟨w, h1, h2, hl.ready w p t' (ready_above hA hC hF hv cv hp) hf hp⟩
+  · rcases hl.final b t' (fin_above hA hC hF hv cv hfin) hfin with hc | ⟨k, t'', hk, hto⟩
     · rw [hb] at hc; exact Or.inl ⟨w, h1, h2, hc⟩
     · refine Or.inr ⟨k, t'', ?_, hto⟩
       rw [← Net.wstart_between h1 h2, ← hb]; exact hk
   · subst hg; exact Or.inl ⟨_, h1, h2, hl.start⟩
 
 /-- Where one correct node gets to, every correct node gets to: the certificates it went on are forwarded. -/
-theorem reach_spread (hF : V.Fair) (hL : V.LCorrect) {u v : N} (hu : u ∈ X.nodes) (cu : X.correct u = true)
+theorem reach_spread (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {u v : N} (hu : u ∈ X.nodes) (cu : X.correct u = true)
     (hv : v ∈ X.nodes) (cv : X.correct v = true) {K : Nat} (h : V.Reach u K) : V.Reach v K := by
   rcases h with ⟨k, t, hk, ht⟩ | ⟨b, t, hk, hb⟩
   · obtain ⟨w, t', h1, h2, hr⟩ := (hL u hu cu).readyOf k t ht
@@ -641,9 +674,9 @@ theorem reach_spread (hF : V.Fair) (hL : V.LCorrect) {u v : N} (hu : u ∈ X.nod
     refine reach_mono (K' := K) ?_ hk
     rcases hr with ⟨_, hf, p, hp⟩ | ⟨b, hb, hfin⟩ | hg
     · obtain ⟨t'', hp'⟩ := ready_forward hF hu cu hv cv hp
-      exact covers_reach (hl.ready w p t'' hf hp') hw.symm h2
+      exact covers_reach (hl.ready w p t'' (ready_above hA hC hF hv cv hp') hf hp') hw.symm h2
     · obtain ⟨t'', hfin'⟩ := fin_forward hF hu cu hv cv hfin
-      rcases hl.final b t'' hfin' with hc | ⟨k', t3, hk', hto⟩
+      rcases hl.final b t'' (fin_above hA hC hF hv cv hfin') hfin' with hc | ⟨k', t3, hk', hto⟩
       · rw [hb] at hc; exact covers_reach hc hw.symm h2
       · refine Or.inl ⟨k', t3, ?_, hto⟩
         rw [hb, hw] at hk'
@@ -660,7 +693,7 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
   refine Classical.byContradiction (fun hno => ?_)
   -- no correct node gets to `K`
   have none : ∀ u ∈ X.nodes, X.correct u = true → ¬ V.Reach u K :=
-    fun u hu cu hr => hno (reach_spread hF hL hu cu hv0 cv0 hr)
+    fun u hu cu hr => hno (reach_spread hA hC hF hL hu cu hv0 cv0 hr)
   have finK : ∀ u ∈ X.nodes, X.correct u = true → ∀ b t, V.FinH u t b → X.slotOf b < K :=
     fun u hu cu b t hb => Nat.lt_of_not_le (fun h => none u hu cu (Or.inr ⟨b, t, h, hb⟩))
   have toK : ∀ u ∈ X.nodes, X.correct u = true → ∀ k t, V.timeout u k t → k < K :=
@@ -682,11 +715,11 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
       rcases hprev v0 hv0 cv0 with ⟨k, t, hk, ht⟩ | ⟨b, t, hk, hb⟩
       · have hk' : k = K - 1 := by have := toK v0 hv0 cv0 k t ht; omega
         subst hk'
-        rcases timeout_covers hl0 ht with ⟨w, h1, h2, hc⟩ | ⟨k', t', hk', ht'⟩
+        rcases timeout_covers hA hC hF hv0 cv0 hl0 ht with ⟨w, h1, h2, hc⟩ | ⟨k', t', hk', ht'⟩
         · exact cov_to w h1 h2 hc
         · exact later k' t' hk' ht'
       · have hb' : X.slotOf b = K - 1 := by have := finK v0 hv0 cv0 b t hb; omega
-        rcases hl0.final b t hb with hc | ⟨k', t', hk', ht'⟩
+        rcases hl0.final b t (fin_above hA hC hF hv0 cv0 hb) hb with hc | ⟨k', t', hk', ht'⟩
         · rw [hb'] at hc; exact cov_to _ (Net.wstart_le _) (Nat.le_refl _) hc
         · rw [hb'] at hk'; exact later k' t' hk' ht'
     · rfl
@@ -703,7 +736,7 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
   have finish : ∀ e, Stage V e K → False := fun e hS => by
     obtain ⟨p, hp⟩ := stage_ready hA hC hF hL hS
     obtain ⟨t, ht⟩ := hp v0 hv0 cv0
-    exact hno (covers_reach (hl0.ready K p t hfirst ht) rfl (Nat.le_refl _))
+    exact hno (covers_reach (hl0.ready K p t (by omega) hfirst ht) rfl (Nat.le_refl _))
   by_cases hI : ∃ u ∈ X.nodes, X.correct u = true ∧ ∃ b t, V.FinH u t b ∧ ws ≤ X.slotOf b
   · -- (i) a block of the window is final: the stage is from the highest one on
     let P : Nat → Prop := fun m => ¬ ∃ u ∈ X.nodes, X.correct u = true ∧ ∃ b t, V.FinH u t b ∧ X.slotOf b = m
@@ -722,7 +755,7 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
       have cov : ∀ k, m + 1 ≤ k → k < K → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t := by
         intro k hk1 hk2 v hv cv
         obtain ⟨t, ht⟩ := allfin v hv cv
-        rcases (hL v hv cv).final bs t ht with hc | ⟨k', t', hk', ht'⟩
+        rcases (hL v hv cv).final bs t (fin_above hA hC hF hv cv ht) ht with hc | ⟨k', t', hk', ht'⟩
         · rcases hc k (by rw [hsl, inW k (by omega) (by omega), inW m h1 (by omega)]) (by omega) with h | ⟨b, t'', hb1, hb2⟩
           · exact h
           · have := nofin v hv cv b t'' hb2; omega
@@ -772,7 +805,7 @@ theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : N
       have cov : ∀ k, ws ≤ k → k < K → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t := by
         intro k hk1 hk2 v hv cv
         obtain ⟨t, ht⟩ := allready v hv cv
-        rcases (hL v hv cv).ready ws p t hf ht k (by rw [inW k hk1 (by omega), Net.wstart_first hf]) hk1 with
+        rcases (hL v hv cv).ready ws p t (ready_above hA hC hF hv cv ht) hf ht k (by rw [inW k hk1 (by omega), Net.wstart_first hf]) hk1 with
           h | ⟨b, t'', hb1, hb2⟩
         · exact h
         · have := nofinW v hv cv b t'' hb2; omega
