@@ -60,8 +60,8 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Events.delay_calm
 -- a network of correct nodes keeps going, without timing (Lemmas 36 to 42)
 #print axioms Alpenglow.Safety.Live.skip_or_many
-#print axioms Alpenglow.Safety.Live.many_nf
-#print axioms Alpenglow.Safety.Live.window_cert
-#print axioms Alpenglow.Safety.Live.next_window
-#print axioms Alpenglow.Safety.Live.all_timeouts
-#print axioms Alpenglow.Safety.Live.progress
+#print axioms Alpenglow.Safety.Live.stage_nf
+#print axioms Alpenglow.Safety.Live.stage_cert
+#print axioms Alpenglow.Safety.Live.stage_ready
+#print axioms Alpenglow.Safety.Live.reach_spread
+#print axioms Alpenglow.Safety.Live.keeps_going

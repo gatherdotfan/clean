@@ -5,38 +5,56 @@ import Proofs.AlpenglowSafety
 
 `Proofs.AlpenglowSafety` proves that a network of correct nodes never finalizes two blocks off one chain.
 Here, over the same network, are the white paper's liveness lemmas that need no timing (Section 3.2,
-Lemmas 36 to 42). Assume byzantine stake under a fifth (Assumption 1), every vote of a correct node
-reaching every correct node some time, and the slot after the genesis block's opening a window. Then in
-every later slot every correct node sets the timeout and votes (Lemmas 42 and 36), and every correct
-node's Pool counts a skip certificate or a notar-fallback certificate (Lemma 40) (`progress`).
+Lemmas 36 to 42), for nodes that, as this client does, stop working on the slots below a block they hold
+final. The paper's Lemma 36 says every correct node votes in every slot; such a node does not. What
+makes up for it is that each certificate a correct node holds reaches every correct node (Definition
+13), so the others learn that block is final too, and go on from it.
 
-**What a node sees** (`Live`): when each vote of each node is in its Pool (`obs`), and when it set the
-timeout of each slot (`timeout`). `Fair` says three things. What is in a Pool stays there. A correct
-node's vote in a correct node's Pool was cast by it, before. Every vote of a correct node reaches every
-correct node's Pool, some time. `Seen` is a count of `q` fifths of the stake in a node's Pool.
+**The result** (`keeps_going`). Assume byzantine stake under a fifth (Assumption 1), and that every vote
+and every certificate a correct node has reaches every correct node some time. Then every correct node
+gets to every slot: it sets the timeout of a slot from there on, or holds a block final from there on.
+Nothing here says blocks are finalized; that needs the network's timing (Theorem 2).
 
-**What a correct node does** (`LHonest`), by Algorithm 1 on its Pool's events (Definitions 15 and 16):
-* A timeout set for a slot leads to a vote in it, to notarize or to skip (the step of Lemma 36).
+**What a node sees** (`Live`): when each vote of each node is in its Pool (`obs`), and each certificate
+(`held`), and when it set the timeout of each slot (`timeout`). `Fair` says:
+* What is in a Pool stays there.
+* A correct node's vote in a Pool was cast by it, before.
+* Every correct node's vote reaches every correct node's Pool, some time.
+* A correct node's Pool makes a certificate from votes that meet Table 6.
+* A certificate in a correct node's Pool is true: nodes holding its stake signed it, each correct one
+  having voted so.
+* A certificate in a correct node's Pool reaches every correct node's Pool, some time.
+
+**What a correct node does** (`LHonest`), by Algorithm 1 on its Pool:
+* A timeout set for a slot leads to a vote in it, to notarize or to skip, unless the node holds a block
+  final after it (Lemma 36's step; the node's root has moved past the slot).
 * `SafeToSkip`: once it voted in a slot, if its Pool shows, for every block, two fifths of the stake
-  voting to skip or for another block, it casts a skip or skip-fallback vote there. The exception is a
-  slot where it cast its finalization vote. (For the block with the most votes this is Definition 16's
-  count, and it then holds for every block.)
+  voting to skip or for another block, it casts a skip or skip-fallback vote there. The exceptions are
+  a slot where it cast its finalization vote, and a slot it holds a block final at or after. (For the
+  block with the most votes this is Definition 16's count, and it then holds for every block.)
 * `SafeToNotar`: once it voted in a slot, it votes to notarize a block or casts a notar-fallback vote
-  for it, with the same exception. This needs its Pool to show Definition 16's stake for the block, and
-  either the slot opens its window or its Pool shows a notar-fallback certificate for the block's
-  parent. The node must know the parent, so this assumes, as the paper's proof of Lemma 39 does, that a
-  correct node gets hold of a block that correct nodes voted for.
-* Once its Pool shows a parent ready for a slot opening a window (Definition 15), it sets the timeouts of
-  the window (Lemma 34).
-* It set a timeout only for a window it found ready, from a slot of the window on (Corollary 35). It
-  found it ready either on Definition 15's terms, or on the parent of a block finalized (`ByFinal`, this
-  client's departure).
+  for it, with the same exceptions. This needs its Pool to show Definition 16's stake for the block, and
+  either the slot opens its window or its Pool certifies the block's parent. The node must know the
+  parent, so this assumes, as the paper's proof of Lemma 39 does, that it gets hold of the block.
+* A block ready for a window's first slot (Definition 15) covers the window (Lemma 34): the node sets
+  the timeout of each slot of it, or holds a block final at or after the slot.
+* A block it holds final covers its window from its slot on, or the node has a timeout in a later window
+  already. This is the client's rule for a node that joins late: it takes the final block's parent as
+  ready. It assumes the node gets hold of the block.
+* At the start, the slot after the genesis block's covers its window.
+* A timeout was set only from one of those three (Corollary 35).
 
-These are stated here, and not yet derived from `Voter`. `Proofs.AlpenglowLive` proves the matching
-steps for the one-node model of Algorithms 1 and 2.
+These are stated here, and not yet derived from `Voter`.
 
-Theorem 2 (a correct leader's blocks are finalized after GST) needs the network's timing, and is not
-here.
+**The proof.** Take the first slot `K` some correct node never gets to. Then no correct node does,
+since what got one there is forwarded to the others. `K` opens a window: otherwise what got the node to
+`K - 1` would cover `K` too. The paper's Lemmas 38 to 41 then run on a stage of the window before `K`,
+which starts from one of three places. If some correct node holds a block of the window final, the stage
+starts just after the highest such block, which every correct node then holds final. Otherwise it is the
+whole window, found ready at its first slot, or the slots after the genesis block's. On the stage, every
+correct node sets each timeout. Every slot gets a skip certificate, or a certificate for a block voted
+for by more than two fifths of correct stake (Lemmas 38 and 39). So some block is ready for `K`
+(Lemmas 40 and 41), and every correct node gets to `K`: a contradiction.
 -/
 
 set_option linter.unusedSectionVars false
@@ -74,34 +92,34 @@ theorem wstart_first {k : Nat} (h : X.first k = true) : X.wstart k = k := by
 theorem wstart_succ {k : Nat} (h : X.first (k + 1) = false) : X.wstart (k + 1) = X.wstart k := by
   simp [wstart, h]
 
-/-- Past a slot `w0` opening a window, the window of `k` opens at a slot opening a window, at `w0` or after. -/
-theorem wstart_ge {w0 : Nat} (h0 : X.first w0 = true) : ∀ k, w0 ≤ k → w0 ≤ X.wstart k ∧ X.first (X.wstart k) = true
-  | 0, hk => by
-    have : w0 = 0 := by omega
-    subst this; exact ⟨Nat.le_refl _, by rw [wstart_first h0]; exact h0⟩
-  | k + 1, hk => by
-    cases hf : X.first (k + 1)
-    · rw [wstart_succ hf]
-      rcases Nat.eq_or_lt_of_le hk with e | e
-      · rw [← e] at hf; rw [hf] at h0; cases h0
-      · exact wstart_ge h0 k (by omega)
-    · rw [wstart_first hf]; exact ⟨hk, hf⟩
+theorem wstart_mono {a : Nat} : ∀ b, a ≤ b → X.wstart a ≤ X.wstart b
+  | 0, h => by
+    have : a = 0 := by omega
+    subst this; exact Nat.le_refl _
+  | b + 1, h => by
+    rcases Nat.eq_or_lt_of_le h with e | e
+    · subst e; exact Nat.le_refl _
+    · have ih := wstart_mono (a := a) b (by omega)
+      cases hf : X.first (b + 1)
+      · rw [wstart_succ hf]; exact ih
+      · rw [wstart_first hf]; have := wstart_le (X := X) b; omega
 
-/-- No slot opens a window strictly after `wstart k`, up to `k`. -/
-theorem wstart_none : ∀ k j, X.wstart k < j → j ≤ k → X.first j = false
-  | 0, j, h1, h2 => by simp [wstart] at h1; omega
-  | k + 1, j, h1, h2 => by
+theorem wstart_idem : ∀ k, X.wstart (X.wstart k) = X.wstart k
+  | 0 => rfl
+  | k + 1 => by
     cases hf : X.first (k + 1)
-    · rw [wstart_succ hf] at h1
-      rcases Nat.eq_or_lt_of_le h2 with e | e
-      · rw [e]; exact hf
-      · exact wstart_none k j h1 (by omega)
-    · rw [wstart_first hf] at h1; omega
+    · rw [wstart_succ hf]; exact wstart_idem k
+    · rw [wstart_first hf]; exact wstart_first hf
 
-/-- Slots in one window, past its first: the one before is in the window too. -/
-theorem wstart_pred {k : Nat} (h : X.first k = false) (hk : 0 < k) : X.wstart (k - 1) = X.wstart k := by
-  obtain ⟨j, rfl⟩ : ∃ j, k = j + 1 := ⟨k - 1, by omega⟩
-  simp [wstart_succ h]
+/-- A slot between a slot's window start and it is in the same window. -/
+theorem wstart_between {s w : Nat} (h1 : X.wstart s ≤ w) (h2 : w ≤ s) : X.wstart w = X.wstart s := by
+  have a := wstart_mono (X := X) s h2
+  have b := wstart_mono (X := X) w h1
+  rw [wstart_idem] at b
+  omega
+
+theorem lt_of_wstart_lt {a b : Nat} (h : X.wstart a < X.wstart b) : a < b :=
+  Nat.lt_of_not_le (fun hle => absurd (wstart_mono (X := X) a hle) (Nat.not_le.mpr h))
 
 end Net
 
@@ -145,9 +163,32 @@ end Net
 
 /-! ## What a node sees, and what a correct node does -/
 
-/-- When each vote is in each node's Pool, and when each node set the timeout of each slot. -/
+/-- A certificate in a Pool (Table 6): its kind, slot and block. -/
+inductive Cert (B : Type) where
+  | notar (s : Nat) (h : B)
+  | nf (s : Nat) (h : B)
+  | skip (s : Nat)
+  | final (s : Nat)
+  | fast (s : Nat) (h : B)
+
+/-- The fifths of the stake a certificate needs. -/
+def Cert.q : Cert H → Nat
+  | .fast _ _ => 4
+  | _ => 3
+
+/-- The votes a certificate counts. -/
+def Cert.ok : Cert H → Vote H → Prop
+  | .notar s h => fun x => x = .notar s h
+  | .nf s h => fun x => x = .notar s h ∨ x = .notarFallback s h
+  | .skip s => fun x => x = .skip s ∨ x = .skipFallback s
+  | .final s => fun x => x = .final s
+  | .fast s h => fun x => x = .notar s h
+
+/-- When each vote and each certificate is in each node's Pool, and when each node set the timeout of
+each slot. -/
 structure Live (X : Net N H) where
   obs : N → Nat → N → Vote H → Prop
+  held : N → Nat → Cert H → Prop
   timeout : N → Nat → Nat → Prop
 
 namespace Live
@@ -158,60 +199,153 @@ variable {X : Net N H} (V : Live X)
 def Seen (v : N) (t q : Nat) (ok : Vote H → Prop) : Prop :=
   ∃ S : N → Bool, q * X.total ≤ 5 * X.st S ∧ ∀ n ∈ X.nodes, S n = true → ∃ x, V.obs v t n x ∧ ok x
 
-/-- Definition 15 in `v`'s Pool at time `t`: `p` is certified (or the genesis block), and every slot
-strictly between `p`'s and `w` is certified skipped. -/
-def ReadySeen (v : N) (t w : Nat) (p : H) : Prop :=
-  (p = X.genesis ∨ V.Seen v t 3 (fun x => x = .notar (X.slotOf p) p ∨ x = .notarFallback (X.slotOf p) p)) ∧
-    X.slotOf p < w ∧ ∀ i, X.slotOf p < i → i < w → V.Seen v t 3 (fun x => x = .skip i ∨ x = .skipFallback i)
+/-- `v`'s Pool holds a certificate that block `h` of slot `s` may be built on: notarization,
+notar-fallback, or fast finalization. -/
+def NfH (v : N) (t s : Nat) (h : H) : Prop :=
+  V.held v t (.notar s h) ∨ V.held v t (.nf s h) ∨ V.held v t (.fast s h)
 
-/-- What is in a Pool stays; a correct node's vote in a correct node's Pool was cast before; every
-correct node's vote reaches every correct node's Pool. -/
+/-- `v`'s Pool holds certificates that block `b` is final (Definition 14). -/
+def FinH (v : N) (t : Nat) (b : H) : Prop :=
+  V.held v t (.fast (X.slotOf b) b) ∨ (V.held v t (.final (X.slotOf b)) ∧ V.held v t (.notar (X.slotOf b) b))
+
+/-- Definition 15 in `v`'s Pool: `p` is certified (or the genesis block), and every slot strictly between
+`p`'s and `w` is certified skipped. -/
+def ReadyH (v : N) (t w : Nat) (p : H) : Prop :=
+  (p = X.genesis ∨ V.NfH v t (X.slotOf p) p) ∧ X.slotOf p < w ∧ ∀ i, X.slotOf p < i → i < w → V.held v t (.skip i)
+
+/-- What the network does (see the module doc). -/
 structure Fair : Prop where
   mono : ∀ v t t' n x, V.obs v t n x → t ≤ t' → V.obs v t' n x
+  hmono : ∀ v t t' c, V.held v t c → t ≤ t' → V.held v t' c
   sound : ∀ v t n x, V.obs v t n x → n ∈ X.nodes → X.correct n = true → X.cast n t (· = x)
   deliver : ∀ v ∈ X.nodes, X.correct v = true → ∀ n ∈ X.nodes, X.correct n = true →
     ∀ x u, (x, u) ∈ X.votes n → ∃ t, V.obs v t n x
+  form : ∀ v ∈ X.nodes, X.correct v = true → ∀ t (c : Cert H), V.Seen v t c.q c.ok → V.held v t c
+  sure : ∀ v ∈ X.nodes, X.correct v = true → ∀ t (c : Cert H), V.held v t c → X.Backed t c.q c.ok
+  forward : ∀ v ∈ X.nodes, X.correct v = true → ∀ t (c : Cert H), V.held v t c →
+    ∀ w ∈ X.nodes, X.correct w = true → ∃ t', V.held w t' c
 
 /-- `v` voted in slot `s`, to notarize or to skip, before `t`. -/
 def VotedBy (v : N) (s t : Nat) : Prop := ∃ x u, (x, u) ∈ X.votes v ∧ u < t ∧ x.initial = true ∧ x.slot = s
 
+/-- From slot `w` to the end of its window, `v` set the timeout of each slot, or holds a block final at
+it or after. -/
+def Covers (v : N) (w : Nat) : Prop :=
+  ∀ k, X.wstart k = X.wstart w → w ≤ k → (∃ t, V.timeout v k t) ∨ ∃ b t, k ≤ X.slotOf b ∧ V.FinH v t b
+
+/-- `v` gets to slot `K`: it sets the timeout of a slot from `K` on, or holds a block final from `K` on. -/
+def Reach (v : N) (K : Nat) : Prop :=
+  (∃ k t, K ≤ k ∧ V.timeout v k t) ∨ ∃ b t, K ≤ X.slotOf b ∧ V.FinH v t b
+
 /-- What a correct node does, on its Pool (see the module doc). -/
 structure LHonest (v : N) : Prop where
-  tvote : ∀ s t, V.timeout v s t → ∃ x u, (x, u) ∈ X.votes v ∧ x.initial = true ∧ x.slot = s
+  tvote : ∀ s t, V.timeout v s t → (∃ x u, (x, u) ∈ X.votes v ∧ x.initial = true ∧ x.slot = s) ∨
+    ∃ b t', s < X.slotOf b ∧ V.FinH v t' b
   sfire : ∀ s t, VotedBy (X := X) v s t →
     (∀ h0, V.Seen v t 2 (fun x => x = .skip s ∨ ∃ h, h ≠ h0 ∧ x = .notar s h)) →
-    (∃ u, (Vote.skip s, u) ∈ X.votes v ∨ (Vote.skipFallback s, u) ∈ X.votes v) ∨ ∃ u, (Vote.final s, u) ∈ X.votes v
+    (∃ u, (Vote.skip s, u) ∈ X.votes v ∨ (Vote.skipFallback s, u) ∈ X.votes v) ∨
+      (∃ u, (Vote.final s, u) ∈ X.votes v) ∨ ∃ b t', s ≤ X.slotOf b ∧ V.FinH v t' b
   nfire : ∀ s h t, VotedBy (X := X) v s t →
     (V.Seen v t 2 (· = .notar s h) ∨
       (V.Seen v t 3 (fun x => x = .notar s h ∨ x = .skip s) ∧ V.Seen v t 1 (· = .notar s h))) →
-    (X.first s = true ∨ V.Seen v t 3 (fun x => x = .notar (X.slotOf (X.parent h)) (X.parent h) ∨
-      x = .notarFallback (X.slotOf (X.parent h)) (X.parent h))) →
+    (X.first s = true ∨ V.NfH v t (X.slotOf (X.parent h)) (X.parent h)) →
     (∃ u, (Vote.notar s h, u) ∈ X.votes v ∨ (Vote.notarFallback s h, u) ∈ X.votes v) ∨
-      ∃ u, (Vote.final s, u) ∈ X.votes v
-  ready : ∀ s p t, X.first s = true → V.ReadySeen v t s p → ∀ k, X.wstart k = s → ∃ t', V.timeout v k t'
-  readyOf : ∀ s t, V.timeout v s t → ∃ w p t', X.wstart s ≤ w ∧ w ≤ s ∧ (V.ReadySeen v t' w p ∨ X.ByFinal t' w p)
+      (∃ u, (Vote.final s, u) ∈ X.votes v) ∨ ∃ b t', s ≤ X.slotOf b ∧ V.FinH v t' b
+  ready : ∀ w p t, X.first w = true → V.ReadyH v t w p → V.Covers v w
+  final : ∀ b t, V.FinH v t b → V.Covers v (X.slotOf b) ∨
+    ∃ k t', X.wstart (X.slotOf b) < X.wstart k ∧ V.timeout v k t'
+  start : V.Covers v (X.slotOf X.genesis + 1)
+  readyOf : ∀ s t, V.timeout v s t → ∃ w t', X.wstart s ≤ w ∧ w ≤ s ∧
+    ((w = X.wstart s ∧ X.first w = true ∧ ∃ p, V.ReadyH v t' w p) ∨ (∃ b, X.slotOf b = w ∧ V.FinH v t' b) ∨
+      w = X.slotOf X.genesis + 1)
 
 def LCorrect : Prop := ∀ v ∈ X.nodes, X.correct v = true → V.LHonest v
 
+/-- Every correct node's Pool holds, some time, a skip certificate for `k`. -/
+def AllSkip (k : Nat) : Prop := ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.held w t (.skip k)
+
+/-- Every correct node's Pool holds, some time, a certificate that `h` of slot `k` may be built on. -/
+def AllNf (k : Nat) (h : H) : Prop := ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.NfH w t k h
+
 variable {V}
+
+/-! ## Pools -/
 
 theorem Seen.mono (hF : V.Fair) {v : N} {t t' q : Nat} {ok : Vote H → Prop} (h : V.Seen v t q ok) (ht : t ≤ t') :
     V.Seen v t' q ok := by
   obtain ⟨S, hq, hS⟩ := h
   exact ⟨S, hq, fun n hn hs => by obtain ⟨x, ho, hx⟩ := hS n hn hs; exact ⟨x, hF.mono _ _ _ _ _ ho ht, hx⟩⟩
 
-theorem ReadySeen.mono (hF : V.Fair) {v : N} {t t' w : Nat} {p : H} (h : V.ReadySeen v t w p) (ht : t ≤ t') :
-    V.ReadySeen v t' w p := by
-  obtain ⟨hg, hl, hs⟩ := h
-  exact ⟨hg.imp id (fun h => h.mono hF ht), hl, fun i h1 h2 => (hs i h1 h2).mono hF ht⟩
+theorem NfH.mono (hF : V.Fair) {v : N} {t t' s : Nat} {h : H} (hn : V.NfH v t s h) (ht : t ≤ t') : V.NfH v t' s h := by
+  rcases hn with hn | hn | hn
+  · exact Or.inl (hF.hmono _ _ _ _ hn ht)
+  · exact Or.inr (Or.inl (hF.hmono _ _ _ _ hn ht))
+  · exact Or.inr (Or.inr (hF.hmono _ _ _ _ hn ht))
 
-/-- What a correct node's Pool counts is a certificate, in the sense of `Backed`. -/
-theorem Seen.backed (hF : V.Fair) {v : N} {t q : Nat} {ok : Vote H → Prop} (h : V.Seen v t q ok) : X.Backed t q ok := by
-  obtain ⟨S, hq, hS⟩ := h
-  refine ⟨S, hq, fun n hn hs hc => ?_⟩
-  obtain ⟨x, ho, hx⟩ := hS n hn hs
-  obtain ⟨y, u, hy, hu, rfl⟩ := hF.sound _ _ _ _ ho hn hc
-  exact ⟨y, u, hy, hu, hx⟩
+theorem FinH.mono (hF : V.Fair) {v : N} {t t' : Nat} {b : H} (hb : V.FinH v t b) (ht : t ≤ t') : V.FinH v t' b := by
+  rcases hb with hb | ⟨h1, h2⟩
+  · exact Or.inl (hF.hmono _ _ _ _ hb ht)
+  · exact Or.inr ⟨hF.hmono _ _ _ _ h1 ht, hF.hmono _ _ _ _ h2 ht⟩
+
+theorem FinH.nf {v : N} {t : Nat} {b : H} (hb : V.FinH v t b) : V.NfH v t (X.slotOf b) b := by
+  rcases hb with hb | ⟨_, h2⟩
+  · exact Or.inr (Or.inr hb)
+  · exact Or.inl h2
+
+/-- What a correct node's Pool holds final is final. -/
+theorem FinH.sure (hF : V.Fair) {v : N} (hv : v ∈ X.nodes) (cv : X.correct v = true) {t : Nat} {b : H}
+    (hb : V.FinH v t b) : X.Finalized t (X.slotOf b) b := by
+  rcases hb with hb | ⟨h1, h2⟩
+  · exact Or.inl (hF.sure v hv cv t _ hb)
+  · exact Or.inr ⟨hF.sure v hv cv t _ h1, hF.sure v hv cv t _ h2⟩
+
+theorem nf_forward (hF : V.Fair) {u v : N} (hu : u ∈ X.nodes) (cu : X.correct u = true) (hv : v ∈ X.nodes)
+    (cv : X.correct v = true) {t s : Nat} {h : H} (hn : V.NfH u t s h) : ∃ t', V.NfH v t' s h := by
+  rcases hn with hn | hn | hn
+  · obtain ⟨t', h'⟩ := hF.forward u hu cu t _ hn v hv cv; exact ⟨t', Or.inl h'⟩
+  · obtain ⟨t', h'⟩ := hF.forward u hu cu t _ hn v hv cv; exact ⟨t', Or.inr (Or.inl h')⟩
+  · obtain ⟨t', h'⟩ := hF.forward u hu cu t _ hn v hv cv; exact ⟨t', Or.inr (Or.inr h')⟩
+
+theorem fin_forward (hF : V.Fair) {u v : N} (hu : u ∈ X.nodes) (cu : X.correct u = true) (hv : v ∈ X.nodes)
+    (cv : X.correct v = true) {t : Nat} {b : H} (hb : V.FinH u t b) : ∃ t', V.FinH v t' b := by
+  rcases hb with hb | ⟨h1, h2⟩
+  · obtain ⟨t', h'⟩ := hF.forward u hu cu t _ hb v hv cv; exact ⟨t', Or.inl h'⟩
+  · obtain ⟨t1, h1'⟩ := hF.forward u hu cu t _ h1 v hv cv
+    obtain ⟨t2, h2'⟩ := hF.forward u hu cu t _ h2 v hv cv
+    exact ⟨max t1 t2, Or.inr ⟨hF.hmono _ _ _ _ h1' (Nat.le_max_left _ _), hF.hmono _ _ _ _ h2' (Nat.le_max_right _ _)⟩⟩
+
+theorem eventually_lt (P : Nat → Nat → Prop) (hm : ∀ i t t', P i t → t ≤ t' → P i t') :
+    ∀ n, (∀ i, i < n → ∃ t, P i t) → ∃ t, ∀ i, i < n → P i t
+  | 0, _ => ⟨0, fun i h => absurd h (Nat.not_lt_zero _)⟩
+  | n + 1, h => by
+    obtain ⟨t1, h1⟩ := eventually_lt P hm n (fun i hi => h i (by omega))
+    obtain ⟨t2, h2⟩ := h n (by omega)
+    refine ⟨max t1 t2, fun i hi => ?_⟩
+    rcases Nat.lt_or_ge i n with e | e
+    · exact hm _ _ _ (h1 i e) (Nat.le_max_left _ _)
+    · have : i = n := by omega
+      subst this; exact hm _ _ _ h2 (Nat.le_max_right _ _)
+
+/-- Skip certificates for the slots `a` up to `b`, each some time in `v`'s Pool, are all in it some time. -/
+theorem skips_held (hF : V.Fair) {v : N} {a b : Nat} (h : ∀ i, a ≤ i → i < b → ∃ t, V.held v t (.skip i)) :
+    ∃ t, ∀ i, a ≤ i → i < b → V.held v t (.skip i) := by
+  obtain ⟨t, ht⟩ := eventually_lt (fun j t => V.held v t (.skip (a + j)))
+    (fun _ _ _ h1 h2 => hF.hmono _ _ _ _ h1 h2) (b - a) (fun j hj => h (a + j) (by omega) (by omega))
+  refine ⟨t, fun i h1 h2 => ?_⟩
+  have := ht (i - a) (by omega)
+  rwa [show a + (i - a) = i by omega] at this
+
+theorem ready_forward (hF : V.Fair) {u v : N} (hu : u ∈ X.nodes) (cu : X.correct u = true) (hv : v ∈ X.nodes)
+    (cv : X.correct v = true) {t w : Nat} {p : H} (hr : V.ReadyH u t w p) : ∃ t', V.ReadyH v t' w p := by
+  obtain ⟨hg, hl, hs⟩ := hr
+  obtain ⟨t1, h1⟩ : ∃ t1, p = X.genesis ∨ V.NfH v t1 (X.slotOf p) p := by
+    rcases hg with hg | hg
+    · exact ⟨0, Or.inl hg⟩
+    · obtain ⟨t1, h1⟩ := nf_forward hF hu cu hv cv hg; exact ⟨t1, Or.inr h1⟩
+  obtain ⟨t2, h2⟩ := skips_held hF (v := v) (a := X.slotOf p + 1) (b := w)
+    (fun i e1 e2 => hF.forward u hu cu t _ (hs i (by omega) e2) v hv cv)
+  exact ⟨max t1 t2, h1.imp id (fun h => h.mono hF (Nat.le_max_left _ _)), hl,
+    fun i e1 e2 => hF.hmono _ _ _ _ (h2 i (by omega) e2) (Nat.le_max_right _ _)⟩
 
 /-- Votes cast by every correct node, each meeting `ok`, are counted, some time, in every correct node's
 Pool, as more than four fifths of the stake. -/
@@ -229,6 +363,13 @@ theorem all_seen (hA : X.A1) (hF : V.Fair) {ok : Vote H → Prop}
   have := Net.st_correct hA
   exact ⟨t, X.correct, by omega, fun n hn c => ht n hn c⟩
 
+/-- So every correct node's Pool holds, some time, the certificate. -/
+theorem all_held (hA : X.A1) (hF : V.Fair) {c : Cert H} (hq : c.q = 3)
+    (h : ∀ n ∈ X.nodes, X.correct n = true → ∃ x u, (x, u) ∈ X.votes n ∧ c.ok x) :
+    ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.held w t c := fun w hw cw => by
+  obtain ⟨t, ht⟩ := all_seen hA hF h hw cw
+  exact ⟨t, hF.form w hw cw t c (by rw [hq]; exact ht)⟩
+
 /-- Some correct nodes' votes, from a set `U`, are all in `v`'s Pool, some time. -/
 theorem some_seen (hF : V.Fair) {U : N → Bool} {ok : Vote H → Prop}
     (h : ∀ n ∈ X.nodes, U n = true → X.correct n = true ∧ ∃ x u, (x, u) ∈ X.votes n ∧ ok x) {v : N}
@@ -243,19 +384,13 @@ theorem some_seen (hF : V.Fair) {U : N → Bool} {ok : Vote H → Prop}
     exact ⟨t, fun _ => ⟨x, ho, hok⟩⟩
   · exact ⟨0, fun c' => absurd c' hu⟩
 
-/-! ## Lemmas 37 and 38: a slot without many votes for one block is skipped -/
+/-! ## Lemmas 36 to 38: a slot without many votes for one block is skipped -/
 
-/-- Every correct node's Pool counts, some time, a skip certificate for `k`. -/
-def AllSkip (V : Live X) (k : Nat) : Prop :=
-  ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.Seen w t 3 (fun x => x = .skip k ∨ x = .skipFallback k)
-
-/-- Every correct node's Pool counts, some time, a notar-fallback certificate for `h` in slot `k`. -/
-def AllNf (V : Live X) (k : Nat) (h : H) : Prop :=
-  ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.Seen w t 3 (fun x => x = .notar k h ∨ x = .notarFallback k h)
-
-/-- **Lemma 36.** A correct node that set the timeout of a slot votes in it, to notarize or to skip. -/
+/-- **Lemma 36.** A correct node that set the timeout of a slot votes in it, to notarize or to skip,
+unless it holds a block final after it. -/
 theorem timeout_vote (hL : V.LCorrect) {v : N} (hv : v ∈ X.nodes) (cv : X.correct v = true) {s t : Nat}
-    (ht : V.timeout v s t) : ∃ x u, (x, u) ∈ X.votes v ∧ x.initial = true ∧ x.slot = s :=
+    (ht : V.timeout v s t) : (∃ x u, (x, u) ∈ X.votes v ∧ x.initial = true ∧ x.slot = s) ∨
+      ∃ b t', s < X.slotOf b ∧ V.FinH v t' b :=
   (hL v hv cv).tvote s t ht
 
 /-- **Lemma 37.** A correct node's finalization vote in a slot comes with correct nodes holding more than
@@ -268,86 +403,102 @@ theorem final_many (hA : X.A1) (hC : X.Correct) {v : N} (hv : v ∈ X.nodes) (cv
   obtain ⟨c, x, w, hx, _, rfl⟩ := hCm n hn hc'
   exact ⟨c, w, hx⟩
 
-/-- **Lemma 38.** If every correct node set the timeout of slot `s`, every correct node's Pool counts a
-skip certificate for `s`, or correct nodes holding more than two fifths of the stake voted to notarize one
-block in `s`. -/
+/-- **Lemma 38.** If every correct node set the timeout of slot `s`, and none holds a block final from `s`
+on, every correct node's Pool holds a skip certificate for `s`, or correct nodes holding more than two
+fifths of the stake voted to notarize one block in `s`. -/
 theorem skip_or_many (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) (s : Nat)
-    (hT : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v s t) :
+    (hT : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v s t)
+    (hnf : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < s) :
     V.AllSkip s ∨ ∃ h, Net.Many X s h := by
   classical
   by_cases hm : ∃ h, Net.Many X s h
   · exact Or.inr hm
-  refine Or.inl (fun w hw cw => all_seen hA hF (fun v hv cv => ?_) hw cw)
   -- every correct node votes in `s`
-  have hvote : ∀ n ∈ X.nodes, X.correct n = true → ∃ x u, (x, u) ∈ X.votes n ∧ x.initial = true ∧ x.slot = s :=
-    fun n hn cn => by obtain ⟨t, ht⟩ := hT n hn cn; exact timeout_vote hL hn cn ht
-  -- `v`'s Pool holds all of their votes in `s`, some time
-  obtain ⟨t1, ht1⟩ := some_seen hF (U := X.correct) (ok := fun x => x.initial = true ∧ x.slot = s)
-    (fun n hn cn => ⟨cn, by obtain ⟨x, u, hx, hi, hs⟩ := hvote n hn cn; exact ⟨x, u, hx, hi, hs⟩⟩) hv cv
-  obtain ⟨x0, u0, hx0, i0, s0⟩ := hvote v hv cv
-  have hvb : VotedBy (X := X) v s (max t1 (u0 + 1)) := ⟨x0, u0, hx0, by omega, i0, s0⟩
-  -- then, for every block `h0`, two fifths of the stake voted to skip, or for another block
-  have hsafe : ∀ h0, V.Seen v (max t1 (u0 + 1)) 2 (fun x => x = .skip s ∨ ∃ h, h ≠ h0 ∧ x = .notar s h) := by
-    intro h0
-    let B : N → Bool := fun n => X.correct n && decide (∃ u, (Vote.notar s h0, u) ∈ X.votes n)
-    let S : N → Bool := fun n => X.correct n && !decide (∃ u, (Vote.notar s h0, u) ∈ X.votes n)
-    have hB : 5 * X.st B ≤ 2 * X.total := by
-      refine Nat.le_of_not_lt (fun hlt => hm ⟨h0, B, hlt, fun n hn hb => ?_⟩)
-      simp only [B, Bool.and_eq_true, decide_eq_true_eq] at hb
-      exact hb
-    have hc1 := Net.st_correct hA
-    have hc2 := Net.st_cover (X := X) (T := X.correct) (A := S) (B := B) (fun n hn => by
-      by_cases e : ∃ u, (Vote.notar s h0, u) ∈ X.votes n <;> simp [S, B, hn, e])
-    refine ⟨S, by omega, fun n hn hsn => ?_⟩
-    simp only [S, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at hsn
-    obtain ⟨cn, hno⟩ := hsn
-    obtain ⟨x, ho, hi, hs⟩ := ht1 n hn cn
-    refine ⟨x, hF.mono _ _ _ _ _ ho (Nat.le_max_left _ _), ?_⟩
-    rcases Net.initial_cases hi hs with ⟨h, rfl⟩ | rfl
-    · refine Or.inr ⟨h, fun e => ?_, rfl⟩
-      subst e
-      obtain ⟨y, u, hy, _, e⟩ := hF.sound _ _ _ _ ho hn cn
-      subst e
-      exact hno ⟨u, hy⟩
-    · exact Or.inl rfl
-  rcases (hL v hv cv).sfire s _ hvb hsafe with ⟨u, hu | hu⟩ | ⟨u, hu⟩
-  · exact ⟨_, u, hu, Or.inl rfl⟩
-  · exact ⟨_, u, hu, Or.inr rfl⟩
-  · exact (hm (final_many hA hC hv cv hu)).elim
+  have hvote : ∀ n ∈ X.nodes, X.correct n = true → ∃ x u, (x, u) ∈ X.votes n ∧ x.initial = true ∧ x.slot = s := by
+    intro n hn cn
+    obtain ⟨t, ht⟩ := hT n hn cn
+    rcases timeout_vote hL hn cn ht with h | ⟨b, t', hlt, hb⟩
+    · exact h
+    · have := hnf n hn cn b t' hb; omega
+  have hall : ∀ v ∈ X.nodes, X.correct v = true → ∃ x u, (x, u) ∈ X.votes v ∧ (x = .skip s ∨ x = .skipFallback s) := by
+    intro v hv cv
+    -- `v`'s Pool holds all of their votes in `s`, some time
+    obtain ⟨t1, ht1⟩ := some_seen hF (U := X.correct) (ok := fun x => x.initial = true ∧ x.slot = s)
+      (fun n hn cn => ⟨cn, by obtain ⟨x, u, hx, hi, hs⟩ := hvote n hn cn; exact ⟨x, u, hx, hi, hs⟩⟩) hv cv
+    obtain ⟨x0, u0, hx0, i0, s0⟩ := hvote v hv cv
+    have hvb : VotedBy (X := X) v s (max t1 (u0 + 1)) := ⟨x0, u0, hx0, by omega, i0, s0⟩
+    -- then, for every block `h0`, two fifths of the stake voted to skip, or for another block
+    have hsafe : ∀ h0, V.Seen v (max t1 (u0 + 1)) 2 (fun x => x = .skip s ∨ ∃ h, h ≠ h0 ∧ x = .notar s h) := by
+      intro h0
+      let B : N → Bool := fun n => X.correct n && decide (∃ u, (Vote.notar s h0, u) ∈ X.votes n)
+      let S : N → Bool := fun n => X.correct n && !decide (∃ u, (Vote.notar s h0, u) ∈ X.votes n)
+      have hB : 5 * X.st B ≤ 2 * X.total := by
+        refine Nat.le_of_not_lt (fun hlt => hm ⟨h0, B, hlt, fun n hn hb => ?_⟩)
+        simp only [B, Bool.and_eq_true, decide_eq_true_eq] at hb
+        exact hb
+      have hc1 := Net.st_correct hA
+      have hc2 := Net.st_cover (X := X) (T := X.correct) (A := S) (B := B) (fun n hn => by
+        by_cases e : ∃ u, (Vote.notar s h0, u) ∈ X.votes n <;> simp [S, B, hn, e])
+      refine ⟨S, by omega, fun n hn hsn => ?_⟩
+      simp only [S, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at hsn
+      obtain ⟨cn, hno⟩ := hsn
+      obtain ⟨x, ho, hi, hs⟩ := ht1 n hn cn
+      refine ⟨x, hF.mono _ _ _ _ _ ho (Nat.le_max_left _ _), ?_⟩
+      rcases Net.initial_cases hi hs with ⟨h, rfl⟩ | rfl
+      · refine Or.inr ⟨h, fun e => ?_, rfl⟩
+        subst e
+        obtain ⟨y, u, hy, _, e⟩ := hF.sound _ _ _ _ ho hn cn
+        subst e
+        exact hno ⟨u, hy⟩
+      · exact Or.inl rfl
+    rcases (hL v hv cv).sfire s _ hvb hsafe with ⟨u, hu | hu⟩ | ⟨u, hu⟩ | ⟨b, t', hle, hb⟩
+    · exact ⟨_, u, hu, Or.inl rfl⟩
+    · exact ⟨_, u, hu, Or.inr rfl⟩
+    · exact (hm (final_many hA hC hv cv hu)).elim
+    · have := hnf v hv cv b t' hb; omega
+  exact Or.inl (all_held (c := .skip s) hA hF rfl hall)
 
 /-! ## Lemma 39: a block with many votes is certified -/
 
 /-- The step of Lemma 39: a block voted for by correct nodes holding more than two fifths of the stake,
-in a slot whose timeout every correct node set, whose parent each correct node's Pool certifies (unless
-the slot opens its window), gets a notar-fallback certificate in every correct node's Pool. -/
+in a slot whose timeout every correct node set (none holding a block final from it on), whose parent each
+correct node's Pool certifies (unless the slot opens its window), is certified in every correct node's
+Pool. -/
 theorem many_step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {s : Nat} {h : H}
-    (hT : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v s t) (hm : Net.Many X s h)
-    (hp : ∀ v ∈ X.nodes, X.correct v = true → X.first s = true ∨ ∃ t, V.Seen v t 3 (fun x =>
-      x = .notar (X.slotOf (X.parent h)) (X.parent h) ∨ x = .notarFallback (X.slotOf (X.parent h)) (X.parent h))) :
+    (hT : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v s t)
+    (hnf : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < s) (hm : Net.Many X s h)
+    (hp : ∀ v ∈ X.nodes, X.correct v = true → X.first s = true ∨ ∃ t, V.NfH v t (X.slotOf (X.parent h)) (X.parent h)) :
     V.AllNf s h := by
-  intro w hw cw
-  refine all_seen hA hF (fun v hv cv => ?_) hw cw
   obtain ⟨U, hU, hUm⟩ := hm
-  obtain ⟨t0, ht0⟩ := hT v hv cv
-  obtain ⟨x0, u0, hx0, i0, s0⟩ := timeout_vote hL hv cv ht0
-  obtain ⟨t1, ht1⟩ := some_seen hF (U := U) (ok := (· = Vote.notar s h))
-    (fun n hn hu => by obtain ⟨c, u, hx⟩ := hUm n hn hu; exact ⟨c, _, u, hx, rfl⟩) hv cv
-  obtain ⟨t2, hpar⟩ : ∃ t2, ∀ t, t2 ≤ t → X.first s = true ∨ V.Seen v t 3 (fun x =>
-      x = .notar (X.slotOf (X.parent h)) (X.parent h) ∨ x = .notarFallback (X.slotOf (X.parent h)) (X.parent h)) := by
-    rcases hp v hv cv with hf | ⟨t2, ht2⟩
-    · exact ⟨0, fun _ _ => Or.inl hf⟩
-    · exact ⟨t2, fun t ht => Or.inr (ht2.mono hF ht)⟩
-  have hs1 : V.Seen v (max t1 (max t2 (u0 + 1))) 2 (· = Vote.notar s h) :=
-    Seen.mono hF ⟨U, by omega, ht1⟩ (Nat.le_max_left _ _)
-  rcases (hL v hv cv).nfire s h (max t1 (max t2 (u0 + 1))) ⟨x0, u0, hx0, by omega, i0, s0⟩ (Or.inl hs1)
-      (hpar _ (by omega)) with ⟨u, hu | hu⟩ | ⟨u, hu⟩
-  · exact ⟨_, u, hu, Or.inl rfl⟩
-  · exact ⟨_, u, hu, Or.inr rfl⟩
-  · -- a finalization vote follows the node's own vote to notarize a notarized block: by Lemma 25, `h`
-    obtain ⟨h', u', _, hv', hc'⟩ := (hC v hv cv).final s u hu
-    have e := Net.many_notar hC hc' ⟨U, hU, hUm⟩
-    subst e
-    exact ⟨_, u', hv', Or.inl rfl⟩
+  have hall : ∀ v ∈ X.nodes, X.correct v = true →
+      ∃ x u, (x, u) ∈ X.votes v ∧ (x = .notar s h ∨ x = .notarFallback s h) := by
+    intro v hv cv
+    obtain ⟨t0, ht0⟩ := hT v hv cv
+    obtain ⟨x0, u0, hx0, i0, s0⟩ : ∃ x u, (x, u) ∈ X.votes v ∧ x.initial = true ∧ x.slot = s := by
+      rcases timeout_vote hL hv cv ht0 with h | ⟨b, t', hlt, hb⟩
+      · exact h
+      · have := hnf v hv cv b t' hb; omega
+    obtain ⟨t1, ht1⟩ := some_seen hF (U := U) (ok := (· = Vote.notar s h))
+      (fun n hn hu => by obtain ⟨c, u, hx⟩ := hUm n hn hu; exact ⟨c, _, u, hx, rfl⟩) hv cv
+    obtain ⟨t2, hpar⟩ : ∃ t2, ∀ t, t2 ≤ t → X.first s = true ∨ V.NfH v t (X.slotOf (X.parent h)) (X.parent h) := by
+      rcases hp v hv cv with hf | ⟨t2, ht2⟩
+      · exact ⟨0, fun _ _ => Or.inl hf⟩
+      · exact ⟨t2, fun t ht => Or.inr (ht2.mono hF ht)⟩
+    have hs1 : V.Seen v (max t1 (max t2 (u0 + 1))) 2 (· = Vote.notar s h) :=
+      Seen.mono hF ⟨U, by omega, ht1⟩ (Nat.le_max_left _ _)
+    rcases (hL v hv cv).nfire s h (max t1 (max t2 (u0 + 1))) ⟨x0, u0, hx0, by omega, i0, s0⟩ (Or.inl hs1)
+        (hpar _ (by omega)) with ⟨u, hu | hu⟩ | ⟨u, hu⟩ | ⟨b, t', hle, hb⟩
+    · exact ⟨_, u, hu, Or.inl rfl⟩
+    · exact ⟨_, u, hu, Or.inr rfl⟩
+    · -- a finalization vote follows the node's own vote to notarize a notarized block: by Lemma 25, `h`
+      obtain ⟨h', u', _, hv', hc'⟩ := (hC v hv cv).final s u hu
+      have e := Net.many_notar hC hc' ⟨U, hU, hUm⟩
+      subst e
+      exact ⟨_, u', hv', Or.inl rfl⟩
+    · have := hnf v hv cv b t' hb; omega
+  intro w hw cw
+  obtain ⟨t, ht⟩ := all_held (c := .nf s h) hA hF rfl hall w hw cw
+  exact ⟨t, Or.inr (Or.inl ht)⟩
 
 theorem many_slot (hC : X.Correct) {s : Nat} {h : H} (hm : Net.Many X s h) : X.slotOf h = s := by
   obtain ⟨U, hU, hUm⟩ := hm
@@ -355,71 +506,64 @@ theorem many_slot (hC : X.Correct) {s : Nat} {h : H} (hm : Net.Many X s h) : X.s
   obtain ⟨c, u, hx⟩ := hUm n hn hu
   exact (hC n hn c).notarSlot s h u hx
 
-/-- **Lemma 39.** In a window whose slots' timeouts every correct node set, a block voted for by correct
-nodes holding more than two fifths of the stake gets a notar-fallback certificate in every correct node's
-Pool. By induction from the window's first slot: the nodes that voted for a block past it voted for its
-parent in the slot before (Lemma 30). -/
-theorem many_nf (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {ws : Nat}
-    (hws : X.first ws = true)
-    (hT : ∀ k, X.wstart k = ws → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t) :
-    ∀ d (h : H), X.wstart (ws + d) = ws → Net.Many X (ws + d) h → V.AllNf (ws + d) h := by
+/-- Lemma 30's step: the nodes that voted for a block past its window's first slot voted for its parent
+in the slot before. -/
+theorem many_parent (hC : X.Correct) {k : Nat} {h : H} (hm : Net.Many X k h) (hf : X.first k = false) :
+    Net.Many X (k - 1) (X.parent h) ∧ X.slotOf (X.parent h) = k - 1 := by
+  obtain ⟨U, hU, hUm⟩ := hm
+  have hm' : Net.Many X (k - 1) (X.parent h) := ⟨U, hU, fun n hn hu => by
+    obtain ⟨c, u, hx⟩ := hUm n hn hu
+    obtain ⟨u', hx'⟩ := (hC n hn c).chain _ h u hx hf
+    exact ⟨c, u', hx'⟩⟩
+  exact ⟨hm', many_slot hC hm'⟩
+
+/-- The slots `e` up to `K - 1` of one window, `K` opening the next, as the proof of Lemmas 39 to 41 needs
+them: every correct node set the timeout of each, none holds a block final from `e` on, a block voted for
+by many in `e` is in `e`'s window's first slot or has its parent certified at every correct node, and if
+every slot is skipped some block is ready for `K` at every correct node. -/
+structure Stage (V : Live X) (e K : Nat) : Prop where
+  cov : ∀ k, e ≤ k → k < K → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t
+  nofin : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < e
+  win : ∀ k, e < k → k < K → X.first k = false
+  base : ∀ h, Net.Many X e h → X.first e = true ∨ V.AllNf (X.slotOf (X.parent h)) (X.parent h)
+  ready : (∀ k, e ≤ k → k < K → V.AllSkip k) → ∃ p, ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.ReadyH v t K p
+
+/-- **Lemma 39.** On a stage, a block voted for by correct nodes holding more than two fifths of the stake
+is certified in every correct node's Pool. By induction from the stage's first slot: the nodes that voted
+for a block past it voted for its parent in the slot before (Lemma 30). -/
+theorem stage_nf (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {e K : Nat} (hS : Stage V e K) :
+    ∀ d (h : H), e + d < K → Net.Many X (e + d) h → V.AllNf (e + d) h := by
   intro d
   induction d with
-  | zero => exact fun h hw hm => many_step hA hC hF hL (hT _ hw) hm (fun _ _ _ => Or.inl hws)
+  | zero =>
+    intro h hk hm
+    refine many_step hA hC hF hL (hS.cov _ (by omega) hk)
+      (fun v hv cv b t hb => by have := hS.nofin v hv cv b t hb; omega) hm (fun v hv cv => ?_)
+    rcases hS.base h hm with hf | hn
+    · exact Or.inl hf
+    · exact Or.inr (hn v hv cv)
   | succ d ih =>
-    intro h hw hm
-    have hw1 : X.wstart (ws + d + 1) = ws := hw
-    have hf : X.first (ws + d + 1) = false := by
-      cases e : X.first (ws + d + 1)
-      · rfl
-      · rw [Net.wstart_first e] at hw1; omega
-    have hw' : X.wstart (ws + d) = ws := by rw [← Net.wstart_succ hf]; exact hw1
-    -- the voters for `h` voted for its parent in the slot before
-    obtain ⟨U, hU, hUm⟩ := hm
-    have hmp : Net.Many X (ws + d) (X.parent h) := by
-      refine ⟨U, hU, fun n hn hu => ?_⟩
-      obtain ⟨c, u, hx⟩ := hUm n hn hu
-      obtain ⟨u', hx'⟩ := (hC n hn c).chain _ h u hx hf
-      exact ⟨c, u', by simpa using hx'⟩
-    have hsl := many_slot hC hmp
-    refine many_step hA hC hF hL (hT _ hw) ⟨U, hU, hUm⟩ (fun v hv cv => Or.inr ?_)
-    rw [hsl]
-    exact ih (X.parent h) hw' hmp v hv cv
+    intro h hk hm
+    have hf : X.first (e + (d + 1)) = false := hS.win _ (by omega) hk
+    obtain ⟨hmp, hsl⟩ := many_parent hC hm hf
+    have e1 : e + (d + 1) - 1 = e + d := by omega
+    rw [e1] at hmp hsl
+    have ih' := ih (X.parent h) (by omega) hmp
+    refine many_step hA hC hF hL (hS.cov _ (by omega) hk)
+      (fun v hv cv b t hb => by have := hS.nofin v hv cv b t hb; omega) hm (fun v hv cv => Or.inr ?_)
+    rw [hsl]; exact ih' v hv cv
 
-/-! ## Lemmas 40 and 41: every window is followed by a ready one -/
+/-! ## Lemmas 40 and 41: the next window becomes ready -/
 
-/-- The slots of the window opening at `ws`, up to the slot before the next window `sp`. -/
-theorem in_window {ws sp : Nat} (hws : X.first ws = true) (hwin : X.wstart (sp - 1) = ws) {j : Nat}
-    (h1 : ws ≤ j) (h2 : j < sp) : X.wstart j = ws := by
-  obtain ⟨g1, g2⟩ := Net.wstart_ge hws j h1
-  have g3 := Net.wstart_le (X := X) j
-  refine Nat.le_antisymm (Nat.le_of_not_lt (fun hlt => ?_)) g1
-  have := Net.wstart_none (X := X) (sp - 1) (X.wstart j) (by omega) (by omega)
-  rw [this] at g2; cases g2
-
-/-- **Lemma 40.** In a window whose slots' timeouts every correct node set, each slot gets, in every
-correct node's Pool, a skip certificate, or a notar-fallback certificate for a block of the slot. -/
-theorem window_cert (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {ws : Nat}
-    (hws : X.first ws = true)
-    (hT : ∀ k, X.wstart k = ws → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t)
-    {k : Nat} (hk : ws ≤ k) (hkw : X.wstart k = ws) :
-    V.AllSkip k ∨ ∃ h, X.slotOf h = k ∧ V.AllNf k h := by
-  rcases skip_or_many hA hC hF hL k (hT k hkw) with hs | ⟨h, hm⟩
+/-- **Lemma 40.** On a stage, each slot gets, in every correct node's Pool, a skip certificate, or a
+certificate for a block of the slot. -/
+theorem stage_cert (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {e K : Nat} (hS : Stage V e K)
+    {k : Nat} (h1 : e ≤ k) (h2 : k < K) : V.AllSkip k ∨ ∃ h, X.slotOf h = k ∧ V.AllNf k h := by
+  rcases skip_or_many hA hC hF hL k (hS.cov k h1 h2)
+      (fun v hv cv b t hb => by have := hS.nofin v hv cv b t hb; omega) with hs | ⟨h, hm⟩
   · exact Or.inl hs
-  · obtain ⟨d, rfl⟩ : ∃ d, k = ws + d := ⟨k - ws, by omega⟩
-    exact Or.inr ⟨h, many_slot hC hm, many_nf hA hC hF hL hws hT d h hkw hm⟩
-
-theorem eventually_lt (P : Nat → Nat → Prop) (hm : ∀ i t t', P i t → t ≤ t' → P i t') :
-    ∀ n, (∀ i, i < n → ∃ t, P i t) → ∃ t, ∀ i, i < n → P i t
-  | 0, _ => ⟨0, fun i h => absurd h (Nat.not_lt_zero _)⟩
-  | n + 1, h => by
-    obtain ⟨t1, h1⟩ := eventually_lt P hm n (fun i hi => h i (by omega))
-    obtain ⟨t2, h2⟩ := h n (by omega)
-    refine ⟨max t1 t2, fun i hi => ?_⟩
-    rcases Nat.lt_or_ge i n with e | e
-    · exact hm _ _ _ (h1 i e) (Nat.le_max_left _ _)
-    · have : i = n := by omega
-      subst this; exact hm _ _ _ h2 (Nat.le_max_right _ _)
+  · obtain ⟨d, rfl⟩ : ∃ d, k = e + d := ⟨k - e, by omega⟩
+    exact Or.inr ⟨h, many_slot hC hm, stage_nf hA hC hF hL hS d h h2 hm⟩
 
 /-- Below `b`, from `a`: `P` holds everywhere, or there is a highest slot it fails at. -/
 theorem highest (P : Nat → Prop) (a : Nat) :
@@ -445,103 +589,255 @@ theorem highest (P : Nat → Prop) (a : Nat) :
           subst this; exact hb
       · exact Or.inr ⟨b, by omega, by omega, hb, fun k' e1 e2 => by omega⟩
 
-/-- Skip certificates for the slots `a` up to `b`, each some time in `v`'s Pool, are all in it some time. -/
-theorem skips_seen (hF : V.Fair) {v : N} {a b : Nat}
-    (h : ∀ i, a ≤ i → i < b → ∃ t, V.Seen v t 3 (fun x => x = .skip i ∨ x = .skipFallback i)) :
-    ∃ t, ∀ i, a ≤ i → i < b → V.Seen v t 3 (fun x => x = .skip i ∨ x = .skipFallback i) := by
-  obtain ⟨t, ht⟩ := eventually_lt (fun j t => V.Seen v t 3 (fun x => x = .skip (a + j) ∨ x = .skipFallback (a + j)))
-    (fun _ _ _ h1 h2 => h1.mono hF h2) (b - a) (fun j hj => h (a + j) (by omega) (by omega))
-  refine ⟨t, fun i h1 h2 => ?_⟩
-  have := ht (i - a) (by omega)
-  rwa [show a + (i - a) = i by omega] at this
-
-/-- **Lemma 41.** If every correct node set the timeouts of a window's slots, every correct node sets the
-timeouts of the next window's: every correct node's Pool shows a parent ready for its first slot. -/
-theorem next_window (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {ws sp : Nat}
-    (hws : X.first ws = true) (hsp : X.first sp = true) (hlt : ws < sp) (hwin : X.wstart (sp - 1) = ws)
-    (hT : ∀ k, X.wstart k = ws → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t) :
-    ∀ k, X.wstart k = sp → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t := by
-  intro k hk v hv cv
-  suffices hr : ∃ p t, V.ReadySeen v t sp p by
-    obtain ⟨p, t, hr⟩ := hr
-    exact (hL v hv cv).ready sp p t hsp hr k hk
-  rcases highest V.AllSkip ws sp with hall | ⟨k0, h1, h2, hbad, habove⟩
-  · -- (i) every slot of the window is skipped: the parent the window opened on is ready for the next
-    obtain ⟨t0, ht0⟩ := hT ws (Net.wstart_first hws) v hv cv
-    obtain ⟨w, p, t', hw1, hw2, hr⟩ := (hL v hv cv).readyOf ws t0 ht0
-    rw [Net.wstart_first hws] at hw1
-    have e : w = ws := by omega
-    subst e
-    obtain ⟨T, hTs⟩ := skips_seen hF (v := v) (a := w) (b := sp) (fun i e1 e2 => hall i e1 e2 v hv cv)
-    rcases hr with ⟨hg, hl, hs⟩ | ⟨b, hfin, _, hle, hsk⟩
-    · refine ⟨p, max t' T, hg.imp id (fun h => h.mono hF (Nat.le_max_left _ _)), by omega, fun i e1 e2 => ?_⟩
-      rcases Nat.lt_or_ge i w with e | e
-      · exact (hs i e1 e).mono hF (Nat.le_max_left _ _)
-      · exact (hTs i e e2).mono hF (Nat.le_max_right _ _)
-    · -- a block finalized in a slot up to the window's first, with every slot from it skipped: none
-      exfalso
-      rcases Nat.lt_or_ge (X.slotOf b) w with e | e
-      · exact Net.fin_skip hA hC hfin (hsk _ (Nat.le_refl _) e)
-      · have e' : X.slotOf b = w := by omega
-        obtain ⟨t3, h3⟩ := hall w (Nat.le_refl _) hlt v hv cv
-        exact Net.fin_skip hA hC hfin (by rw [e']; exact h3.backed hF)
-  · -- (ii) the highest slot of the window not skipped has a notar-fallback certificate
-    rcases window_cert hA hC hF hL hws hT h1 (in_window hws hwin h1 h2) with hs | ⟨h, hsl, hn⟩
+/-- **Lemma 41.** On a stage, every correct node's Pool shows, some time, a block ready for `K`: the
+highest slot of the stage not skipped has a certified block, or, every slot being skipped, the stage's
+own. -/
+theorem stage_ready (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {e K : Nat} (hS : Stage V e K) :
+    ∃ p, ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.ReadyH v t K p := by
+  rcases highest V.AllSkip e K with hall | ⟨k0, h1, h2, hbad, habove⟩
+  · exact hS.ready hall
+  · rcases stage_cert hA hC hF hL hS h1 h2 with hs | ⟨h, hsl, hn⟩
     · exact absurd hs hbad
-    · obtain ⟨t0, ht0⟩ := hn v hv cv
-      obtain ⟨T, hTs⟩ := skips_seen hF (v := v) (a := k0 + 1) (b := sp)
-        (fun i e1 e2 => habove i (by omega) e2 v hv cv)
-      refine ⟨h, max t0 T, Or.inr ?_, by omega, fun i e1 e2 => ?_⟩
+    · refine ⟨h, fun v hv cv => ?_⟩
+      obtain ⟨t0, ht0⟩ := hn v hv cv
+      obtain ⟨T, hT⟩ := skips_held hF (v := v) (a := k0 + 1) (b := K) (fun i e1 e2 => habove i (by omega) e2 v hv cv)
+      refine ⟨max t0 T, Or.inr ?_, by omega, fun i e1 e2 => ?_⟩
       · rw [hsl]; exact ht0.mono hF (Nat.le_max_left _ _)
-      · exact (hTs i (by omega) e2).mono hF (Nat.le_max_right _ _)
+      · exact hF.hmono _ _ _ _ (hT i (by omega) e2) (Nat.le_max_right _ _)
 
-/-! ## Lemma 42: every correct node sets the timeouts of every slot -/
+/-! ## Lemma 42: every correct node keeps going -/
 
-/-- **Lemma 42.** If every correct node set the timeouts of a window's slots, every correct node sets the
-timeout of every slot from it on. By induction over the windows, from Lemma 41. -/
-theorem all_timeouts (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {w0 : Nat}
-    (h0 : X.first w0 = true)
-    (hbase : ∀ k, X.wstart k = w0 → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t) :
-    ∀ k, w0 ≤ k → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t := by
-  have win : ∀ n ws, ws ≤ n → w0 ≤ ws → X.first ws = true →
-      ∀ k, X.wstart k = ws → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t := by
+theorem covers_reach {v : N} {w k : Nat} (hc : V.Covers v w) (h1 : X.wstart k = X.wstart w) (h2 : w ≤ k) :
+    V.Reach v k := by
+  rcases hc k h1 h2 with ⟨t, ht⟩ | ⟨b, t, hk, hb⟩
+  · exact Or.inl ⟨k, t, Nat.le_refl _, ht⟩
+  · exact Or.inr ⟨b, t, hk, hb⟩
+
+theorem reach_mono {v : N} {K K' : Nat} (h : V.Reach v K) (hK : K' ≤ K) : V.Reach v K' := by
+  rcases h with ⟨k, t, hk, ht⟩ | ⟨b, t, hk, hb⟩
+  · exact Or.inl ⟨k, t, by omega, ht⟩
+  · exact Or.inr ⟨b, t, by omega, hb⟩
+
+/-- Corollary 35, with what follows: a timeout comes with the rest of the window from where it was found
+ready, or with a timeout in a later window. -/
+theorem timeout_covers {v : N} (hl : V.LHonest v) {s t : Nat} (ht : V.timeout v s t) :
+    (∃ w, X.wstart s ≤ w ∧ w ≤ s ∧ V.Covers v w) ∨ ∃ k t', X.wstart s < X.wstart k ∧ V.timeout v k t' := by
+  obtain ⟨w, t', h1, h2, hr⟩ := hl.readyOf s t ht
+  rcases hr with ⟨_, hf, p, hp⟩ | ⟨b, hb, hfin⟩ | hg
+  · exact Or.inl ⟨w, h1, h2, hl.ready w p t' hf hp⟩
+  · rcases hl.final b t' hfin with hc | ⟨k, t'', hk, hto⟩
+    · rw [hb] at hc; exact Or.inl ⟨w, h1, h2, hc⟩
+    · refine Or.inr ⟨k, t'', ?_, hto⟩
+      rw [← Net.wstart_between h1 h2, ← hb]; exact hk
+  · subst hg; exact Or.inl ⟨_, h1, h2, hl.start⟩
+
+/-- Where one correct node gets to, every correct node gets to: the certificates it went on are forwarded. -/
+theorem reach_spread (hF : V.Fair) (hL : V.LCorrect) {u v : N} (hu : u ∈ X.nodes) (cu : X.correct u = true)
+    (hv : v ∈ X.nodes) (cv : X.correct v = true) {K : Nat} (h : V.Reach u K) : V.Reach v K := by
+  rcases h with ⟨k, t, hk, ht⟩ | ⟨b, t, hk, hb⟩
+  · obtain ⟨w, t', h1, h2, hr⟩ := (hL u hu cu).readyOf k t ht
+    have hl := hL v hv cv
+    have hw : X.wstart w = X.wstart k := Net.wstart_between h1 h2
+    refine reach_mono (K' := K) ?_ hk
+    rcases hr with ⟨_, hf, p, hp⟩ | ⟨b, hb, hfin⟩ | hg
+    · obtain ⟨t'', hp'⟩ := ready_forward hF hu cu hv cv hp
+      exact covers_reach (hl.ready w p t'' hf hp') hw.symm h2
+    · obtain ⟨t'', hfin'⟩ := fin_forward hF hu cu hv cv hfin
+      rcases hl.final b t'' hfin' with hc | ⟨k', t3, hk', hto⟩
+      · rw [hb] at hc; exact covers_reach hc hw.symm h2
+      · refine Or.inl ⟨k', t3, ?_, hto⟩
+        rw [hb, hw] at hk'
+        exact Nat.le_of_lt (Net.lt_of_wstart_lt hk')
+    · subst hg; exact covers_reach hl.start hw.symm h2
+  · obtain ⟨t', hb'⟩ := fin_forward hF hu cu hv cv hb
+    exact Or.inr ⟨b, t', hk, hb'⟩
+
+/-- The step of Lemma 42: if every correct node gets to slot `K - 1`, every correct node gets to `K`. -/
+theorem step (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) {K : Nat}
+    (hK : X.slotOf X.genesis + 1 < K) (hprev : ∀ u ∈ X.nodes, X.correct u = true → V.Reach u (K - 1))
+    {v0 : N} (hv0 : v0 ∈ X.nodes) (cv0 : X.correct v0 = true) : V.Reach v0 K := by
+  classical
+  refine Classical.byContradiction (fun hno => ?_)
+  -- no correct node gets to `K`
+  have none : ∀ u ∈ X.nodes, X.correct u = true → ¬ V.Reach u K :=
+    fun u hu cu hr => hno (reach_spread hF hL hu cu hv0 cv0 hr)
+  have finK : ∀ u ∈ X.nodes, X.correct u = true → ∀ b t, V.FinH u t b → X.slotOf b < K :=
+    fun u hu cu b t hb => Nat.lt_of_not_le (fun h => none u hu cu (Or.inr ⟨b, t, h, hb⟩))
+  have toK : ∀ u ∈ X.nodes, X.correct u = true → ∀ k t, V.timeout u k t → k < K :=
+    fun u hu cu k t ht => Nat.lt_of_not_le (fun h => none u hu cu (Or.inl ⟨k, t, h, ht⟩))
+  have hl0 := hL v0 hv0 cv0
+  -- `K` opens a window: else what got `v0` to `K - 1` would get it to `K`
+  have hfirst : X.first K = true := by
+    cases e : X.first K
+    · exfalso
+      have hsame : X.wstart K = X.wstart (K - 1) := by
+        have := Net.wstart_succ (X := X) (k := K - 1) (by rw [show K - 1 + 1 = K by omega]; exact e)
+        rwa [show K - 1 + 1 = K by omega] at this
+      have cov_to : ∀ w, X.wstart (K - 1) ≤ w → w ≤ K - 1 → V.Covers v0 w → False := fun w h1 h2 hc =>
+        hno (covers_reach hc (by rw [hsame, Net.wstart_between h1 h2]) (by omega))
+      have later : ∀ k t, X.wstart (K - 1) < X.wstart k → V.timeout v0 k t → False := fun k t hk ht => by
+        have := Net.lt_of_wstart_lt hk
+        have := toK v0 hv0 cv0 k t ht
+        omega
+      rcases hprev v0 hv0 cv0 with ⟨k, t, hk, ht⟩ | ⟨b, t, hk, hb⟩
+      · have hk' : k = K - 1 := by have := toK v0 hv0 cv0 k t ht; omega
+        subst hk'
+        rcases timeout_covers hl0 ht with ⟨w, h1, h2, hc⟩ | ⟨k', t', hk', ht'⟩
+        · exact cov_to w h1 h2 hc
+        · exact later k' t' hk' ht'
+      · have hb' : X.slotOf b = K - 1 := by have := finK v0 hv0 cv0 b t hb; omega
+        rcases hl0.final b t hb with hc | ⟨k', t', hk', ht'⟩
+        · rw [hb'] at hc; exact cov_to _ (Net.wstart_le _) (Nat.le_refl _) hc
+        · rw [hb'] at hk'; exact later k' t' hk' ht'
+    · rfl
+  -- the window before `K`
+  obtain ⟨ws, hws⟩ : ∃ ws, X.wstart (K - 1) = ws := ⟨_, rfl⟩
+  have hwsK : ws ≤ K - 1 := by rw [← hws]; exact Net.wstart_le _
+  have inW : ∀ j, ws ≤ j → j ≤ K - 1 → X.wstart j = ws := fun j h1 h2 => by
+    rw [← hws]; exact Net.wstart_between (by rw [hws]; exact h1) h2
+  have winF : ∀ e k, ws ≤ e → e < k → k < K → X.first k = false := fun e k h1 h2 h3 => by
+    cases hf : X.first k
+    · rfl
+    · have := inW k (by omega) (by omega); rw [Net.wstart_first hf] at this; omega
+  -- a stage up to `K` makes a block ready for it at `v0`: a contradiction
+  have finish : ∀ e, Stage V e K → False := fun e hS => by
+    obtain ⟨p, hp⟩ := stage_ready hA hC hF hL hS
+    obtain ⟨t, ht⟩ := hp v0 hv0 cv0
+    exact hno (covers_reach (hl0.ready K p t hfirst ht) rfl (Nat.le_refl _))
+  by_cases hI : ∃ u ∈ X.nodes, X.correct u = true ∧ ∃ b t, V.FinH u t b ∧ ws ≤ X.slotOf b
+  · -- (i) a block of the window is final: the stage is from the highest one on
+    let P : Nat → Prop := fun m => ¬ ∃ u ∈ X.nodes, X.correct u = true ∧ ∃ b t, V.FinH u t b ∧ X.slotOf b = m
+    rcases highest P ws K with hall | ⟨m, h1, h2, hm, habove⟩
+    · obtain ⟨u, hu, cu, b, t, hb, hle⟩ := hI
+      exact hall (X.slotOf b) hle (finK u hu cu b t hb) ⟨u, hu, cu, b, t, hb, rfl⟩
+    · obtain ⟨u1, hu1, cu1, bs, t1, hbs, hsl⟩ := Classical.not_not.mp hm
+      have nofin : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < m + 1 := by
+        intro v hv cv b t hb
+        refine Nat.lt_of_not_le (fun hle => ?_)
+        have hlt := finK v hv cv b t hb
+        exact habove (X.slotOf b) (by omega) hlt ⟨v, hv, cv, b, t, hb, rfl⟩
+      have allfin : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.FinH v t bs :=
+        fun v hv cv => fin_forward hF hu1 cu1 hv cv hbs
+      have hfinal : X.Finalized t1 (X.slotOf bs) bs := FinH.sure hF hu1 cu1 hbs
+      have cov : ∀ k, m + 1 ≤ k → k < K → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t := by
+        intro k hk1 hk2 v hv cv
+        obtain ⟨t, ht⟩ := allfin v hv cv
+        rcases (hL v hv cv).final bs t ht with hc | ⟨k', t', hk', ht'⟩
+        · rcases hc k (by rw [hsl, inW k (by omega) (by omega), inW m h1 (by omega)]) (by omega) with h | ⟨b, t'', hb1, hb2⟩
+          · exact h
+          · have := nofin v hv cv b t'' hb2; omega
+        · exfalso
+          rw [hsl, inW m h1 (by omega)] at hk'
+          have h3 := toK v hv cv k' t' ht'
+          have h4 : X.wstart k' ≤ ws := by rw [← hws]; exact Net.wstart_mono _ (by omega)
+          omega
+      have base : ∀ h, Net.Many X (m + 1) h →
+          X.first (m + 1) = true ∨ V.AllNf (X.slotOf (X.parent h)) (X.parent h) := by
+        intro h hmh
+        cases hf : X.first (m + 1)
+        · right
+          obtain ⟨hmp, _⟩ := many_parent hC hmh hf
+          rw [show m + 1 - 1 = m by omega, ← hsl] at hmp
+          have e := Net.fin_many hC hfinal hmp
+          rw [e]
+          intro w hw cw
+          obtain ⟨t, ht⟩ := allfin w hw cw
+          exact ⟨t, ht.nf⟩
+        · exact Or.inl rfl
+      have ready : (∀ k, m + 1 ≤ k → k < K → V.AllSkip k) →
+          ∃ p, ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.ReadyH v t K p := by
+        intro hsk
+        refine ⟨bs, fun v hv cv => ?_⟩
+        obtain ⟨t, ht⟩ := allfin v hv cv
+        obtain ⟨T, hT⟩ := skips_held hF (v := v) (a := m + 1) (b := K) (fun i e1 e2 => hsk i e1 e2 v hv cv)
+        exact ⟨max t T, Or.inr ((ht.mono hF (Nat.le_max_left _ _)).nf), by omega,
+          fun i e1 e2 => hF.hmono _ _ _ _ (hT i (by omega) e2) (Nat.le_max_right _ _)⟩
+      exact finish (m + 1) ⟨cov, nofin, fun k e1 e2 => winF (m + 1) k (by omega) e1 e2, base, ready⟩
+  · -- (ii) no block of the window, nor after, is final
+    have nofinW : ∀ v ∈ X.nodes, X.correct v = true → ∀ b t, V.FinH v t b → X.slotOf b < ws :=
+      fun v hv cv b t hb => Nat.lt_of_not_le (fun h => hI ⟨v, hv, cv, b, t, hb, h⟩)
+    obtain ⟨t0, ht0⟩ : ∃ t, V.timeout v0 (K - 1) t := by
+      rcases hprev v0 hv0 cv0 with ⟨k, t, hk, ht⟩ | ⟨b, t, hk, hb⟩
+      · have : k = K - 1 := by have := toK v0 hv0 cv0 k t ht; omega
+        subst this; exact ⟨t, ht⟩
+      · exfalso; have := nofinW v0 hv0 cv0 b t hb; omega
+    obtain ⟨w, t', h1, h2, hr⟩ := hl0.readyOf (K - 1) t0 ht0
+    rw [hws] at h1
+    rcases hr with ⟨hw, hf, p, hp⟩ | ⟨b, hb, hfin⟩ | hg
+    · -- the window was found ready at its first slot: the stage is the window
+      rw [hws] at hw
+      rw [hw] at hf hp
+      have allready : ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.ReadyH v t ws p :=
+        fun v hv cv => ready_forward hF hv0 cv0 hv cv hp
+      have cov : ∀ k, ws ≤ k → k < K → ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.timeout v k t := by
+        intro k hk1 hk2 v hv cv
+        obtain ⟨t, ht⟩ := allready v hv cv
+        rcases (hL v hv cv).ready ws p t hf ht k (by rw [inW k hk1 (by omega), Net.wstart_first hf]) hk1 with
+          h | ⟨b, t'', hb1, hb2⟩
+        · exact h
+        · have := nofinW v hv cv b t'' hb2; omega
+      have ready : (∀ k, ws ≤ k → k < K → V.AllSkip k) →
+          ∃ p, ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.ReadyH v t K p := by
+        intro hsk
+        refine ⟨p, fun v hv cv => ?_⟩
+        obtain ⟨t, hg, hl, hs⟩ := allready v hv cv
+        obtain ⟨T, hT⟩ := skips_held hF (v := v) (a := ws) (b := K) (fun i e1 e2 => hsk i e1 e2 v hv cv)
+        refine ⟨max t T, hg.imp id (fun h => h.mono hF (Nat.le_max_left _ _)), by omega, fun i e1 e2 => ?_⟩
+        rcases Nat.lt_or_ge i ws with e | e
+        · exact hF.hmono _ _ _ _ (hs i e1 e) (Nat.le_max_left _ _)
+        · exact hF.hmono _ _ _ _ (hT i e e2) (Nat.le_max_right _ _)
+      exact finish ws ⟨cov, nofinW, fun k e1 e2 => winF ws k (Nat.le_refl _) e1 e2, fun _ _ => Or.inl hf, ready⟩
+    · exfalso; have := nofinW v0 hv0 cv0 b t' hfin; omega
+    · -- the first window, from the genesis block: the stage is from the slot after it
+      have hg1 : ws ≤ X.slotOf X.genesis + 1 := hg ▸ h1
+      have hg2 : X.slotOf X.genesis + 1 ≤ K - 1 := hg ▸ h2
+      have cov : ∀ k, X.slotOf X.genesis + 1 ≤ k → k < K → ∀ v ∈ X.nodes, X.correct v = true →
+          ∃ t, V.timeout v k t := by
+        intro k hk1 hk2 v hv cv
+        rcases (hL v hv cv).start k (by rw [inW k (by omega) (by omega), inW _ hg1 hg2]) hk1 with h | ⟨b, t'', hb1, hb2⟩
+        · exact h
+        · have := nofinW v hv cv b t'' hb2; omega
+      have base : ∀ h, Net.Many X (X.slotOf X.genesis + 1) h →
+          X.first (X.slotOf X.genesis + 1) = true ∨ V.AllNf (X.slotOf (X.parent h)) (X.parent h) := by
+        intro h hmh
+        cases hf : X.first (X.slotOf X.genesis + 1)
+        · -- no vote to notarize builds on a vote in the genesis block's slot
+          exfalso
+          obtain ⟨hmp, _⟩ := many_parent hC hmh hf
+          obtain ⟨U, hU, hUm⟩ := hmp
+          obtain ⟨n, hn, hu⟩ := X.sum_pos _ (show 0 < X.st U by omega)
+          obtain ⟨c, u, hx⟩ := hUm n hn hu
+          have := (hC n hn c).above _ _ _ hx
+          omega
+        · exact Or.inl rfl
+      have ready : (∀ k, X.slotOf X.genesis + 1 ≤ k → k < K → V.AllSkip k) →
+          ∃ p, ∀ v ∈ X.nodes, X.correct v = true → ∃ t, V.ReadyH v t K p := by
+        intro hsk
+        refine ⟨X.genesis, fun v hv cv => ?_⟩
+        obtain ⟨T, hT⟩ := skips_held hF (v := v) (a := X.slotOf X.genesis + 1) (b := K)
+          (fun i e1 e2 => hsk i e1 e2 v hv cv)
+        exact ⟨T, Or.inl rfl, by omega, fun i e1 e2 => hT i (by omega) e2⟩
+      exact finish _ ⟨cov, fun v hv cv b t hb => by have := nofinW v hv cv b t hb; omega,
+        fun k e1 e2 => winF _ k hg1 e1 e2, base, ready⟩
+
+/-- **Lemma 42**, for nodes that may move on past a final block: every correct node gets to every slot.
+It sets the timeout of a slot from there on, or holds a block final from there on. -/
+theorem keeps_going (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect) :
+    ∀ K, ∀ v ∈ X.nodes, X.correct v = true → V.Reach v K := by
+  have base : ∀ K, K ≤ X.slotOf X.genesis + 1 → ∀ v ∈ X.nodes, X.correct v = true → V.Reach v K :=
+    fun K hK v hv cv => reach_mono (covers_reach (hL v hv cv).start rfl (Nat.le_refl _)) hK
+  have : ∀ n K, K ≤ n → ∀ v ∈ X.nodes, X.correct v = true → V.Reach v K := by
     intro n
     induction n with
-    | zero =>
-      intro ws hn hle _
-      have e : ws = w0 := by omega
-      subst e; exact hbase
+    | zero => intro K hK; exact base K (by omega)
     | succ n ih =>
-      intro ws hn hle hf
-      rcases Nat.eq_or_lt_of_le hle with e | hlt
-      · subst e; exact hbase
-      · obtain ⟨g1, g2⟩ := Net.wstart_ge h0 (ws - 1) (by omega)
-        have g3 := Net.wstart_le (X := X) (ws - 1)
-        exact next_window hA hC hF hL g2 hf (by omega) rfl (ih _ (by omega) g1 g2)
-  intro k hk
-  obtain ⟨g1, g2⟩ := Net.wstart_ge h0 k hk
-  exact win _ _ (Nat.le_refl _) g1 g2 k rfl
-
-/-- Lemmas 42, 36 and 40 together, from the start: if the slot after the genesis block's opens a window
-(so the genesis block is ready for it), then in every slot after the genesis block's, every correct node
-votes, and every correct node's Pool counts a skip certificate, or a notar-fallback certificate for a
-block of the slot. -/
-theorem progress (hA : X.A1) (hC : X.Correct) (hF : V.Fair) (hL : V.LCorrect)
-    (h0 : X.first (X.slotOf X.genesis + 1) = true) :
-    ∀ k, X.slotOf X.genesis < k →
-      (∀ v ∈ X.nodes, X.correct v = true → ∃ x u, (x, u) ∈ X.votes v ∧ x.initial = true ∧ x.slot = k) ∧
-      (V.AllSkip k ∨ ∃ h, X.slotOf h = k ∧ V.AllNf k h) := by
-  have hbase : ∀ k, X.wstart k = X.slotOf X.genesis + 1 → ∀ v ∈ X.nodes, X.correct v = true →
-      ∃ t, V.timeout v k t := fun k hk v hv cv =>
-    (hL v hv cv).ready _ X.genesis 0 h0 ⟨Or.inl rfl, by omega, fun i e1 e2 => by omega⟩ k hk
-  have hall := all_timeouts hA hC hF hL h0 hbase
-  intro k hk
-  refine ⟨fun v hv cv => ?_, ?_⟩
-  · obtain ⟨t, ht⟩ := hall k hk v hv cv
-    exact timeout_vote hL hv cv ht
-  · obtain ⟨g1, g2⟩ := Net.wstart_ge h0 k hk
-    exact window_cert hA hC hF hL g2 (fun j hj => hall j (by have := Net.wstart_le (X := X) j; omega))
-      (Net.wstart_le k) rfl
+      intro K hK
+      rcases Nat.lt_or_ge n K with e | e
+      · by_cases hg : K ≤ X.slotOf X.genesis + 1
+        · exact base K hg
+        · exact fun v hv cv => step hA hC hF hL (by omega) (fun u hu cu => ih (K - 1) (by omega) u hu cu) hv cv
+      · exact ih K e
+  exact fun K => this K K (Nat.le_refl _)
 
 end Live
 
