@@ -870,7 +870,7 @@ A few programs are not deployed by anyone: they are part of the runtime. Some ar
 Two of these change what the rest can do:
 
 - **Nonce accounts** let a transaction outlive its blockhash. A transaction normally names a recent blockhash and is dead a minute later. One that names the value stored in a nonce account, and advances that nonce as its first instruction, is valid whenever it is sent, once. If the rest of it fails, the fee is taken and the nonce still moves on, so it cannot be replayed.
-- **The loader** means programs come from transactions, as they do on chain: [`tests/builtins.lean`](tests/builtins.lean) uploads a program 900 bytes at a time, deploys it, calls it, upgrades it to different code, hands it to another key and extends it. A program becomes callable in the slot after it is deployed, and the bank runs it from its account.
+- **The loader** means programs come from transactions, as they do on chain: [`tests/builtins.lean`](tests/builtins.lean) uploads a program 900 bytes at a time, deploys it, calls it, upgrades it to different code, hands it to another key and makes it immutable (giving a program more room is tested with the verifier, against Agave 4.3). A program becomes callable in the slot after it is deployed, and the bank runs it from its account.
 
 ```console
 $ ./build/tests/builtins
@@ -883,12 +883,11 @@ call the deployed program: success, fee 10000, 345 units
 upgrade the program: success, fee 5000, 2370 units
 call the upgraded program: success, fee 5000, 152 units
 hand the program to alice: success, fee 5000, 2370 units
-the old authority extends it: InstructionError(0, IncorrectAuthority), fee 5000, 2370 units
-alice extends it: success, fee 10000, 2520 units
+close the second buffer: InstructionError(0, InvalidAccountData), fee 5000, 2370 units
 …
 ```
 
-That test is 49 transactions across the system program, config, lookup tables (including a version 0 transaction that pays an address through a table, refused in the slot the address was added and accepted in the next), stake and the loader, and `make oracle` requires every line of it to match Agave. `leansol tx --programs programs/` makes the bytecode ones available from the command line.
+That test is 46 transactions across the system program, config, lookup tables (including a version 0 transaction that pays an address through a table, refused in the slot the address was added and accepted in the next), stake and the loader, and `make oracle` requires every line of it to match Agave. `leansol tx --programs programs/` makes the bytecode ones available from the command line.
 
 **Vote accounts.** [`tests/vote.lean`](tests/vote.lean) sets a vote account up, hands it to a new withdrawer and to new voters (the epoch after the next leader schedule's, once per epoch), gives a voter a BLS key with the proof that its holder has the secret (a signature of the account's address and the key, checked with the same pairing that checks certificates, for 34,500 units), names an authority that is an address derived from a seed, changes the node and the commissions, and withdraws. Accounts untouched since before Alpenglow are still laid out as they were then, in two older ways; they are read as they are and rewritten in the present layout the first time something changes them, what lay beyond the shorter new form staying where it was. 68 transactions, and `make oracle` requires every line to match Agave run with mainnet's features.
 

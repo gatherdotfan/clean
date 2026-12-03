@@ -839,11 +839,11 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return st.stop accountRule (loaderMay st (metaAt metas 0))
     let emptied := setAccount st (metaAt metas 0) { account with data := zeros ByteArray.empty 4 }
     return moveLamports emptied (metaAt metas 0) (metaAt metas 1) account.lamports
-  if tag == 9 || tag == 6 then
-    -- ExtendProgramChecked { bytes }: more room for the code, paid for by the last account if rent requires
-    -- it. Accounts: program data, program, authority, system program, payer. ExtendProgram, the older
-    -- form, has no authority among them and asks for none (but the program must still have one).
-    let payer := if tag == 9 then 4 else 3
+  if tag == 6 then
+    -- ExtendProgram { bytes }: more room for the code, paid for by the last account if rent requires it.
+    -- Accounts: program data, program, system program, payer. It asks for no authority (but the program must
+    -- still have one). (Its checked form, tag 9, was never switched on, and Agave 4 no longer knows it.)
+    let payer := 3
     if data.size < 8 || Wire.u32 data 4 == 0 then
       return programError st 3
     if metas.size < payer - 1 then
@@ -871,9 +871,8 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
     if Wire.u64 programData.data 4 == slot then
       return programError st 2
     let authority := optionalKey programData.data 12
-    let bad := if tag == 9 then authorityError st metas authority 2 else if authority.size != 32 then 25 else 0
-    if bad != 0 then
-      return programError st bad
+    if authority.size != 32 then
+      return programError st 25
     let required := if m.rentMinimum size == 0 then 1 else m.rentMinimum size
     let mut paid := st
     if required > programData.lamports then
@@ -887,7 +886,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
     if (parseWith (bigger.extract 45 size) (some (Features.deployRegistry m.features))).verified.error != "" then
       return programError paid 4
     return setAccount paid (metaAt metas 0) { grown with data := (programDataHeader slot authority).copySlice 0 bigger 0 45 }
-  -- Migrate (to a loader that is not enabled), or unknown
+  -- Migrate and ExtendProgramChecked (which Agave 4 no longer knows), or unknown
   return programError st 3
 
 end Sbpf
