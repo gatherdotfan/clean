@@ -89,6 +89,8 @@ pub const MODES: &[&str] = &[
     "calls the system program from Rust with a second view whose cells are at address 0",
     "calls the system program from Rust with a view whose data cell points at a copy",
     "calls itself, which is not one of its accounts",
+    "gets the instruction before it, with the header at an address that is not aligned",
+    "gets the instruction before it, with the header at an address that is aligned",
 ];
 
 fn base58(s: &str) -> [u8; 32] {
@@ -722,6 +724,26 @@ fn main() {
     a.call("sol_invoke_signed_c");
     a.log_reg(0);
     a.exit();
+    // the instruction before this one (the test sends one), its header (two u64s: the data's length, then
+    // the number of accounts) at r10 - 255, not aligned, then at r10 - 256; the program id, the data and the
+    // accounts below it. The header starts as zeros, which are not the sizes, so a call writes the sizes there.
+    for at in [-255i32, -256] {
+        next(&mut a);
+        a.mov(1, 0);
+        a.movr(2, 10);
+        a.add(2, at);
+        a.movr(3, 10);
+        a.add(3, -320);
+        a.movr(4, 10);
+        a.add(4, -352);
+        a.movr(5, 10);
+        a.add(5, -512);
+        a.call("sol_get_processed_sibling_instruction");
+        a.log_reg(0);
+        a.ldxdw(6, 10, at as i16);
+        a.log_reg(6);
+        a.exit();
+    }
     assert_eq!(m, MODES.len());
 
     // jumps

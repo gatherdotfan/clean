@@ -63,7 +63,9 @@ def modes : Array String := #[
   "calls the system program from Rust with a true view of an account",
   "calls the system program from Rust with a second view whose cells are at address 0",
   "calls the system program from Rust with a view whose data cell points at a copy",
-  "calls itself, which is not one of its accounts"]
+  "calls itself, which is not one of its accounts",
+  "gets the instruction before it, with the header at an address that is not aligned",
+  "gets the instruction before it, with the header at an address that is aligned"]
 
 def inputAt : UInt64 := 0x400000000
 
@@ -78,14 +80,17 @@ def main : IO Unit := do
   bank := bank.set ⟨alice, Sbpf.systemProgram, 2000000000, ByteArray.empty, false⟩
   IO.println s!"blockhash {Base58.encode blockhash}"
   for mode in [0:modes.size] do
-    -- from mode 52 the probe is given alice, writable, and the system program; mode 59 also carries an account view of her in its data
+    -- from mode 52 the probe is given alice, writable, and the system program; mode 59 also carries an account view of her in its data;
+    -- from mode 64 an instruction of mode 0 comes first
     let accounts : Array Tx.Key := if mode >= 52 then #[⟨alice, false, true⟩, ⟨Sbpf.systemProgram, false, false⟩] else #[]
     let mut data := ByteArray.empty.push mode.toUInt8
     if mode == 59 then
       data := Fast.pushZeros data 7
       for word in #[inputAt + 16, inputAt + 80, 0, inputAt + 96, inputAt + 48, 0, 0x100] do
         data := Wire.putU64 data word
-    let tx := Tx.sign (Tx.compile payer #[⟨probe, accounts, data⟩] bank.blockhash) #[key "payer"]
+    -- from mode 64 the probe looks at the instruction before it: one of mode 0
+    let first : Array Tx.Instruction := if mode >= 64 then #[⟨probe, #[], ByteArray.empty.push 0⟩] else #[]
+    let tx := Tx.sign (Tx.compile payer (first.push ⟨probe, accounts, data⟩) bank.blockhash) #[key "payer"]
     let r := bank.process (Tx.parse tx.serialize) true
     bank := r.bank
     IO.println s!"{modes[mode]!}: {if r.error == "" then "success" else r.error}, fee {r.fee}, {r.units} units"

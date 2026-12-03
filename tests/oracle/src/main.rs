@@ -444,6 +444,8 @@ fn syscalls(file: &str) {
         "calls the system program from Rust with a second view whose cells are at address 0",
         "calls the system program from Rust with a view whose data cell points at a copy",
         "calls itself, which is not one of its accounts",
+        "gets the instruction before it, with the header at an address that is not aligned",
+        "gets the instruction before it, with the header at an address that is aligned",
     ];
     let probe = Address::new_from_array(hash("syscall probe"));
     let mut svm = LiteSVM::new();
@@ -455,7 +457,8 @@ fn syscalls(file: &str) {
     svm.set_account(alice.pubkey(), wallet(2_000_000_000)).unwrap();
     println!("blockhash {}", svm.latest_blockhash());
     let mut chain = Chain { svm, payer, alice };
-    // from mode 52 the probe is given alice, writable, and the system program; mode 59 also carries an account view of her in its data
+    // from mode 52 the probe is given alice, writable, and the system program; mode 59 also carries an account view of her in its data;
+    // from mode 64 an instruction of mode 0 comes first
     let alice_key = chain.alice.pubkey();
     for (mode, does) in MODES.iter().enumerate() {
         let accounts = if mode >= 52 {
@@ -470,7 +473,13 @@ fn syscalls(file: &str) {
                 data.extend_from_slice(&u64::to_le_bytes(word));
             }
         }
-        chain.run(does, &[Instruction { program_id: probe, accounts, data }]);
+        let call = Instruction { program_id: probe, accounts, data };
+        if mode >= 64 {
+            // from mode 64 the probe looks at the instruction before it: one of mode 0
+            chain.run(does, &[Instruction { program_id: probe, accounts: vec![], data: vec![0] }, call]);
+        } else {
+            chain.run(does, &[call]);
+        }
     }
 }
 

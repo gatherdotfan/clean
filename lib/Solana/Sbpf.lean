@@ -685,6 +685,10 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
               match (if Wire.ok dest then readBytes p mem input a1 (16 * a2) else none) with
               | none => status := accessViolation
               | some pairs =>
+                -- the list is of (address, length) pairs, aligned for 8 on the validator
+                if a2 > 0 && !(p.aligned a1 8) then
+                  status := runtimeError
+                  detail := "ProgramFailedToComplete"
                 let mut message := ByteArray.empty
                 for i in [0:a2.toNat] do
                   if status == finished && units <= budget then
@@ -1129,6 +1133,10 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
               stackHigh := max stackHigh (stackReach header 16)
               if header > mem.size then
                 status := accessViolation
+              else if !(p.aligned a2 8) then
+                -- the header is two u64s, aligned for 8 on the validator
+                status := runtimeError
+                detail := "ProgramFailedToComplete"
               else if Wire.u64 mem header == frame.data.size.toUInt64 && Wire.u64 mem (header + 8) == frame.metas.size.toUInt64 then
                 let idAt := writable p input a3 32
                 stackHigh := max stackHigh (stackReach idAt 32)
