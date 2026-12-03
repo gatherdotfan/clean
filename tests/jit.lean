@@ -334,7 +334,7 @@ def main : IO Unit := do
   let mut differ := 0
   let mut translatedAsExpected := true
   for k in [0:1500] do
-    let program := Sbpf.load (wrap (randomProgram k.toUInt64 (20 + k % 60)))
+    let program := Sbpf.loadUnverified (wrap (randomProgram k.toUInt64 (20 + k % 60)))
     if (program.native != 0) != (Fast.compiled && Fast.anyShift) then
       translatedAsExpected := false
     -- three budgets: one that ends most programs early, in the middle of anything
@@ -365,7 +365,7 @@ def main : IO Unit := do
   let mut differ2 := 0
   let mut translated2 := true
   for k in [0:1500] do
-    let program := Sbpf.load (wrapV2 (randomProgramV2 k.toUInt64 (20 + k % 60)))
+    let program := Sbpf.loadUnverified (wrapV2 (randomProgramV2 k.toUInt64 (20 + k % 60)))
     if program.version != 2 || (program.native != 0) != (Fast.compiled && Fast.anyShift) then
       translated2 := false
     let budget : UInt64 := if k % 3 == 0 then 700 else if k % 3 == 1 then 150 else 37 + (k.toUInt64 % 50)

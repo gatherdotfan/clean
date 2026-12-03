@@ -1,0 +1,4 @@
+counter.so as it is: loaded; as a deployed program: true; unchecked: loaded
+a move into r10: refused (a write to r10 at instruction 0); as a deployed program: true; unchecked: loaded
+an opcode that is no instruction: refused (unknown opcode 6 at instruction 0); as a deployed program: true; unchecked: loaded
+a call through register 10: refused (a call through an invalid register at instruction 0); as a deployed program: true; unchecked: loaded
