@@ -50,5 +50,5 @@ time 7000: votes to skip 410; votes to skip 411
 votes in 415: P 45, skip 0 (P not here): wants block 415 P
 block 415 P on O arrives: nothing
 certificate: 414 O notarized: wants block 414 O; votes as a fallback for 415 P
-wait for slot 416: 400 ms; stalled at 408: 441 ms, for slot 448: 648 ms, slot 100000: 3600000 ms
+wait for slot 416: 400 ms; stalled at 408: 441 ms, for slot 420: 464 ms, for slot 448: 652 ms, slot 100000: 3600000 ms
 votes to send again after slot 411: 8

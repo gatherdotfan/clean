@@ -107,7 +107,7 @@ def main : IO Unit := do
   st2 ← after "votes in 415: P 45, skip 0 (P not here)" (st2.weigh 415 #[(p.id, 45)] 0 100)
   st2 ← after "block 415 P on O arrives" (st2.block p o 7100)
   st2 ← after "certificate: 414 O notarized" (st2.certificate 9 414 o.id 7200)
-  -- nothing final for a while: the deadlines grow, a twentieth a window
-  IO.println s!"wait for slot 416: {st2.delay 416} ms; stalled at 408: {(st2.stall 408).delay 416} ms, for slot 448: {(st2.stall 408).delay 448} ms, slot 100000: {(st2.stall 408).delay 100000} ms"
+  -- nothing final for a while: the deadlines grow, 1.05 times a window (400 ms × 1.05ⁿ rounded up, as Agave)
+  IO.println s!"wait for slot 416: {st2.delay 416} ms; stalled at 408: {(st2.stall 408).delay 416} ms, for slot 420: {(st2.stall 408).delay 420} ms, for slot 448: {(st2.stall 408).delay 448} ms, slot 100000: {(st2.stall 408).delay 100000} ms"
   IO.println s!"votes to send again after slot 411: {(st2.cast 411).size}"
 
