@@ -134,14 +134,14 @@ def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank
       let account := out.accounts[at_]
       if (account.owner == loaderV2 || account.owner == loaderV1) && account.executable && (all || !(hasProgram out key)) then
         -- the older loaders: the account's data is the program (and the first loader's programs take their input packed)
-        let program := Sbpf.parse account.data
+        let program := (Sbpf.parse account.data).verified
         out := { out with machine := out.machine.add key { program with since := (if program.error != "" then 0xFFFFFFFFFFFFFFFF else 0), packed := account.owner == loaderV1 } }
       else if account.owner == Sbpf.loaderId && Sbpf.loaderKind account == 2
           && (!(hasProgram out key) || (all && find out.accounts (account.data.extract 4 36) != Sbpf.notFound)) then
         -- (a registered program is read again only if its code is at hand: whatever changed it had to name it)
         let holder := find out.accounts (account.data.extract 4 36)
         let code := if h : holder < out.accounts.size then out.accounts[holder].data else ByteArray.empty
-        let program := if code.size > 45 && Wire.u32 code 0 == 3 then Sbpf.parse (code.extract 45 code.size)
+        let program := if code.size > 45 && Wire.u32 code 0 == 3 then (Sbpf.parse (code.extract 45 code.size)).verified
           else Sbpf.Program.failed ByteArray.empty "the program was closed"
         if program.error != "" then
           -- cannot run: every call to it is refused

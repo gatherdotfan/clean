@@ -1,0 +1,119 @@
+blockhash CmpNeggWJ4JaWJeJ8YKN1Zypmk7uvQq3PECGUCAEMbky
+deploy an opcode that is no instruction: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5Y373iBSoKBDb617vpixu9E4FAhisKEz9ZGggCAXDZ6rk8L85eFgdn38kwNZu2dzbYMaWsodhRUbZs1eVQUYmaug
+  payer 999999990000, alice 2000000000
+deploy a 32-bit jump, which v0 does not have: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4dpSme6FvEqNvkiowBZdJECHRzP3qVEXRUSjQQRCyYWd3p14ixeTNBuJXJL4ETuscB9H1Fin1u3vZrKFD6FG3iv2
+  payer 999999980000, alice 2000000000
+deploy a v2 load in v0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature P7YHYrRvMfJpXAYuZXwmNJ92v9MGMzJbS3t33GLSgShMBSQxr9qL9vBa8DTrNuhxqXEjVnqjnGAMicpsPJfEe2M
+  payer 999999970000, alice 2000000000
+deploy an upper half, which v0 does not have: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5u9vcDLw1PQdwkJhazhzHqA5CLjgwkxsieYx8nMM9vkWcF7Yy6X4RzLVMbZWiwdGE5bR7Vq5FJC2xVrdBzn2ZbHo
+  payer 999999960000, alice 2000000000
+deploy a jump past the end: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4Rv3MNfxQeVSN644JZnfHhJDkd1fKfbMENBcwhW2devJKFzXFUbLzBPwXNPzE7dwwVpQU811hVKUw5MidXcEnQRX
+  payer 999999950000, alice 2000000000
+deploy a jump before the start: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 61RJhtPFjBwBMP8AWwPb27QRvHTD1Vchtv3o2FZp8XcTPAQYHM8dTdb2AEQt3etka8H9Xawsfb7WzA51PADfTsv
+  payer 999999940000, alice 2000000000
+deploy a jump into the second slot of a constant: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2crayfUuqcPnfUjH2Zo3Qq1Q5bEbDVA5LuGANnCg71nkWG7iQQjsH2TqzqKB424gLEwNbNwpuT5FRXMuAshFfRkK
+  payer 999999930000, alice 2000000000
+deploy a constant without its second slot: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 858YXetceTnfv4nhprF2eYGzzBeX77DUd9yU2zbNbVCy4x8dEnEso72J7vb2rSHBCKhTdbBiaEuVe4DgHGyGjnz
+  payer 999999920000, alice 2000000000
+deploy a constant in the last slot: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature w2LR2frLxH8sSzdiFz5yUd6RFdNvmXZtnAC1NCtS2V5dem1Weprt4gPYrecP7JBsQ4CU4CAxdkS5NenD57LTNPR
+  payer 999999910000, alice 2000000000
+deploy a division by the constant 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5ZySTotPTtuDvXRy62B8PZQmv8EQpGeECyKoSkywxLuGGbPUUHqmsmRt6DxJTsQz5uvQMR14WwDFxFKSJKRVufkM
+  payer 999999900000, alice 2000000000
+deploy a 32-bit remainder by the constant 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature yihAv4jkNPhKDgzZFvJd5JQuUMf7fNAPW1aqxdqQ2EHYc9aC3LyxsmzrrXDUQAEgmrS4w2a5CoVPfK3Gt1Wt348
+  payer 999999890000, alice 2000000000
+deploy a shift by 64: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3U8Jfi4WKYGn76MDrXho5jznVEcFXXJXdpzL9mKqrAfcZUAdWzC6GYSASZ1mgiYzgMQaD93j4Zro3o22W8xHPvRF
+  payer 999999880000, alice 2000000000
+deploy a 32-bit shift by 32: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4DzAMb7PETNoibPkPHHTVxxv9QKKramFgWRGsbgbF8CyuHLCuoNFPgVQTs54k2RKirxLXQ3m4M6Z8Vz1NjWy6Zcp
+  payer 999999870000, alice 2000000000
+deploy a shift by a negative constant: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature YmopYYrEpkM3xRB2uThsxTR5cdziLzjHYvL8M6Qizg3H2g8TYviyCVB1YWFr8NNoSrcjuMNen5HUYmsmxGCmPKf
+  payer 999999860000, alice 2000000000
+deploy a byte swap 8 bits wide: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4EuuobVfxr6TtHFB5wdRir3BxRwN5xNptMaTKvtDkAxtt7R29SJXDqHVHfbtHt2T5NdKS2CRkSBpSduePsJdjwoS
+  payer 999999850000, alice 2000000000
+deploy a move into r10: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2dHQLnb4NTZV9CznRbs4pPQazKez4fZBDaRa5Q1YJMA2kAGtzLu7bZ7jYBpQYnrMELHowdoXP8bG2yijkLTnePyg
+  payer 999999840000, alice 2000000000
+deploy r10 moved down by 64, in v0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5WmRZeNKL8rJUgFWxeLLNKJVt9mDGouW5DR5jSKz1DMmefHppLarXdeUFXaQHkaEQMnPnB6eKU8KUHsfz7SXVj22
+  payer 999999830000, alice 2000000000
+deploy register 11 written: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3NAZr2SRLoDA77YuMjstYKCS7wC2CWpyk2uz5uq8hUEh1J6rw2X5mphx5e7CwPcEHUi9v1jBqekdodwN8mdURaTK
+  payer 999999820000, alice 2000000000
+deploy register 11 read: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3Vq3UbM5daGt1xhG4CLucB4NnDEQCQCCtFSBk8HPCxqAZMUoFV2F2sJE87vw59eLqVnoxS3qcH7itt6CATL7xnq3
+  payer 999999810000, alice 2000000000
+deploy a call through register 10: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 97zWZdMEQJfonT18KRKJ8uTSEGiD9ibKHMLAG9bVfc242ecUa6EKExf3VB1ghBcjuqEQFnA4Upf7cjzjnTeqMz4
+  payer 999999800000, alice 2000000000
+deploy a call through a negative register: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 64W5S5fyY999AMpjA99Vx67ogcj6NmngPJ93dBKdQMrhJTDm8EXpKafLw2BtRPHieoLHdskvyhHwps2CGroquqau
+  payer 999999790000, alice 2000000000
+deploy allowed: a store through r10, a call through r9, a shift by 63, a swap, a negation, jumps to itself and to the end: success, fee 10000, 2670 units
+  signature 266zVJswu3578zLejNng4D3aRS67GN71Fygq7TnyhGmHwaY6qKgFv2VWwurkz9birDi6wirxJqcnCbwoCJFwQTJ8
+  payer 999998582880, alice 2000000000
+deploy allowed in v1: r10 moved down by 64: success, fee 10000, 2670 units
+  signature qZh2szK5xTHfhVmiNtnwW8x1ySY9iTa2HuJ6DFqRXc4yJf4voGEC8YAAdVHL3cpjtqmweHGLi127Swfm84dtq7H
+  payer 999997375760, alice 2000000000
+deploy v1: r10 moved by 8: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5E1cpNuoB73VAjU4unJ598enQ5ivZKZmjNi6oF2c2Qx6SAMw9B3xSKyJQa6uMjmyCgXKqCS7wvbQpw9Ky9PovaC3
+  payer 999997365760, alice 2000000000
+deploy v1: r10 moved by a subtraction: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4MHsM6FB23nV3fYjKh5nxzYbQT2JhCtJmNioXexujcYKMGXnGacFKFtGQhxWLMoBGfjzQ49i2KK1YCHyiXepdCyV
+  payer 999997355760, alice 2000000000
+deploy v2: a constant in two slots: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5CG2QyxV1T5CkGaxLrCF18d3xSzZ1feaS8RRNnXGpiE93xXQ36LsPb3QzxwhM7EH2fc9B1FFackHEgKuj2J1F4RP
+  payer 999997345760, alice 2000000000
+deploy v2: a load as v0 writes it: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4HdD8MJTtstefgB5U58E2KzN5B3DfYmjZPoTS96oAcU5mvwo3dXZUdCxMsdUtfS3j78chtmgRN8CMMDrMFjNLWz6
+  payer 999997335760, alice 2000000000
+deploy v2: a 32-bit product with a constant: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 5h75RY29yA8Sz4rHJfiy47abZt5A1ceErXb8n8v2kJCCEAxz4JWchjjxi8gsNGYQCZvERpqpzeqLFtoWrhBkjbnB
+  payer 999997325760, alice 2000000000
+deploy v2: an unsigned quotient by the constant 0: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4CfdXS6q8zh1hSDshgfotZS3UB4NhKzc4WM2E3SawEnj1zA2m1nRxQXUUPnAgTkseHFGFg18pDFCqr3aor9aaMHW
+  payer 999997315760, alice 2000000000
+deploy v2: a little-endian swap: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 3MKcT1gtX2MYM59s1c34uj8edeU56s2kG5gEbxCgLgqzWcyFj3eWqWDpxg1azWr3u8wk2CNr8UvkzBjZ93fwBUmQ
+  payer 999997305760, alice 2000000000
+deploy v2: a call through register 10: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4WJyQS375zJWfKgMPvfr67xQ34Qe2pqYoh5WtraiiWTeGUjrkWfqyPwVyLdcvmAgjcqjkH3zgL6jZ1ApsMTYUnUi
+  payer 999997295760, alice 2000000000
+deploy allowed in v2: a store, a load, a call through r9, an upper half, a store through r10: success, fee 10000, 2670 units
+  signature T92SSL3uHf9Uf6citcQvbqzeiJMYMGeq1qUsJM8TRjyyFyHNh7Tj1ggCMsMVUQZzB7udYeGFuioxUGuGzH3YSN3
+  payer 999996088640, alice 2000000000
+deploy v3: a call through register 10: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 4J7XinJAaRqnHv6WZNdG1VffdNQWvwXBLTa56JMW5iK4VLoLxFiidQTG6Pdg57MVw5q6iatkgFHAHYuxwaBLotcE
+  payer 999996078640, alice 2000000000
+deploy v3: r10 moved down by 64: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature d3RX8LjvxtXHcS6rUR2UzBSE5rhmZdS9pheut1o9B4mCrjoqYxi8PZkZQ3a3jH2yB8b49VdhYiud3ByQiv8SoV5
+  payer 999996068640, alice 2000000000
+deploy v3: a product as v2 writes it: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature 2kWLEGymLaLuUPdpX3Jf7tiaBL4cjJFA6LL86PJ84GPeaxD6p4B71hiNs1iMLMeLpM5qhdQUaieaA3E33C3qYmNx
+  payer 999996058640, alice 2000000000
+deploy v3: a 32-bit jump past the end: InstructionError(1, InvalidAccountData), fee 10000, 2670 units
+  signature Lxhf9ViF2PgtYL7d4mMVaRu1cEWFQ6SrXPuDEfk8NmTyrmJZZy83aV3YSZDcpF1HYaNRCqhDcHdyhGTB86THf3x
+  payer 999996048640, alice 2000000000
+deploy allowed in v3: a 32-bit jump, a call through r9: success, fee 10000, 2670 units
+  signature 2T3Xne5r1MairRBC6MsXGWaNXRGzweZHR9ovSw4QBAYJxga1ojpBV1qwBgLuHf5xzgubdkQrSHv1ZwKoyjUTwPGZ
+  payer 999994841520, alice 2000000000
+deploy counter.so as it is: success, fee 10000, 2670 units
+  signature 4b76rDytosCg4x2tQhUYzMnZLaNJPXCVZ51HXs2K1D7fGf36jbB3vtodyirmZPREprHe1cJ1cCde7z3deXumykXh
+  payer 999993634400, alice 2000000000
+upgrade it to an opcode that is no instruction: InstructionError(0, InvalidAccountData), fee 5000, 2370 units
+  signature 2WcUmut9BX8DLAtcNWfbQwy3V1HANaJjcm8BrQyVVHBvThti64qGv98BrbXeS1JJbP4YyLYmeJ9TWJGbwxgG4RAN
+  payer 999993629400, alice 2000000000
+  program data: 9945840 lamports, 1301 bytes, owner BPFLoaderUpgradeab1e11111111111111111111111, data 8ytJ1RvjJkQKfrBMA28pJDTWk7uPHte2S2YDoL4BDZRt

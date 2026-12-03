@@ -819,6 +819,8 @@ The Anchor vault is also compiled for v3 and put through its whole scenario, cal
 
 One thing worth knowing if you read older material: v3 changed while it was being specified. The sBPF crate inside Agave 3.1 describes a v3 that kept v2's arithmetic and put code at address 0; today's compilers and Agave 4 implement the one above. This follows what compilers emit.
 
+Before a program is deployed or upgraded, and whenever one is loaded from its account, its instructions pass the verifier Agave runs (`verifyCode` in [`lib/Solana/SbpfBase.lean`](lib/Solana/SbpfBase.lean)): every opcode one its version has, every jump inside the code and not into the second slot of a 64-bit constant, no quotient by the constant 0, no shift past the width, no write to r10 but a store or (v1 and v2) a move by a multiple of 64, no register above 10. A program that fails is refused with `InvalidAccountData`. [`tests/verifier.lean`](tests/verifier.lean) deploys working programs of all four versions with instructions replaced, 33 that Agave refuses and 5 it accepts, and an upgrade; `oracle-next verifier` runs the same table on Agave 4.3.
+
 ### Programs as machine code
 
 The interpreter spends about sixty machine instructions on each instruction of a program: fetch it, find out what it is, find its registers, do it, count it. [`lib/Solana/Jit.lean`](lib/Solana/Jit.lean) translates a program into x86-64 code that does the same thing directly. It is 750 lines of Lean, a tenth of them explanation: an encoder for the instruction forms it needs, and a translator of one run of instructions at a time.
