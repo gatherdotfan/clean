@@ -5,6 +5,7 @@ import Solana.Block
 import RunBlock
 import Solana.Turbine
 import Solana.Spool
+import Solana.Tip
 
 /-!
 # Following the chain
@@ -368,6 +369,8 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
   let mut leaders := ByteArray.emptyWithCapacity (32 * 256)
   let mut known := ByteArray.empty
   let mut refreshed : UInt64 := 0
+  -- the newest slot to go by, for dropping late shreds: the second leader's newest (`Tip.Leaders`)
+  let mut seenLeaders := Tip.Leaders.none
   let mut newest : UInt64 := 0
   -- the schedule, extended as the executor works out the stakes of each epoch to come
   let mut schedule := cfg.schedule
@@ -575,8 +578,9 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
             else
               s := ahead
             s ← finish m sh.seenBase cfg.spool cfg.spoolMinFree s (leaders ++ known)
-            if h.slot > newest then
-              newest := h.slot
+            -- (counted only if the schedule names its signer, when there is a schedule: `Tip.Leaders.take`)
+            seenLeaders := seenLeaders.take s.leader h.slot s.scheduled (schedule.size != 0)
+            newest := seenLeaders.newest
             -- kept: a new record takes the place of the oldest when there are 48
             if fresh && slots.size >= 48 then
               let mut oldest := 0
