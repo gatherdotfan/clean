@@ -9,6 +9,8 @@ import Proofs.VoteGuard
 import Proofs.VoteService
 import Proofs.AlpenglowGuard
 import Proofs.VoterLive
+import Proofs.VoterNetReady
+import Proofs.VoterNetLive
 import Proofs.VoterLiveFire
 import Proofs.VoterLiveReady
 
@@ -78,3 +80,16 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Stream.ready_covers
 #print axioms Voter.Stream.final_covers
 #print axioms Voter.Stream.readyOf
+-- the same rules in the liveness model's terms, for the `Live` read off the runs
+#print axioms Voter.Stream.voter_start
+#print axioms Voter.Stream.voter_ready
+#print axioms Voter.Stream.voter_final
+#print axioms Voter.Stream.voter_readyOf
+#print axioms Voter.Stream.voter_tvote
+#print axioms Voter.Stream.voter_sfire
+#print axioms Voter.Stream.voter_nfire
+-- so a network of `Voter`s keeps going, and the hypotheses hold together
+#print axioms Voter.Stream.voter_lcorrect
+#print axioms Voter.Stream.voter_keeps_going
+#print axioms Voter.Stream.Witness.voter_hypotheses_hold
+#print axioms Voter.Stream.Witness.voter_reaches
