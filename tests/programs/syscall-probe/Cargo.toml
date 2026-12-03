@@ -1,0 +1,9 @@
+[package]
+name = "syscall-probe"
+version = "0.1.0"
+edition = "2021"
+description = "Assembles tests/programs/syscall_probe.so, an sBPF v0 program that probes the system calls' limits"
+license = "MIT"
+publish = false
+
+[dependencies]

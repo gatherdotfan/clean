@@ -16,6 +16,7 @@
 //!     oracle anchor anchor_vault.so anchor_vault_v3.so
 //!     oracle transaction sysvar_probe.so counter.so
 //!     oracle versions sysvar_probe_v1.so sysvar_probe_v2.so ...
+//!     oracle syscalls syscall_probe.so
 //!     oracle-next bls
 //!     oracle-next vote
 //!     oracle-next memory memory_probe.so
@@ -359,6 +360,38 @@ fn transaction(probe_so: &str, counter_so: &str) {
     let tx = chain.build(&chain.payer, &[&chain.payer, &chain.alice], &[transfer(&alice, &payer, all)]);
     chain.send("alice sends everything she has", tx);
     println!("  alice exists: {}", chain.svm.get_account(&alice).is_some());
+}
+
+/// `tests/programs/syscall_probe.so`, once for each thing it can do: what Agave's runtime makes of the
+/// system calls' limits, of buffers that overlap, of pointers that are not aligned, of the memory below
+/// and between a program's read-only sections, and of calls into programs that may not be called.
+fn syscalls(file: &str) {
+    const MODES: &[&str] = &[
+        "logs a message", "logs bytes that are not UTF-8", "logs UTF-8 of two and three bytes",
+        "derives an address from 16 seeds", "derives an address from 17 seeds", "derives an address from a seed of 33 bytes",
+        "finds an address from 17 seeds", "logs 64 fields of data", "logs 65 fields of data",
+        "copies 8 bytes onto themselves shifted by one", "copies 8 bytes to just after themselves",
+        "moves 8 bytes onto themselves shifted by one", "gets return data into a buffer that overlaps the program id",
+        "finds an address, with the bump inside the address", "finds an address from one seed",
+        "gets the clock to an address that is not aligned", "derives an address, with the seeds at an address that is not aligned",
+        "reads the first byte of the read-only region", "reads a byte between the code and the constants",
+        "reads the byte after the constants", "calls the upgradeable loader to write a buffer",
+        "calls the upgradeable loader to upgrade", "calls the first BPF loader",
+        "calls the system program with 10,240 bytes of data", "calls the system program with 10,241 bytes of data",
+    ];
+    let probe = Address::new_from_array(hash("syscall probe"));
+    let mut svm = LiteSVM::new();
+    svm.add_program(probe, &std::fs::read(file).unwrap()).unwrap();
+    let wallet = |lamports| Account { lamports, owner: SYSTEM, ..Default::default() };
+    let payer = Keypair::new_from_array(hash("payer"));
+    let alice = Keypair::new_from_array(hash("alice"));
+    svm.set_account(payer.pubkey(), wallet(10_000_000_000)).unwrap();
+    svm.set_account(alice.pubkey(), wallet(2_000_000_000)).unwrap();
+    println!("blockhash {}", svm.latest_blockhash());
+    let mut chain = Chain { svm, payer, alice };
+    for (mode, does) in MODES.iter().enumerate() {
+        chain.run(does, &[Instruction { program_id: probe, accounts: vec![], data: vec![mode as u8] }]);
+    }
 }
 
 /// The same program compiled for several versions of sBPF: each must load and
@@ -1247,6 +1280,7 @@ fn main() {
         Some("builtins") if args.len() == 4 => builtins(&args[2], &args[3]),
         Some("anchor") if args.len() >= 3 => args[2..].iter().for_each(|file| anchor(file)),
         Some("transaction") if args.len() == 4 => transaction(&args[2], &args[3]),
+        Some("syscalls") if args.len() == 3 => syscalls(&args[2]),
         _ => {
             eprintln!("usage: oracle anchor anchor_vault.so\n       oracle transaction sysvar_probe.so counter.so\n       oracle versions probe.so...");
             std::process::exit(2);
