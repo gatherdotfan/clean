@@ -799,7 +799,31 @@ theorem vote_keeps {es : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {sl
   · exact hI
   rename_i hrank
   refine bind_inv (AtP p.tallies m.slot []) _ _ (fun (r : Pool × Option Votes.Message) => Inv es got slot r.1) ?_ ?_
-  · sorry
+  · rw [Std.Legacy.Range.forIn'_eq_forIn'_range']
+    refine forIn'_rest (AtP p.tallies m.slot) _ _ ?_ _ ?_
+    · intro k hk l' a0 ⟨hlt, hm, hn⟩
+      have kl : k < p.tallies.size := hlt k (List.mem_cons_self ..)
+      have lt' : ∀ j ∈ l', j < p.tallies.size := fun j hj => hlt j (List.mem_cons_of_mem _ hj)
+      by_cases hs : (p.tallies[k]'kl).slot = m.slot
+      · refine ⟨k, ?_, lt', fun _ => hs, fun h => absurd kl (by omega)⟩
+        dsimp only
+        split
+        · rfl
+        · rename_i hne; exact absurd (by simp [hs]) hne
+      · refine ⟨a0, ?_, lt', hm, fun hge j hj hjn => ?_⟩
+        · dsimp only
+          split
+          · rename_i heq; exact absurd (by simpa using heq) hs
+          · rfl
+        · by_cases hjk : j = k
+          · subst hjk; exact hs
+          · exact hn hge j hj (fun hm' => by
+              rcases List.mem_cons.mp hm' with h | h
+              · exact hjk h
+              · exact hjn h)
+    · refine ⟨fun j hj => ?_, fun h => absurd h (Nat.lt_irrefl _), fun _ j hj hjn => absurd ?_ hjn⟩
+      · simp [List.mem_range', Std.Legacy.Range.size] at hj; omega
+      · simp [List.mem_range', Std.Legacy.Range.size]; omega
   · intro a ha
     extract_lets at2 t mark marks was ranks stake heard heards jp nf block cKind jp2
     have hr : rank < e.members.size := by omega
@@ -876,7 +900,57 @@ theorem vote_keeps {es : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {sl
     have hmem0 : heard ∈ heards.toList := self_mem_put _ _
     have hjp2 : ∀ u hd hs mk kn, (m.slot = slot → HI es got marks hs) → Inv es got slot (jp2 u hd hs mk kn).1 := by
       intro u hd hs mk kn hc
-      sorry
+      simp only [jp2]
+      split
+      · split
+        · exact hjp () hd hs mk kn hc
+        · rename_i second0 hs0
+          have ckey : ∀ f, findHeard hs (if nf = true then 1 else 3) block = some f → key f ≠ key second0 := by
+            intro f hf hk
+            have k1 := (findHeard_some hf).2.1
+            have k2 := (findHeard_some hs0).2.1
+            have := key_kind hk
+            rw [k1, k2] at this
+            by_cases hn : nf = true <;> simp [hn] at this
+          refine bind_inv (fun (st : Array Heard × Option Votes.Message × Array Voter.Act × Heard × Option Heard) =>
+              (m.slot = slot → HI es got marks st.1) ∧ st.2.2.2.1 ∈ st.1.toList ∧
+                ∀ f, st.2.2.2.2 = some f → f ∈ st.1.toList ∧ key f ≠ key st.2.2.2.1)
+            _ _ (fun (r : Pool × Option Votes.Message) => Inv es got slot r.1) ?_ ?_
+          · refine forIn_range_inv (fun (st : Array Heard × Option Votes.Message × Array Voter.Act × Heard × Option Heard) =>
+              (m.slot = slot → HI es got marks st.1) ∧ st.2.2.2.1 ∈ st.1.toList ∧
+                ∀ f, st.2.2.2.2 = some f → f ∈ st.1.toList ∧ key f ≠ key st.2.2.2.1) _ _ ?_ _
+              ⟨hc, (findHeard_some hs0).1, fun f hf => ⟨(findHeard_some hf).1, ckey f hf⟩⟩
+            intro i st ⟨h1, h2, h3⟩
+            split
+            · exact ⟨h1, h2, h3⟩
+            · split
+              · exact ⟨h1, h2, h3⟩
+              · split
+                · rename_i x hx
+                  have bs := cleanHeard_below e st.2.2.2.1 m.slot version
+                  have bx := cleanHeard_below e x m.slot version
+                  obtain ⟨xm, xk⟩ := h3 x hx
+                  have xk' : key x ≠ key (cleanHeard e st.2.2.2.1 m.slot version) := by rw [bs.key]; exact xk
+                  have xm' := keep_put (x := cleanHeard e st.2.2.2.1 m.slot version) xm xk'
+                  have yk : key (cleanHeard e st.2.2.2.1 m.slot version) ≠ key (cleanHeard e x m.slot version) := by
+                    rw [bx.key]; exact fun h => xk' h.symm
+                  refine ⟨fun hc' => ?_, keep_put (self_mem_put _ _) yk, ?_⟩
+                  · have ee := he hc'; subst ee
+                    exact HI_put (HI_put (h1 hc') h2 bs) xm' bx
+                  · intro f hf
+                    have hf' : some (cleanHeard e x m.slot version) = some f := hf
+                    cases hf'
+                    exact ⟨self_mem_put _ _, fun h => yk h.symm⟩
+                · refine ⟨fun hc' => ?_, self_mem_put _ _, ?_⟩
+                  · have ee := he hc'; subst ee
+                    exact HI_put (h1 hc') h2 (cleanHeard_below _ _ _ _)
+                  · intro f hf
+                    rename_i hn
+                    have hf' : st.2.2.2.2 = some f := hf
+                    rw [hn] at hf'; cases hf'
+          · intro st hst
+            exact hjp () hd st.1 st.2.1 st.2.2.1 hst.1
+      · exact hjp () hd hs mk kn hc
     split
     · split
       · refine bind_inv (fun (st : Heard × Option Votes.Message × Array Voter.Act) => m.slot = slot → Below es heard st.1)
