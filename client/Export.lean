@@ -5,6 +5,7 @@ import Net.Ip
 import Solana.Crds
 import Encoding.Json
 import Encoding.Base58
+import RunBlock
 
 /-!
 # Export: the node's view of the cluster, for machines
@@ -69,9 +70,12 @@ def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
   let replay ← if cfg.spool != "" then Sys.readFile s!"{cfg.spool}/replay.json" 4096 else pure ByteArray.empty
   if replay.size != 0 then
     s := s ++ s!"  \"replay\": {String.fromUTF8! replay},\n"
-  -- and how `leansol vote` is voting, if it is
+  -- and how `leansol vote` is voting, if it is: it writes the file every 10 seconds, with the wall-clock time
+  -- (`at`), and leaves it behind when it stops, so a record not renewed for 30 seconds (or without a time) is
+  -- left out (a wall clock set back makes a record look newer, never older)
   let vote ← if cfg.stateDir != "" then Sys.readFile s!"{cfg.stateDir}/vote.json" 4096 else pure ByteArray.empty
-  if vote.size != 0 then
+  let at_ := RunBlock.number (RunBlock.jsonField vote "at" 0)
+  if vote.size != 0 && at_ != 0 && at_ + 30000 >= (← Sys.nowMs) then
     s := s ++ s!"  \"vote\": {String.fromUTF8! vote},\n"
   -- blocks fetched from validators and checked by the block tile
   let mut leader := ByteArray.emptyWithCapacity 32
@@ -92,7 +96,7 @@ def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
   s := s ++ s!"\"leaderSchedule\": {if cfg.schedule.size != 0 then "true" else "false"}, \"byScheduledLeader\": {← m.get M.blocksScheduled}, "
   s := s ++ s!"\"slotsIncomplete\": {← m.get M.slotsIncomplete}, \"shredsReceived\": {← m.get M.shredsRx}, "
   s := s ++ s!"\"shredBytes\": {← m.get M.shredBytes}, \"shredsDuplicate\": {← m.get M.shredsDuplicate}, "
-  s := s ++ s!"\"shredsRetransmitted\": {← m.get M.shredsRetransmitted}, \"repairsServed\": {← m.get M.repairsServed}, \"repairPings\": {← m.get M.repairPings}, \"tpuReceived\": {← m.get M.tpuReceived}, \"tpuPassed\": {← m.get M.tpuPassed}, \"spoolSkipped\": {← m.get M.spoolSkipped}, \"spoolFull\": {← m.get M.spoolFull}, "
+  s := s ++ s!"\"shredsRetransmitted\": {← m.get M.shredsRetransmitted}, \"repairsServed\": {← m.get M.repairsServed}, \"repairPings\": {← m.get M.repairPings}, \"tpuReceived\": {← m.get M.tpuReceived}, \"tpuPassed\": {← m.get M.tpuPassed}, \"spoolSkipped\": {← m.get M.spoolSkipped}, \"spoolFailed\": {← m.get M.spoolFailed}, \"spoolFull\": {← m.get M.spoolFull}, "
   s := s ++ s!"\"shredsRebuilt\": {← m.get M.shredsRecovered}, \"setsRebuilt\": {← m.get M.setsRecovered}, "
   s := s ++ s!"\"shredsRejected\": {← m.get M.shredsRejected}, \"shredsDropped\": {← m.get M.shredsDropped}, "
   if checked == 0 then
@@ -241,6 +245,7 @@ def prometheus (sh : Shared) (cfg : Config) : IO String := do
   s := s ++ sample "leansol_tpu_received_total" "counter" "Transactions taken whole from TPU streams." (← m.get M.tpuReceived)
   s := s ++ sample "leansol_tpu_passed_total" "counter" "Transactions passed on to the executor (new, and valid on their own)." (← m.get M.tpuPassed)
   s := s ++ sample "leansol_spool_skipped_total" "counter" "Verified blocks not saved in the spool: its disk had less free than --spool-min-free." (← m.get M.spoolSkipped)
+  s := s ++ sample "leansol_spool_failed_total" "counter" "Verified blocks not saved in the spool: writing the file failed." (← m.get M.spoolFailed)
   s := s ++ sample "leansol_spool_full" "gauge" "1 while blocks are not being saved in the spool for lack of room, 0 otherwise." (← m.get M.spoolFull)
   s := s ++ sample "leansol_shreds_rebuilt_total" "counter" "Data shreds rebuilt from coding shreds."
     (← m.get M.shredsRecovered)

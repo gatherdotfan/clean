@@ -1,0 +1,3 @@
+the block verified: true
+the block saved: false
+a block not saved is counted as not saved: true

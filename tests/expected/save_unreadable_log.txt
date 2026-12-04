@@ -1,0 +1,2 @@
+over a log that reads: saved, the log 486 bytes long
+over a log that cannot be read (EISDIR): the save stopped (exit 1)

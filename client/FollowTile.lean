@@ -278,7 +278,15 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (minFree : UIn
     | none => pure ()
     if save then
       let unknown := Sbpf.zeros ByteArray.empty 32
-      let _ ← Sys.writeFileMode s!"{spool}/{s.slot}.block" (RunBlock.pack r unknown unknown shreds) 0x1a4
+      let path := s!"{spool}/{s.slot}.block"
+      if !(← Sys.writeFileMode path (RunBlock.pack r unknown unknown shreds) 0x1a4) then
+        -- (counted, and said at most once a minute: a spool that cannot be written fails every block)
+        m.add M.spoolFailed 1
+        let said ← m.get M.spoolFailedSaid
+        let now ← Sys.monoMs
+        if said == 0 || now - said >= 60000 then
+          if (← m.cas M.spoolFailedSaid said now) == said then
+            IO.eprintln s!"leansol: cannot write slot {s.slot}'s block to {path} (blocks the spool could not take so far: {← m.get M.spoolFailed}; said at most once a minute)"
     else
       m.add M.spoolSkipped 1
   m.add M.blocksOk 1
