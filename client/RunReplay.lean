@@ -521,17 +521,32 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
         candidates := keys
         peers := sample
         learned := now
-      let (got, asked) ← RunBlock.fetch port seed pubkey peers slot 0 4000
+      -- what earlier attempts at the slot got, by this fetcher or another: a block that validators are slow
+      -- to serve arrives over several attempts, where each one alone would run out of time
+      let partPath := s!"{blocksDir}/{slot}.part"
+      let (already, knownLast) := RunBlock.unpackPart slot (← Sys.readFile partPath 0x8000000)
+      let mut before : UInt64 := 0
+      for p in already do
+        if p.size != 0 then
+          before := before + 1
+      -- (with the leader known, a shred is kept only if the leader signed its set: one kept from a wrong
+      -- peer would otherwise spoil every later attempt)
+      let leader := LeaderSchedule.leaderAt leaders slot
+      let (got, asked) ← RunBlock.fetchFrom port seed pubkey peers slot 0 4000 already knownLast leader
       peers := asked
       let shreds := got.block
       if shreds.size != 0 then
-        let leader := LeaderSchedule.leaderAt leaders slot
         let r := if leader.size == 32 then Block.verify shreds leader 0 ByteArray.empty ByteArray.empty
           else Block.verify shreds candidates Wire.bad ByteArray.empty ByteArray.empty
         if r.error != "" then
           IO.eprintln s!"leansol replay: slot {slot} as fetched does not verify: {r.error}"
+          Sys.unlink partPath
         else if !(← Sys.writeFileMode path (RunBlock.pack r unknown unknown shreds) 0x1a4) then
           IO.eprintln s!"leansol replay: cannot write {path}"
+        else
+          Sys.unlink partPath
+      else if got.have_ > before || got.last != knownLast then
+        let _ ← Sys.writeFileMode partPath (RunBlock.packPart got) 0x1a4
 
 /-- A process that checks signatures. For every slot number it is sent it reads that block and checks the
 signatures of its share of the transactions (every `workers`-th), and answers with how many did not
@@ -872,6 +887,7 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
   let mut s := from_ + 1
   while s <= c.slot do
     Sys.unlink s!"{blocksDir}/{s}.block"
+    Sys.unlink s!"{blocksDir}/{s}.part"
     s := s + 1
   return saved
 
@@ -1056,7 +1072,11 @@ structure Executed where
 /-! Where the executor's time goes. Every microsecond of `main`'s loop is counted in exactly one phase, so
 that over an interval the phases add up to its length; `step` counts its own, and the rest of the time it
 took (the bank hash, the chain it leaves) is `close`. Only clocks are read: nothing is decided by them. Work
-that is not IO may be done where its result is first needed, and then counts in that phase. -/
+that is not IO may be done where its result is first needed, and then counts in that phase.
+
+With each clock reading the process's major page faults are read too (`Sys.majorFaults`), and those since
+the last reading are counted in the same phase (from `faultBase`): a phase whose time goes with its faults
+was waiting for the disk (the store's pages read in), one whose faults stay near 0 was not. -/
 namespace Phase
 -- (`step`: a block executed)
 /-- the status cache asked, and the signature checkers told of the block -/
@@ -1117,7 +1137,11 @@ def workerUs : Nat := 24
 def steps : Nat := 25
 /-- when the last phase ended (`Sys.nowUs`) -/
 def mark : Nat := 26
-def size : Nat := 27
+/-- the major page faults in each timed phase: at `faultBase + p` for phase `p` -/
+def faultBase : Nat := 27
+/-- the process's major page faults when the last phase ended (`Sys.majorFaults`) -/
+def faultMark : Nat := 49
+def size : Nat := 50
 
 def names : Array String := #["cache", "bank", "plan", "send", "wait", "load", "run", "take", "keep", "drain",
   "footer", "lattice", "checks", "close", "blocks", "certs", "ask", "settle", "save", "lead", "sleep", "loop"]
@@ -1134,23 +1158,36 @@ def put (us : Array UInt64) (p : Nat) (v : UInt64) : Array UInt64 :=
 
 /-- Nothing counted yet, from now. -/
 def start : IO (Array UInt64) := do
-  return put (Array.replicate size 0) mark (← Sys.nowUs)
+  let now ← Sys.nowUs
+  return put (put (Array.replicate size 0) mark now) faultMark (← Sys.majorFaults)
 
 /-- Nothing counted yet, from when `us` was last marked. -/
-def restart (us : Array UInt64) : Array UInt64 := put (Array.replicate size 0) mark (at_ us mark)
+def restart (us : Array UInt64) : Array UInt64 :=
+  put (put (Array.replicate size 0) mark (at_ us mark)) faultMark (at_ us faultMark)
 
-/-- `us` with the time since it was last marked added at `p`, and marked now. -/
+/-- The major page faults counted in phase `p`. -/
+def faultsIn (us : Array UInt64) (p : Nat) : UInt64 := at_ us (faultBase + p)
+
+/-- `us` with the time since it was last marked added at `p`, and the major page faults since then too, and
+marked now. -/
 def lap (us : Array UInt64) (p : Nat) : IO (Array UInt64) := do
   let now ← Sys.nowUs
+  let faults ← Sys.majorFaults
   let was := at_ us mark
-  return put (add us p (if now >= was then now - was else 0)) mark now
+  let wasFaults := at_ us faultMark
+  let us := add us p (if now >= was then now - was else 0)
+  let us := if p < timed then add us (faultBase + p) (if faults >= wasFaults then faults - wasFaults else 0) else us
+  return put (put us mark now) faultMark faults
 
 /-- `us` with a block's `step` added, which began when `us` was last marked and ended now: what it did not
 count is `close`. -/
 def ofStep (us0 step : Array UInt64) : IO (Array UInt64) := do
   let now ← Sys.nowUs
+  let faults ← Sys.majorFaults
   let was := at_ us0 mark
   let took := if now >= was then now - was else 0
+  let wasFaults := at_ us0 faultMark
+  let faulted := if faults >= wasFaults then faults - wasFaults else 0
   let mut us := us0
   let mut counted : UInt64 := 0
   for hk : k in [0:min step.size mark] do
@@ -1159,7 +1196,13 @@ def ofStep (us0 step : Array UInt64) : IO (Array UInt64) := do
     us := add us k v
     if k < timed then
       counted := counted + v
-  return put (add (add us close (if took >= counted then took - counted else 0)) steps 1) mark now
+  let mut countedFaults : UInt64 := 0
+  for p in [0:timed] do
+    let v := faultsIn step p
+    us := add us (faultBase + p) v
+    countedFaults := countedFaults + v
+  us := add us (faultBase + close) (if faulted >= countedFaults then faulted - countedFaults else 0)
+  return put (put (add (add us close (if took >= counted then took - counted else 0)) steps 1) mark now) faultMark faults
 
 /-- The sum of the timed phases. -/
 def total (us : Array UInt64) : UInt64 := Id.run do
@@ -1169,21 +1212,146 @@ def total (us : Array UInt64) : UInt64 := Id.run do
     t := t + us[k]'(by omega)
   return t
 
-/-- An interval of `us` microseconds that `phases` divide, in which `final` blocks were made final, as JSON. -/
-def json (phases : Array UInt64) (us final : UInt64) : String := Id.run do
+/-- The major page faults of all the timed phases. -/
+def totalFaults (us : Array UInt64) : UInt64 := Id.run do
+  let mut t : UInt64 := 0
+  for p in [0:timed] do
+    t := t + faultsIn us p
+  return t
+
+/-- An interval of `us` microseconds that `phases` divide, in which `final` blocks were made final, as JSON;
+`faults`: the major page faults in each phase, by the same names, and `workers` those of the processes that
+run transactions (`faultsOf`). -/
+def json (phases : Array UInt64) (us final workerFaults : UInt64) : String := Id.run do
   let mut s := s!"\{\"us\": {us}, \"final\": {final}, \"executed\": {at_ phases steps}, \"here\": {at_ phases here}, \"onWorkers\": {at_ phases onWorkers}, \"workerUs\": {at_ phases workerUs}"
   for hk : k in [0:names.size] do
     s := s ++ s!", \"{names[k]}\": {at_ phases k}"
-  return s ++ "}"
+  s := s ++ s!", \"faults\": \{\"all\": {totalFaults phases}, \"workers\": {workerFaults}"
+  for hk : k in [0:names.size] do
+    s := s ++ s!", \"{names[k]}\": {faultsIn phases k}"
+  return s ++ "}}"
 
 /-- The same, as a line: each phase in milliseconds. -/
-def line (phases : Array UInt64) (us final : UInt64) : String := Id.run do
+def line (phases : Array UInt64) (us final workerFaults : UInt64) : String := Id.run do
   let mut s := s!"phases       {us / 1000} ms, {final} blocks final, {at_ phases steps} executed:"
   for hk : k in [0:names.size] do
     s := s ++ s!" {names[k]} {at_ phases k / 1000}"
-  return s ++ s!" (ms; {at_ phases here} transactions run here, {at_ phases onWorkers} on the workers, who took {at_ phases workerUs / 1000} ms)"
+  s := s ++ s!" (ms; {at_ phases here} transactions run here, {at_ phases onWorkers} on the workers, who took {at_ phases workerUs / 1000} ms)"
+  -- (the major page faults: in all, then those of each phase that had any)
+  s := s ++ s!"; major faults {totalFaults phases}"
+  for hk : k in [0:names.size] do
+    if faultsIn phases k != 0 then
+      s := s ++ s!" {names[k]} {faultsIn phases k}"
+  return s ++ s!", the workers' {workerFaults}"
 
 end Phase
+
+/-- The major page faults of processes `pids` so far, in all (`Sys.majorFaultsOf`): the workers', read once an
+interval, as they do not say it themselves. -/
+def faultsOf (pids : Array UInt64) : IO UInt64 := do
+  let mut t : UInt64 := 0
+  for pid in pids do
+    t := t + (← Sys.majorFaultsOf pid)
+  return t
+
+/-- With --live, what asking the fetchers for missing blocks came to over an interval, as seen from here:
+when a slot was first asked of a fetcher (`asked`), and when its block was first found in the directory.
+Only seen, not decided by: what is asked, and when, is as without it. -/
+structure Fetch where
+  /-- slots asked of a fetcher for the first time -/
+  asked : UInt64 := 0
+  /-- slots asked again (their block not found since they were first asked) -/
+  again : UInt64 := 0
+  /-- blocks found in the directory that had been asked for -/
+  arrived : UInt64 := 0
+  /-- blocks found that had not been asked for: the node's, as it received them (or there at the start) -/
+  unasked : UInt64 := 0
+  /-- of each block found that had been asked for, the milliseconds from first asked to found (the first 512) -/
+  waits : Array UInt64 := Array.emptyWithCapacity 512
+  deriving Inhabited
+
+namespace Fetch
+
+/-- The least of `xs` with at least half of them at or below it (0 if there are none). -/
+def median (xs : Array UInt64) : UInt64 := Id.run do
+  let mut best : UInt64 := 0
+  let mut found := false
+  for v in xs do
+    let mut below : UInt64 := 0
+    for w in xs do
+      if w <= v then
+        below := below + 1
+    if 2 * below >= xs.size.toUInt64 && (!found || v < best) then
+      best := v
+      found := true
+  return best
+
+def most (xs : Array UInt64) : UInt64 := Id.run do
+  let mut m : UInt64 := 0
+  for v in xs do
+    if v > m then
+      m := v
+  return m
+
+/-- `f` with a block found for a slot: `wasAsked` if it had been asked for, `ms` after it first was. -/
+def found (f : Fetch) (wasAsked : Bool) (ms : UInt64) : Fetch :=
+  if !wasAsked then { f with unasked := f.unasked + 1 }
+  else { f with arrived := f.arrived + 1, waits := if f.waits.size < 512 then f.waits.push ms else f.waits }
+
+/-- What is so at an interval's end, beside what `Fetch` counted over it. -/
+structure Now where
+  /-- fetchers started, and those with a slot asked of them whose block has not been found yet -/
+  fetchers : UInt64
+  busy : UInt64
+  /-- slots asked whose block has not been found yet (past the last final slot), and how long ago the oldest
+  of them was first asked (ms) -/
+  outstanding : UInt64
+  oldestMs : UInt64
+  /-- blocks held, found in the directory past the last final slot, and of them those not executed yet -/
+  held : UInt64
+  unexecuted : UInt64
+
+/-- What is so at `nowMs` of the slots asked (`askSlot`, each first asked at `askFirst`'s), past `finalSlot`, of
+the `fetchers` (a slot's latest ask went to fetcher `RunBlock.fetcherFor slot (tries - 1)`, `tries` counting
+the asks of it), and of the blocks held; and `askSlot` without the slots now past `finalSlot`, which are no
+longer waited for. -/
+def sample (askSlot askFirst tries : Vector UInt64 4096) (finalSlot nowMs fetchers : UInt64) (waiting : Array Waiting) :
+    Now × Vector UInt64 4096 := Id.run do
+  let mut slots := askSlot
+  let mut busyAt : Array Bool := Array.replicate fetchers.toNat false
+  let mut outstanding : UInt64 := 0
+  let mut oldest : UInt64 := 0
+  for hk : k in [0:4096] do
+    let sl := slots[k]'hk.upper
+    if sl != 0 then
+      if sl <= finalSlot then
+        slots := slots.set k 0 hk.upper
+      else
+        outstanding := outstanding + 1
+        let first := askFirst[k]'hk.upper
+        oldest := max oldest (if nowMs >= first then nowMs - first else 0)
+        if fetchers != 0 then
+          let t := tries[k]'hk.upper
+          let f := RunBlock.fetcherFor sl (if t == 0 then 0 else t - 1) fetchers.toNat % fetchers.toNat
+          if h : f < busyAt.size then
+            busyAt := busyAt.set f true h
+  let mut busy : UInt64 := 0
+  for b in busyAt do
+    if b then
+      busy := busy + 1
+  let mut unexecuted : UInt64 := 0
+  for w in waiting do
+    if !w.executed then
+      unexecuted := unexecuted + 1
+  return (⟨fetchers, busy, outstanding, oldest, waiting.size.toUInt64, unexecuted⟩, slots)
+
+def json (f : Fetch) (n : Now) : String :=
+  s!"\{\"asked\": {f.asked}, \"again\": {f.again}, \"arrived\": {f.arrived}, \"unasked\": {f.unasked}, \"waitMedianMs\": {median f.waits}, \"waitMaxMs\": {most f.waits}, \"fetchers\": {n.fetchers}, \"busy\": {n.busy}, \"outstanding\": {n.outstanding}, \"oldestMs\": {n.oldestMs}, \"held\": {n.held}, \"unexecuted\": {n.unexecuted}}"
+
+def line (f : Fetch) (n : Now) : String :=
+  s!"fetch        {f.asked} slots asked, {f.again} again; {f.arrived} blocks came as asked (from asked to found: median {median f.waits} ms, at most {most f.waits} ms), {f.unasked} unasked (the node's); fetchers waited on {n.busy} of {n.fetchers}, {n.outstanding} slots still to come, the oldest asked {n.oldestMs} ms ago; {n.held} blocks held past the final slot, {n.unexecuted} not executed yet"
+
+end Fetch
 
 /-- Inflation as the features turned on after slot `since` leave it (`Features.inflation`). -/
 def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt64) : ByteArray := Id.run do
@@ -2430,14 +2598,14 @@ def announce (sock : UInt64) (port : UInt16) (stateDir : String) (m : Snapshot.M
   tell sock port (signersEvent epoch)
 
 /-- How the executor is going, for the node to show (see `Export.json`); `phases`: where its time went since it
-last said (`Phase.json`). -/
+last said (`Phase.json`); `fetch`: what asking for missing blocks came to (`Fetch.json`). -/
 def status (slot executed early certified tip savedSlot : UInt64) (stopped : Bool) (recent : Array Bool) (recentAt : UInt64)
-    (phases : String) : IO ByteArray := do
+    (phases fetch : String) : IO ByteArray := do
   -- of the last 1,000 blocks made final while this node was at the tip (not catching up), how many it had executed first
   let mut recentEarly := 0
   for b in recent do
     if b then recentEarly := recentEarly + 1
-  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"recentFinal\": {min recentAt recent.size.toUInt64}, \"recentEarly\": {recentEarly}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}, \"phases\": {phases}}".toUTF8
+  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"recentFinal\": {min recentAt recent.size.toUInt64}, \"recentEarly\": {recentEarly}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}, \"phases\": {phases}, \"fetch\": {fetch}}".toUTF8
 
 def main : IO Unit := do
   let args ← RunProgram.args
@@ -2584,6 +2752,8 @@ def main : IO Unit := do
       hearChecker := hearChecker.push hear
   -- ---- the processes that run transactions (`Parallel`), started before there is much to copy
   let mut workers : Array Parallel.Worker := Array.emptyWithCapacity 32
+  -- (their pids, for their major page faults: `faultsOf`)
+  let mut workerPids : Array UInt64 := Array.emptyWithCapacity 33
   if workerCount > 32 then
     workerCount := 32
   if workerCount != 0 then
@@ -2604,6 +2774,7 @@ def main : IO Unit := do
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"
+      workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
         Array.emptyWithCapacity 4, false⟩
   let mut signaturesChecked : UInt64 := 0
@@ -2814,6 +2985,13 @@ def main : IO Unit := do
   -- the cluster's newest slot, as the node last said; when each slot's block was last asked for
   let mut tip : UInt64 := 0
   let mut asked : Vector UInt64 4096 := Vector.replicate 4096 0
+  -- how many times each slot was asked for (by slot % 4096): each time another fetcher is asked
+  let mut tries : Vector UInt64 4096 := Vector.replicate 4096 0
+  -- (for the `fetch` line, `Fetch`: the slot each entry of `askFirst` is for, until its block is found, and when
+  -- it was first asked; what asking came to since the last line)
+  let mut askSlot : Vector UInt64 4096 := Vector.replicate 4096 0
+  let mut askFirst : Vector UInt64 4096 := Vector.replicate 4096 0
+  let mut fetch : Fetch := {}
   let mut looked : UInt64 := 0
   -- the slot whose state is saved, and when it was
   let mut savedSlot := slot
@@ -2882,6 +3060,7 @@ def main : IO Unit := do
   -- (where the time goes, since `since`, when `sinceN` blocks were final: `Phase`)
   let mut phases ← Phase.start
   let mut since := Phase.at_ phases Phase.mark
+  let mut workerFaultsAt ← faultsOf workerPids
   let mut sinceN := n
   repeat
     phases ← Phase.lap phases Phase.loop
@@ -3036,10 +3215,18 @@ def main : IO Unit := do
       -- what has arrived in the directory since
       phases ← Phase.lap phases Phase.loop
       for s in [1:257] do
-        if waitingAt waiting (final.slot + s.toUInt64) == Sbpf.notFound then
-          let w ← savedBlock blocksDir (final.slot + s.toUInt64)
+        let sl := final.slot + s.toUInt64
+        if waitingAt waiting sl == Sbpf.notFound then
+          let w ← savedBlock blocksDir sl
           if w.block.error == "" then
             waiting := waiting.push w
+            -- (found: when it was asked for, if it was, for the `fetch` line)
+            let wasAsked := askSlot[sl.toNat % 4096]'(by omega) == sl
+            let first := askFirst[sl.toNat % 4096]'(by omega)
+            let at_ ← Sys.nowMs
+            fetch := fetch.found wasAsked (if at_ >= first then at_ - first else 0)
+            if wasAsked then
+              askSlot := askSlot.set (sl.toNat % 4096) 0 (by omega)
       phases ← Phase.lap phases Phase.blocks
       let (found, _, _, known) := next waiting final.slot final.id true
       if found == Sbpf.notFound && waitingAt waiting known != Sbpf.notFound then
@@ -3085,7 +3272,17 @@ def main : IO Unit := do
             if (want == missing || (want + 16 <= tip && !(skipped waiting want))) && waitingAt waiting want == Sbpf.notFound
                 && now - asked[want.toNat % 4096]'(by omega) > (if want == missing then 8000 else 30000) then
               asked := asked.set (want.toNat % 4096) now (by omega)
-              let fd := askFetcher[want.toNat % askFetcher.size]'(Nat.mod_lt _ (Nat.pos_of_ne_zero ha))
+              if askSlot[want.toNat % 4096]'(by omega) == want then
+                fetch := { fetch with again := fetch.again + 1 }
+              else
+                askSlot := askSlot.set (want.toNat % 4096) want (by omega)
+                askFirst := askFirst.set (want.toNat % 4096) now (by omega)
+                fetch := { fetch with asked := fetch.asked + 1 }
+              -- (not the same fetcher as last time: one that cannot get the slot would hold it up for good)
+              let attempt := tries[want.toNat % 4096]'(by omega)
+              tries := tries.set (want.toNat % 4096) (attempt + 1) (by omega)
+              let k := RunBlock.fetcherFor want attempt askFetcher.size % askFetcher.size
+              let fd := askFetcher[k]'(Nat.mod_lt _ (Nat.pos_of_ne_zero ha))
               let _ ← Sys.writeFully fd (u64 want)
       phases ← Phase.lap phases Phase.ask
     else
@@ -3235,16 +3432,25 @@ def main : IO Unit := do
         world ← world.save final.slot
       phases ← Phase.lap phases Phase.save
       if live && now - reported >= 5000 then
-        let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false finals finalsAt (Phase.json phases (Phase.at_ phases Phase.mark - since) (n - sinceN)))
+        let wf ← faultsOf workerPids
+        let workerFaults := if wf >= workerFaultsAt then wf - workerFaultsAt else 0
+        workerFaultsAt := wf
+        let (fetchNow, kept) := Fetch.sample askSlot askFirst tries final.slot now askFetcher.size.toUInt64 waiting
+        askSlot := kept
+        let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false finals finalsAt (Phase.json phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults) (fetch.json fetchNow))
         IO.println s!"slot {final.slot}: {n} blocks executed, every bank hash matching, {early} of them before they were final, {certified} certificates checked{if invalid != 0 then s!", {invalid} blocks not valid" else ""} · {(now - reported) / (n - reportedAt)} ms a block · {if tip > final.slot then tip - final.slot else 0} slots behind"
-        IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN))
+        IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults)
+        IO.println (fetch.line fetchNow)
+        fetch := {}
         reported := now
         reportedAt := n
         since := Phase.at_ phases Phase.mark
         phases := Phase.restart phases
         sinceN := n
       else if !live && timing && Phase.at_ phases Phase.mark - since >= 5000000 then
-        IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN))
+        let wf ← faultsOf workerPids
+        IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) (if wf >= workerFaultsAt then wf - workerFaultsAt else 0))
+        workerFaultsAt := wf
         since := Phase.at_ phases Phase.mark
         phases := Phase.restart phases
         sinceN := n
@@ -3295,11 +3501,35 @@ def main : IO Unit := do
         IO.println s!"slot {x.slot}: {if r.error != "" then r.error else "its bank hash is not the one its footer states"}, so it is not built on"
       continue
     phases ← Phase.lap phases Phase.loop
+    -- (with --live, while no block is made final, where the time goes and what asking comes to are still said
+    -- every 5 s, as when blocks are: a stall shows in them)
+    if live then
+      let now ← Sys.nowMs
+      if now - reported >= 5000 then
+        let wf ← faultsOf workerPids
+        let workerFaults := if wf >= workerFaultsAt then wf - workerFaultsAt else 0
+        workerFaultsAt := wf
+        let (fetchNow, kept) := Fetch.sample askSlot askFirst tries final.slot now askFetcher.size.toUInt64 waiting
+        askSlot := kept
+        let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false finals finalsAt (Phase.json phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults) (fetch.json fetchNow))
+        IO.println s!"slot {final.slot}: {n - reportedAt} blocks made final in the last {(now - reported) / 1000} s, none now · {if tip > final.slot then tip - final.slot else 0} slots behind"
+        IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults)
+        IO.println (fetch.line fetchNow)
+        fetch := {}
+        reported := now
+        reportedAt := n
+        since := Phase.at_ phases Phase.mark
+        phases := Phase.restart phases
+        sinceN := n
+      phases ← Phase.lap phases Phase.loop
     IO.sleep 20
     phases ← Phase.lap phases Phase.sleep
   if live || timing then
     phases ← Phase.lap phases Phase.loop
-    IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN))
+    let wf ← faultsOf workerPids
+    IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) (if wf >= workerFaultsAt then wf - workerFaultsAt else 0))
+    if live then
+      IO.println (fetch.line (Fetch.sample askSlot askFirst tries final.slot (← Sys.nowMs) askFetcher.size.toUInt64 waiting).1)
   if live then
     let _ ← checkpoint world dir blocksDir savedSlot final
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"

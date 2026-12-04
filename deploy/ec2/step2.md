@@ -58,8 +58,10 @@ The question for this run is why the executor takes as long as it does a block: 
 the store (disk), computing, or waiting for the workers or for blocks. Three sources answer it.
 
 1. **`phases` lines in `replay.log`** (after each `slot N: K blocks executed` line, and in
-   `replay.json`): the executor's own split of its time, by what it was doing. A client from before the
-   per-phase timing prints none.
+   `replay.json`): the executor's own split of its time, by what it was doing, each phase with the major
+   page faults it had (disk waits of main's own, per phase: the per-process counts in `procs.log` cannot
+   tell which phase they fell in), and a `fetch` line on the blocks asked for and found (see "Blocks
+   coming in" below). A client from before the per-phase timing prints none.
 2. **Machine samples**: each minute the watcher writes, in `/var/lib/leansol/step2`:
 
    | file | one line per sample | read it as |
@@ -96,6 +98,8 @@ How to tell the cases apart:
 | A leader's bad block | `replay.log`: `its bank hash is not the one its footer states, so it is not built on` | rare, and not a stop. If the chain later makes that block final, the executor stops: then the client is wrong. |
 | Replay lag | `... N slots behind` in `replay.log`, and in `watch.log` | falls, if the executor is faster than the chain. From a snapshot it starts tens of thousands of slots behind, because the snapshot is hours old. Do not assume 400 ms a slot: on 2026-12-04 mainnet made 4.66 slots a second (about 215 ms a slot), and on an i4i.8xlarge with `--workers 8` and 96 fetchers the executor took 85–250 ms a block when the block was on hand, 4.3 blocks a second at best. That is slower than the chain, so the lag grew (from 20,433 to 26,353 slots in about 45 min) and the tip was never reached. To catch up the executor needs well under 215 ms a block on average, waits for fetches included. If the lag rises steadily, the executor is too slow on this machine: record `ms a block` and stop. |
 | Where a block's time goes | `replay.log`: the `phases ...` line after each `blocks executed` line, and `"phases"` in the spool's `replay.json` (microseconds) | record them. Each splits the interval since the last one into phases that add up to it: `sleep`, `blocks` and `ask` are waiting for blocks to arrive; `send`, `wait`, `load`, `run`, `take` and `keep` are the transactions; `checks` is waiting for the signature checkers. |
+| Why it goes there | the same `phases` line ends with `major faults N` (each phase that had any, then `the workers' N`); `"faults"` in `replay.json`'s `"phases"` | a major fault is a page of the store read from disk. A phase whose time rises with its faults (`send`, `load`, `keep`, `lattice` above all) is waiting for the NVMe; one whose faults stay near 0 is spending CPU. Many faults on the workers mean they read the store themselves. |
+| Blocks coming in | `replay.log`: the `fetch ...` line after each `phases` line; `"fetch"` in `replay.json` | `asked`/`again`: slots asked of the fetchers, first time and again (again means the first ask brought nothing within 8–30 s); `came as asked` with the median and longest ms from asked to found; `unasked`: the node's own; `fetchers waited on B of F`: fetchers with a slot asked of them still to come (all F waited on and a growing `oldest` mean the fetchers are the limit); `held`/`not executed yet`: blocks on disk ahead of the executor (many not executed means the executor is the limit). While no block goes final these lines still come every 5 s, after a `... none now` line, so a stall shows in them. |
 | Blocks received | `leansol_blocks_verified_total`, `leansol_blocks_invalid_total`, `leansol_slots_repaired_total` | verified rises about 2.5 a second. Invalid stays near 0. |
 | Signatures | `leansol_signatures_bad_total` | stays near 0. |
 | CPU | `top`, `mpstat -P ALL 60`, `procs.log` | the node takes about 6 cores, the executor 1 plus its workers. |
