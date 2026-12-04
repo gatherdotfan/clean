@@ -3018,8 +3018,16 @@ def main : IO Unit := do
   -- it whose stakes are known
   let sock ← if votes != 0 then Sys.udpSocket else pure 0
   let mut announced : Array UInt64 := Array.emptyWithCapacity 4
-  if votes != 0 then
+  -- (STATE/replay holds what the vote service reads and where the workers' time went: made, and checked, when
+  -- either is written there, --live or not, --votes or not)
+  if votes != 0 || workerCount != 0 then
     Sys.mkdir s!"{stateDir}/replay"
+    let d ← Sys.openFile s!"{stateDir}/replay" 0x10000
+    if Sys.isErr d then
+      fail s!"cannot make {stateDir}/replay (errno {Sys.errno d})"
+    else
+      Sys.close d
+  if votes != 0 then
     -- (the vote service counts its deadlines in slots as long as these)
     let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/slot-ms.bin" (u64 (SlotTime.nsAt manifest.regimes slot / 1000000))
     -- (and how the cluster's epochs go, from the bank: the vote service counts the epochs of slots by it)
@@ -3032,6 +3040,7 @@ def main : IO Unit := do
   let mut announcedAt ← Sys.monoMs
   let usageSince ← Sys.nowMs
   let mut usageWritten := usageSince
+  let mut usageUnwritten := false
   let (nodeIp, nodePort) := RunBlock.parseAddr node
   -- the cluster's newest slot, as the node last said; when each slot's block was last asked for
   let mut tip : UInt64 := 0
@@ -3258,7 +3267,9 @@ def main : IO Unit := do
       let mut files : Array String := Array.emptyWithCapacity workerCount
       for wi in [0:workerCount] do
         files := files.push s!"{stateDir}/replay/programs-{wi}.bin"
-      let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/programs.json" (← Parallel.usageJson files usageSince usageWritten 300).toUTF8
+      if !(← Sys.writeFileAtomic s!"{stateDir}/replay/programs.json" (← Parallel.usageJson files usageSince usageWritten 300).toUTF8) && !usageUnwritten then
+        usageUnwritten := true
+        IO.eprintln s!"leansol replay: cannot write {stateDir}/replay/programs.json: the workers' time by program is not reported"
     -- ---- the next final block
     let mut chosen := Sbpf.notFound
     if live then

@@ -33,6 +33,8 @@ jobs:
         run: tests/snapshot_load.sh
       - name: that test fails when the loads it compares fail, or when there is nothing to load
         run: tests/snapshot_load_control.sh
+      - name: replay --live with workers writes its report of program time without --votes
+        run: tests/programs_report.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
       - name: the systemd units in deploy/ are wired to one another, and the executor's tells the vote service
