@@ -12,7 +12,8 @@ fetcher, and the replay waited on it for good. Here:
   and real shreds of another slot) does not keep it past its budget, and neither do more peers to ask
   than there is time to sign requests to;
 - a peer that answers every request at once gets a block in one attempt: the answers are read between
-  rounds of requests, however long signing those takes;
+  rounds of requests, however long signing those takes; and the shreds are asked for as soon as the
+  slot's end is learned;
 - a peer that answers only one request in four gets a block over several short attempts when each goes
   on from what the last one got (`packPart`, `unpackPart`), where one attempt alone does not;
 - what `unpackPart` will not take, and which fetcher gets each attempt at a slot (`fetcherFor`).
@@ -125,8 +126,15 @@ def main : IO Unit := do
     Sys.exit 0
   let peers : Array RunBlock.Peer := #[{ key := filled 32 5, ip := loopback, port := peerPort, state := 0 }]
   let (prompt, _) ← RunBlock.fetchFrom port seed pubkey peers slot 0 10000 (Array.emptyWithCapacity 0) Shred.maxData leader
-  Sys.kill pid 9
   IO.println s!"a peer that answers every request: one attempt of 10 s gets the block: {prompt.complete && same prompt.block shreds}"
+  -- (the shreds are asked for as soon as the end is learned, not once the 300 ms of listening for it are up:
+  -- an attempt of 250 ms at the last 8 shreds gets them, where it used to spend all of it listening)
+  let port8 ← Udp.bind loopback 0 20
+  let t0 ← Sys.nowMs
+  let (ending8, _) ← RunBlock.fetchFrom port8 seed pubkey peers slot 8 250 (Array.emptyWithCapacity 0) Shred.maxData leader
+  let took := (← Sys.nowMs) - t0
+  Sys.kill pid 9
+  IO.println s!"  an attempt of 250 ms at the last 8 shreds gets them: {ending8.complete && ending8.have_ == 8}, before the 250 ms are up: {took < 250}"
 
   -- 3. a peer that answers one request in four
   let port ← Udp.bind loopback 0 20

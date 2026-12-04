@@ -389,7 +389,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
   -- (the epochs whose tree is not known, as reported: each said once)
   let mut treeUnknown : Array UInt64 := Array.emptyWithCapacity 4
   repeat
-    let now ← Sys.nowMs
+    let now ← Sys.monoMs
     if now - refreshed > 3000 then
       refreshed := now
       snap ← Directory.read sh.directory

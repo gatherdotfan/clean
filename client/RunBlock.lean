@@ -193,22 +193,24 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   let mut asked : Vector UInt64 Shred.maxData := Vector.replicate Shred.maxData 0
   let mut first := 0
   let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1
-  let started ← Sys.nowMs
+  let started ← Sys.monoMs
   let deadline := started + budgetMs
   let mut round : UInt64 := 0
   let mut turn : UInt64 := 0
   repeat
-    let now ← Sys.nowMs
+    let now ← Sys.monoMs
+    -- (a request carries when it was made by the wall clock, which the validator compares with its own)
+    let wall ← Sys.nowMs
     if now >= deadline || (last < Shred.maxData && have_ >= wanted.toUInt64) then
       break
     -- ask: while the end is unknown, everyone for the highest shred; then, for each missing shred, the next peer in turn
     -- (each request is signed, which takes a while: no more are sent once the budget is spent)
     if h : last >= Shred.maxData then
       for p in peers do
-        if (← Sys.nowMs) >= deadline then
+        if (← Sys.monoMs) >= deadline then
           break
         if p.state != 2 || round % 4 == 0 then
-          port.send p.ip p.port (Repair.request Repair.highestWindowIndex seed pubkey p.key now nonce slot 0)
+          port.send p.ip p.port (Repair.request Repair.highestWindowIndex seed pubkey p.key wall nonce slot 0)
           nonce := nonce + 1
           requests := requests + 1
     else
@@ -216,7 +218,7 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
       for h2 : i in [first:last + 1] do
         have hi : i < Shred.maxData := by have : i < last + 1 := h2.upper; omega
         if shreds[i].size == 0 && sent < 400 && now - asked[i] >= 200 then
-          if (← Sys.nowMs) >= deadline then
+          if (← Sys.monoMs) >= deadline then
             break
           asked := asked.set i now
           -- prefer peers that have answered; fall back to the rest
@@ -232,7 +234,7 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
           -- (with nobody to ask there is nothing to send)
           if h3 : chosen < peers.size then
             let p := peers[chosen]'h3
-            port.send p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key now nonce slot i.toUInt64)
+            port.send p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key wall nonce slot i.toUInt64)
             nonce := nonce + 1
             requests := requests + 1
             sent := sent + 1
@@ -243,7 +245,10 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
     -- longer than it was given (and the clock is read after every datagram, so however many keep coming
     -- they cannot hold it here). The while is counted from when the sending ended, not from when the round
     -- began: signing 400 requests can take longer than the 100 ms, and then only one answer was read a round.
-    let listenUntil := min ((← Sys.nowMs) + (if last >= Shred.maxData then 300 else 100)) deadline
+    -- While the end is unknown, the listening stops as soon as a shred tells it: the shreds can then be asked
+    -- for at once, rather than when the 300 ms are up (most of a small block's fetch, on every block).
+    let endKnown := last < Shred.maxData
+    let listenUntil := min ((← Sys.monoMs) + (if endKnown then 100 else 300)) deadline
     repeat
       let d ← port.recv
       if d.data.size != 0 then
@@ -274,12 +279,14 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
               if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
                 shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
-      if (← Sys.nowMs) >= listenUntil || (last < Shred.maxData && have_ >= wanted.toUInt64) then
+      if (← Sys.monoMs) >= listenUntil || (last < Shred.maxData && (have_ >= wanted.toUInt64 || !endKnown)) then
         break
-    for k in [0:peers.size] do
-      if h : k < peers.size then
-        if (peers[k]'h).state == 0 then
-          peers := peers.set k { peers[k]'h with state := 2 } h
+    -- (those that did not answer are silent, unless the listening was cut short by the end being learned)
+    if endKnown || last >= Shred.maxData then
+      for k in [0:peers.size] do
+        if h : k < peers.size then
+          if (peers[k]'h).state == 0 then
+            peers := peers.set k { peers[k]'h with state := 2 } h
   return (⟨shreds.toArray, last, have_, requests, pings, first, wanted⟩, peers)
 
 /-- `fetchFrom` with nothing in hand. -/
@@ -365,11 +372,11 @@ def fromFile (path : String) : IO Unit := do
   let b ← Sys.readFile path 0x4000000
   if b.size < 104 + Shred.dataPayload || b.extract 0 8 != magic || (b.size - 104) % Shred.dataPayload != 0 then
     RunProgram.fail s!"{path} is not a saved block"
-  let t0 ← Sys.nowMs
+  let t0 ← Sys.monoMs
   -- (a parent's blockhash or last root saved as zeros was not known when the block was saved, as in the
   -- node's spool or from a replay fetcher: that tie to the parent is not checked, as for `block SLOT`)
   let r := Block.checkSaved b
-  let t1 ← Sys.nowMs
+  let t1 ← Sys.monoMs
   IO.println s!"slot         {r.slot} (from {path})"
   if r.error != "" then
     IO.println s!"result       INVALID: {r.error}"
@@ -451,9 +458,9 @@ def main : IO Unit := do
 
   let port ← Udp.bind 0 0 20
   Sys.setRecvBuffer port.sock 8388608
-  let t0 ← Sys.nowMs
+  let t0 ← Sys.monoMs
   let (got, asked) ← fetch port seed pubkey peers slot 0 12000
-  let t1 ← Sys.nowMs
+  let t1 ← Sys.monoMs
   let mut answered := 0
   for p in asked do
     if p.state == 1 then
@@ -472,9 +479,9 @@ def main : IO Unit := do
     let parent := slot - first.parentOffset
     let (tail, _) ← fetch port seed pubkey asked parent 64 6000
     let (previous, previousRoot) := ending tail
-    let t2 ← Sys.nowMs
+    let t2 ← Sys.monoMs
     let r := Block.verify shreds candidates Wire.bad previous previousRoot
-    let t3 ← Sys.nowMs
+    let t3 ← Sys.monoMs
     if r.error != "" then
       IO.println s!"result       INVALID: {r.error}"
       Sys.exit 1

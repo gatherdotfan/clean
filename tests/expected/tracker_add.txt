@@ -1,0 +1,2 @@
+200 blocks, 12000 transactions, 7994 over a limit: 3716 the block's cost, 492 an account's cost alone, 2329 the cost on an account written, 1457 the bytes created
+differing from adding one by one: 0

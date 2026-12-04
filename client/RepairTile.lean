@@ -126,14 +126,14 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
   let mut ids := Repair.Seen.empty
   -- bytes that may still go out this second: 12 MB a second
   let mut allowance : UInt64 := 12000000
-  let mut refilled ← Sys.nowMs
+  let mut refilled ← Sys.monoMs
   let mut pings : UInt64 := 0
   repeat
     match ← sh.toRepair.recv 500 with
     | none => pure ()
     | some msg =>
       let p := msg.data
-      let now ← Sys.nowMs
+      let now ← Sys.monoMs
       if now > refilled then
         allowance := min 12000000 (allowance + 12000 * (now - refilled))
         refilled := now
@@ -147,7 +147,8 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
           -- (at most 4,096 remembered: those not heard from for 21 minutes give way first, then the older half)
           known := known.note key now (now - 1280000) 4096
         continue
-      if !(Repair.genuine p cfg.pubkey now) || p.extract 68 100 == cfg.pubkey then
+      -- (a request says when it was made by its sender's wall clock: compared with this one's)
+      if !(Repair.genuine p cfg.pubkey (← Sys.nowMs)) || p.extract 68 100 == cfg.pubkey then
         continue
       let key := p.extract 68 100 ++ Wire.putU64 ByteArray.empty msg.tag
       let since := known.time key

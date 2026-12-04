@@ -184,6 +184,64 @@ def writable (tx : Tx.Transaction) (keys : Array ByteArray) : Array UInt64 := Id
       out := out.push (Wire.u64 keys[k] 0)
   return out
 
+/-- The accounts `tx` locks for writing, as Agave's cost tracker charges them: `writable`, less the reserved
+accounts and (unless the upgradeable loader is among its keys) the programs it invokes, as `Bank.process`
+makes them read-only. -/
+def writableLocked (tx : Tx.Transaction) (keys : Array ByteArray) : Array UInt64 := Id.run do
+  let m := tx.message
+  let mut borrowed : UInt64 := 0
+  for l in m.lookups do
+    borrowed := borrowed + l.writable.size.toUInt64
+  let mut loaderPresent := false
+  for key in keys do
+    if key == Sbpf.loaderId then loaderPresent := true
+  let mut out : Array UInt64 := Array.emptyWithCapacity 16
+  for hk : k in [0:keys.size] do
+    let key := keys[k]
+    let mut invoked := false
+    if !loaderPresent then
+      for ix in m.instructions do
+        if ix.program == k then invoked := true
+    if ((k < m.signers - m.readonlySigned) || (k >= m.signers && k < m.keys.size - m.readonlyUnsigned)
+        || (k >= m.keys.size && (k - m.keys.size).toUInt64 < borrowed)) && !invoked && !(Bank.reserved key) then
+      out := out.push (Wire.u64 key 0)
+  return out
+
+/-- Bytes of accounts the system program's instructions in `tx` ask to create, exactly as Agave's cost model
+counts them: each such instruction's space, at most 20 MiB in all; nothing at all if one of them does not
+decode (too short for its kind, an unknown kind) or asks for more than 10 MiB. -/
+def allocatedExact (tx : Tx.Transaction) : UInt64 := Id.run do
+  let m := tx.message
+  let mut sum : UInt64 := 0
+  for ix in m.instructions do
+    let program := if h : ix.program < m.keys.size then m.keys[ix.program] else ByteArray.empty
+    if program == Sbpf.systemProgram then
+      let d := ix.data
+      let size := d.size.toUInt64
+      let tag := Wire.u32 d 0
+      let seed := Wire.u64 d 36
+      -- the bytes each kind needs (with a seed, the seed's own), and where its space is (0: it has none)
+      let (need, at_) : UInt64 × UInt64 :=
+        if size < 4 then (4, 0)
+        else if tag == 0 || tag == 13 then (52, 12)
+        else if tag == 1 || tag == 6 || tag == 7 then (36, 0)
+        else if tag == 2 || tag == 5 then (12, 0)
+        else if tag == 4 || tag == 12 then (4, 0)
+        else if tag == 8 then (12, 4)
+        else if tag == 3 then (if seed > 1232 then 0xFFFFFFFFFFFFFFFF else 92 + seed, 52 + seed)
+        else if tag == 9 then (if seed > 1232 then 0xFFFFFFFFFFFFFFFF else 84 + seed, 44 + seed)
+        else if tag == 10 then (if seed > 1232 then 0xFFFFFFFFFFFFFFFF else 76 + seed, 0)
+        else if tag == 11 then (if Wire.u64 d 12 > 1232 then 0xFFFFFFFFFFFFFFFF else 52 + Wire.u64 d 12, 0)
+        else (0xFFFFFFFFFFFFFFFF, 0)
+      if need > size then
+        return 0
+      if at_ != 0 then
+        let space := Wire.u64 d at_.toNat
+        if space > 10485760 then
+          return 0
+        sum := sum + space
+  return min sum 20971520
+
 /-- Whether `cost` more, `allocated` more and `cost` on each of `accounts` fit in the block's limits. -/
 def Costs.fits (c : Costs) (cost allocated : UInt64) (accounts : Array UInt64) : Bool := Id.run do
   if c.total + cost > blockUnits || cost > accountUnits || c.allocated + allocated > allocatedMost then
@@ -390,18 +448,26 @@ structure Tracker where
 def Tracker.empty : Tracker := ⟨0, 0, Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, Array.replicate 4096 0⟩
 
 /-- `Sbpf.keyLink` for the address about to be pushed (at `keys.size`), the table first doubled when the
-addresses would fill half of it. -/
+addresses would fill half of it. (`slots` is read before it is taken: a parameter read after `t := slots`
+keeps a second reference to the table until the function returns, and the link would then copy all of it.) -/
 def keyLinkGrowing (slots : Array UInt64) (keys : Array ByteArray) (key : ByteArray) : Array UInt64 := Id.run do
+  let size := slots.size
   let mut t := slots
-  if 2 * (keys.size + 1) > slots.size then
-    t := Array.replicate (2 * slots.size + 1024) 0
+  if 2 * (keys.size + 1) > size then
+    t := Array.replicate (2 * size + 1024) 0
     for h : k in [0:keys.size] do
       t := Sbpf.keyLink t keys keys[k] k
   return Sbpf.keyLink t keys key keys.size
 
 /-- A transaction processed, costing `cost`, creating `allocated` bytes of accounts and writing `writable`,
 added as Agave's `CostTracker::try_add` adds it: the tracker after, and the limit it would go over ("" if
-none: then it is added). -/
+none: then it is added).
+
+Every limit is checked first, the tracker only read (as Agave's `would_fit`, then `add_transaction_cost`);
+the tracker is then taken apart and its arrays changed in place. (Changing them while `t0` was still kept,
+to be returned should a later account go over, copied the arrays of addresses, costs and slots, and took a
+reference to every address again, for each transaction: a block's cost grew with the square of its
+accounts.) -/
 def Tracker.add (t0 : Tracker) (l : Limits) (cost allocated : UInt64) (writable : Array ByteArray) : Tracker × String := Id.run do
   if t0.total + cost > l.block then
     return (t0, s!"its cost, {cost}, takes the block's to {t0.total + cost}, over {l.block} (WouldExceedMaxBlockCostLimit)")
@@ -409,17 +475,31 @@ def Tracker.add (t0 : Tracker) (l : Limits) (cost allocated : UInt64) (writable 
     return (t0, s!"its cost, {cost}, is over the {l.account} an account may take (WouldExceedMaxAccountCostLimit)")
   if t0.allocated + allocated > l.allocated then
     return (t0, s!"it takes the bytes of accounts created to {t0.allocated + allocated}, over {l.allocated} (WouldExceedAccountDataBlockLimit)")
-  let mut t := { t0 with total := t0.total + cost, allocated := t0.allocated + allocated }
+  -- each account written, in order: what it would cost with this transaction (what it cost before, and this
+  -- cost once for each time the account came before it in `writable`, as adding them one by one gives)
+  for h : i in [0:writable.size] do
+    let key := writable[i]'h.upper
+    let at_ := Sbpf.keyAt t0.slots t0.accounts key
+    let mut now : UInt64 := if hu : at_ < t0.units.size then t0.units[at_] else 0
+    for hj : j in [0:i] do
+      if writable[j]'(Nat.lt_trans hj.upper h.upper) == key then
+        now := now + cost
+    now := now + cost
+    if now > l.account then
+      return (t0, s!"it takes the cost on account {Base58.encode key} to {now}, over {l.account} (WouldExceedMaxAccountCostLimit)")
+  let ⟨total, allocatedBefore, accounts0, units0, slots0⟩ := t0
+  let mut accounts := accounts0
+  let mut units := units0
+  let mut slots := slots0
   for key in writable do
-    let at_ := Sbpf.keyAt t.slots t.accounts key
-    if h : at_ < t.units.size then
-      let now := t.units[at_] + cost
-      if now > l.account then
-        return (t0, s!"it takes the cost on account {Base58.encode key} to {now}, over {l.account} (WouldExceedMaxAccountCostLimit)")
-      t := { t with units := t.units.set at_ now h }
+    let at_ := Sbpf.keyAt slots accounts key
+    if h : at_ < units.size then
+      units := units.set at_ (units[at_] + cost) h
     else
-      t := { t with slots := keyLinkGrowing t.slots t.accounts key, accounts := t.accounts.push key, units := t.units.push cost }
-  return (t, "")
+      slots := keyLinkGrowing slots accounts key
+      accounts := accounts.push key
+      units := units.push cost
+  return (⟨total + cost, allocatedBefore + allocated, accounts, units, slots⟩, "")
 
 /-- The accounts a transaction may lock (Agave's `get_transaction_account_lock_limit`): 128 with
 `increase_tx_account_lock_limit`, else 64. -/

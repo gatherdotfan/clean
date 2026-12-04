@@ -190,6 +190,36 @@ def createFileNew (path : String) (data : ByteArray) (mode : UInt64) : IO Bool :
   let _ ← syscall 87 tp 0 0 0 0 0
   return ok
 
+/-- Reads a whole file for a record that safety rests on (what was voted, what was led), failing closed: `(true,
+data)` with the file's bytes, `(true, empty)` if there is no file, and `(false, empty)` if it is there but
+cannot be read whole: not opened for any reason but its absence, a read that fails, or more than `max` bytes. -/
+def readFileStrict (path : String) (max : Nat) : IO (Bool × ByteArray) := do
+  let cpath := path.toUTF8.push 0
+  let p := Unsafe.addr cpath
+  let fd ← syscall 2 (p + 24) 0 0 0 0 0
+  if isErr fd then
+    -- (ENOENT: there is none)
+    return (errno fd == 2, ByteArray.empty)
+  let mut data := ByteArray.empty
+  let mut ok := true
+  let mut going := true
+  -- (until the end of the file: one read may return less than there is)
+  while going do
+    let buf := scratch 65536
+    let r ← syscall 0 fd (Unsafe.addr buf + 24) 65536 0 0 0
+    if isErr r then
+      ok := false
+      going := false
+    else if r == 0 then
+      going := false
+    else
+      data := data ++ (← setSize buf r)
+      if data.size > max then
+        ok := false
+        going := false
+  close fd
+  return if ok then (true, data) else (false, ByteArray.empty)
+
 /-- Replaces the file at `path` with `data`, atomically: the bytes go to a
 temporary file next to it, which is then renamed over the target. Readers
 see either the old contents or the new, never a partial write. -/
@@ -256,9 +286,10 @@ def isTty (fd : UInt64) : IO Bool := do
 
 -- ------------------------------------------------------------------- clocks
 
-/-- Wall-clock time in milliseconds since the Unix epoch. The wall clock can be set back (NTP stepping it,
-a virtual machine's agent setting it to its host's every few seconds), so how long something took is
-measured with `monoMs`, not as the difference of two of these. -/
+/-- Wall-clock time in milliseconds since the Unix epoch: for a time another machine compares with its own
+clock (gossip's wallclock, a repair request's timestamp) or one printed as a date. The wall clock can be set
+back (NTP stepping it, a virtual machine's agent setting it to its host's every few seconds), so how long
+something took, a timeout or an interval is measured with `monoMs`, not with these. -/
 def nowMs : IO UInt64 := do
   let ts := scratch 16
   let p := Unsafe.addr ts
@@ -316,9 +347,22 @@ def majorFaultsOf (pid : UInt64) : IO UInt64 := do
     k := k + 1
   return 0
 
-/-- Milliseconds on a clock that only moves forward (for measuring how long something took). -/
+/-- Milliseconds on a clock that only moves forward (`CLOCK_MONOTONIC`): for how long something took, a
+timeout, an interval, or when something last happened, as this process compares it with its own later
+readings. It starts at 2^32 ms (about 49 days), not at the machine's boot, so that `now - window` never
+wraps below zero, also on a machine booted minutes ago, and a time of 0 is never a reading. A time that
+another machine compares with its own clock, or that is printed as a date, is `nowMs` (or `wallUs`). -/
 def monoMs : IO UInt64 := do
-  return (← nowUs) / 1000
+  return (← nowUs) / 1000 + 0x100000000
+
+/-- Wall-clock time in microseconds since the Unix epoch (see `nowMs`): when a block is produced. -/
+def wallUs : IO UInt64 := do
+  let ts := scratch 16
+  let p := Unsafe.addr ts
+  let _ ← syscall 228 0 (p + 24) 0 0 0 0
+  let sec ← Mem.load64 (p + 24)
+  let nsec ← Mem.load64 (p + 32)
+  return sec * 1000000 + nsec / 1000
 
 -- ---------------------------------------------------------------- processes
 
@@ -693,6 +737,13 @@ def pipe : IO (UInt64 × UInt64) := do
   let reading ← Mem.load32 (p + 24)
   let writing ← Mem.load32 (p + 28)
   return (reading, writing)
+
+/-- Reads from `fd` no longer wait: one with nothing to read fails at once (`read` then gives an empty
+array), as one at end of file does. -/
+def setNonBlocking (fd : UInt64) : IO Unit := do
+  -- fcntl(fd, F_SETFL, O_NONBLOCK)
+  let _ ← syscall 72 fd 4 0x800 0 0 0
+  pure ()
 
 /-- Asks for a pipe that holds `bytes` before a writer has to wait. -/
 def setPipeSize (fd bytes : UInt64) : IO Unit := do
