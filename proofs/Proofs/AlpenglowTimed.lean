@@ -21,14 +21,19 @@ delivery after it. Before GST nothing is bounded.
 **What the network does after GST** (`TFair`):
 * what a node holds it keeps holding;
 * a certificate a correct node holds at `u` is held by every correct node by `max u GST + Δ`;
-* a correct node holds a block of a correct leader's slot only if the leader sent it (blocks are signed).
+* a correct node holds a block of a correct leader's slot only if the leader sent it, at or before that
+  time (blocks are signed).
 And the theorem's own hypothesis, as the paper's: Rotor succeeds for each slot of the window (`Rotor`): a
 block the leader sent at `u` reaches every correct node by `max u GST + Δ`.
 
 **What a correct node does** (`THonest`), by Algorithms 1 to 3, with `Δtimeout` and `Δblock`:
-* it sets the timeouts of a window at the first time it finds a parent ready for the window's first
-  slot (Algorithm 1 line 15, Definition 17); the timeout of slot `k` then fires `Δtimeout + (k - s + 1) ·
-  Δblock` later (`TO`);
+* it sets the timeout of slot `k` (`armed v k0 k r`) for the slots of a window from a slot `k0` on, and
+  the timeout then fires `Δtimeout + (k - k0 + 1) · Δblock` later (`TO`). It does so when it finds a parent
+  ready for the window's first slot (`k0` that slot: Algorithm 1 line 15, Definition 17), or from the slot
+  of a block it holds final (a window it never found ready), or from the slot after genesis (`arm`). The
+  paper allows only the first; `Voter` and Agave's votor do all three (Agave: `initial_parent_ready` for
+  the slot after the root, and `add_missing_parent_ready` for a final block's slot when no `ParentReady`
+  of its window was seen), so the rule here allows them, and `theorem2` holds under it;
 * `tryNotar` (Algorithm 2): holding a block with its parent ready (in a window's first slot) or its
   parent voted for in the slot before (later slots), it has voted in the slot by then;
 * it votes to notarize only a block it holds;
@@ -40,15 +45,19 @@ block the leader sent at `u` reaches every correct node by `max u GST + Δ`.
 * `tryFinal` (Algorithm 2): holding a notarization certificate for a block it voted for, with no skip or
   fallback vote of its own in the slot, it votes to finalize the slot;
 * as a leader, it makes one block per slot, and from the first time it finds a parent ready for its
-  window's first slot it sends block `k` of the window by `Δblock · (k - s + 1)` later, the first built on
-  that parent and each later one on the one before (Algorithm 3).
+  window's first slot it sends block `k` of the window by `Δblock · (k - s + 1)` later, and not before
+  `Δblock · (k - s)` later, the first built on that parent and each later one on the one before
+  (Algorithm 3, its blocks paced by the slot time).
 The layer-1 rules (`Fair`, and `X.Correct` for what votes rest on) are used as they are.
 
 **The proof** (the paper's own). Let `r` be the first time the leader finds a parent `p` ready for `s`,
 and `a = max r GST`. Each correct node finds `p` ready by `a + Δ` (the certificates are forwarded) and
 holds block `k` by `a + (k - s + 1) · Δblock + Δ` (Rotor), so it votes to notarize it by then, unless it
 skipped. It set its timeouts at a time `r'` at or after GST, and the leader then found a parent ready by
-`r' + Δ`, so `r ≤ r' + Δ`. So with `2 Δ < Δtimeout` every timeout of the window fires after the node's
+`r' + Δ`, so `r ≤ r' + Δ`. Timeouts set from the slot `s + i` of a final block come later still: the
+block was sent at `r + i · Δblock` or after (the leader's pacing), and held by a correct node before it was
+final. Timeouts set from the slot after genesis are those of the first window (`s` is past genesis, so
+that is the found-ready case). So with `2 Δ < Δtimeout` every timeout of the window fires after the node's
 vote. Take the first time a correct node skips a slot of the window: a timeout can't be why (the node
 voted before it fired), nor `SafeToSkip` or `SafeToNotar` (the stake behind them needs a correct node
 that skipped earlier, or voted for a block the leader didn't send). So no correct node skips the window;
@@ -56,10 +65,11 @@ each votes to notarize each block, the notarization certificates form, each vote
 finalization certificates form.
 
 What is assumed and not derived: that some correct node finds a parent ready for the window at all (the
-paper takes this from its Lemma 42; `Live.keeps_going` gives that every correct node gets to the window
-or past it, by a timeout or a final block). The rules above are not yet derived from `Voter`; `Voter`'s
-deadlines are the timeouts here with `Δtimeout = 400 ms` and `Δblock` its slot time
-(`Voter.Events.deadline_exact`), while no stall is noted.
+paper takes this from its Lemma 42; `Live.keeps_going` gives only that every correct node gets to the
+window or past it, by a timeout or a final block, and a node can pass a window from a final block of it
+with no `ParentReady` for its first slot). `Proofs.VoterTimed` derives `arm`, `held` and `nf` from
+`Voter`'s code; `Voter`'s deadlines are the timeouts here with `Δtimeout = 400 ms` and `Δblock` its slot
+time (`Voter.Events.deadline_exact`), while no stall is noted.
 -/
 
 set_option linter.unusedSectionVars false
@@ -94,6 +104,8 @@ structure TLive (X : Net N H) extends Live X where
   sent : Nat → Nat → H → Prop
   /-- The block a slot's leader makes. -/
   blk : Nat → H
+  /-- At time `r`, `v` set the timeout of slot `k`, its window found ready from slot `k0` on. -/
+  armed : N → Nat → Nat → Nat → Prop
 
 namespace TLive
 
@@ -103,10 +115,10 @@ variable {X : Net N H} (V : TLive X)
 def FirstAt (v : N) (r s : Nat) : Prop :=
   (∃ p, V.toLive.ReadyH v r s p) ∧ ∀ t p, V.toLive.ReadyH v t s p → r ≤ t
 
-/-- `v`'s timeout of slot `k` fires at `T`: set at `r`, it fires `Δtimeout + (k - s + 1) · Δblock` later,
-`s` the window's first slot (Algorithm 1, line 15). -/
+/-- `v`'s timeout of slot `k` fires at `T`: set at `r` for the slots from `k0` on, it fires
+`Δtimeout + (k - k0 + 1) · Δblock` later (Algorithm 1, line 15, with `k0` the window's first slot). -/
 def TO (Δt Δb : Nat) (v : N) (k T : Nat) : Prop :=
-  ∃ r, V.timeout v k r ∧ T = r + Δt + (k - X.wstart k + 1) * Δb
+  ∃ k0 r, V.armed v k0 k r ∧ T = r + Δt + (k - k0 + 1) * Δb
 
 /-- `SafeToSkip(k)` in `v`'s Pool at `u` (Definition 16), for every block. -/
 def SkipEv (v : N) (u k : Nat) : Prop :=
@@ -130,11 +142,13 @@ structure TFair (Δ GST : Nat) : Prop where
   forward : ∀ v ∈ X.nodes, X.correct v = true → ∀ u (c : Cert H), V.held v u c →
     ∀ w ∈ X.nodes, X.correct w = true → V.held w (max u GST + Δ) c
   signed : ∀ v ∈ X.nodes, X.correct v = true → ∀ k t h, V.block v k t h → X.correct (V.leader k) = true →
-    ∃ u, V.sent k u h
+    ∃ u, u ≤ t ∧ V.sent k u h
 
 /-- What a correct node does, with time (see the module doc). -/
 structure THonest (Δt Δb : Nat) (v : N) : Prop where
-  tset : ∀ k r, V.timeout v k r → V.FirstAt v r (X.wstart k)
+  arm : ∀ k0 k r, V.armed v k0 k r → X.wstart k0 = X.wstart k ∧ k0 ≤ k ∧
+    ((k0 = X.wstart k ∧ ∃ p, V.toLive.ReadyH v r k0 p) ∨ (∃ h, X.slotOf h = k0 ∧ V.toLive.FinH v r h) ∨
+      k0 = X.slotOf X.genesis + 1)
   notar : ∀ k t h, V.block v k t h →
     ((X.first k = true ∧ V.toLive.ReadyH v t k (X.parent h)) ∨
       (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes v)) →
@@ -150,7 +164,7 @@ structure THonest (Δt Δb : Nat) (v : N) : Prop where
   produce : ∀ s r, X.first s = true → V.leader s = v → V.FirstAt v r s →
     V.toLive.ReadyH v r s (X.parent (V.blk s)) ∧
     ∀ k, X.wstart k = s → X.slotOf (V.blk k) = k ∧ (s < k → X.parent (V.blk k) = V.blk (k - 1)) ∧
-      ∃ u, u ≤ r + (k - s + 1) * Δb ∧ V.sent k u (V.blk k)
+      (∃ u, u ≤ r + (k - s + 1) * Δb ∧ V.sent k u (V.blk k)) ∧ ∀ u, V.sent k u (V.blk k) → r + (k - s) * Δb ≤ u
 
 variable {V} {Δ GST Δt Δb : Nat}
 
@@ -188,16 +202,16 @@ theorem backed_le {u q q' : Nat} {ok : Vote H → Prop} (hq : q' ≤ q) (h : X.B
 
 /-! ## Theorem 2 -/
 
-/-- **Theorem 2.** Let the leader of the window starting at `s` be correct; suppose no correct node set
-the window's timeouts before GST, Rotor succeeds for every slot of the window, and some correct node finds
+/-- **Theorem 2.** Let the leader of the window starting at `s` (past genesis) be correct; suppose no
+correct node set the window's timeouts before GST, Rotor succeeds for every slot of the window, and some correct node finds
 a parent ready for `s`. With `2 Δ < Δtimeout`, every correct node holds every block the leader makes in the
 window final. -/
 theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair Δ GST)
     (hH : ∀ v ∈ X.nodes, X.correct v = true → V.THonest Δt Δb v) (hΔ : 2 * Δ < Δt)
-    {s : Nat} (hs : X.first s = true)
+    {s : Nat} (hs : X.first s = true) (hgen : X.slotOf X.genesis < s)
     (hℓ : V.leader s ∈ X.nodes) (cℓ : X.correct (V.leader s) = true)
     (hlead : ∀ k, X.wstart k = s → V.leader k = V.leader s)
-    (hgst : ∀ v ∈ X.nodes, X.correct v = true → ∀ k r, X.wstart k = s → V.timeout v k r → GST ≤ r)
+    (hgst : ∀ v ∈ X.nodes, X.correct v = true → ∀ k0 k r, X.wstart k = s → V.armed v k0 k r → GST ≤ r)
     (hrotor : ∀ k, X.wstart k = s → V.Rotor Δ GST k)
     (hreach : ∃ v ∈ X.nodes, X.correct v = true ∧ ∃ t p, V.toLive.ReadyH v t s p) :
     ∀ k, X.wstart k = s → ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.toLive.FinH w t (V.blk k) := by
@@ -209,43 +223,84 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
   have hfirst : V.FirstAt (V.leader s) rl s := ⟨⟨pl, hpl⟩, fun t p hp => hmin t ⟨p, hp⟩⟩
   obtain ⟨hpar, hprod⟩ := (hH _ hℓ cℓ).produce s rl hs rfl hfirst
   have win_le : ∀ k, X.wstart k = s → s ≤ k := fun k hk => hk ▸ Net.wstart_le k
+  -- the time by which each correct node holds block `s + j`, and votes for it (if it skipped nothing)
+  have Bmono : ∀ j j', j ≤ j' → max (rl + (j + 1) * Δb) GST ≤ max (rl + (j' + 1) * Δb) GST := by
+    intro j j' h
+    have : (j + 1) * Δb ≤ (j' + 1) * Δb := Nat.mul_le_mul_right _ (by omega)
+    exact Nat.max_le.mpr ⟨Nat.le_trans (by omega) (Nat.le_max_left _ _), Nat.le_max_right _ _⟩
   -- a correct node votes to notarize, in the window, only the leader's block
   have only : ∀ n ∈ X.nodes, X.correct n = true → ∀ k h u, X.wstart k = s → (Vote.notar k h, u) ∈ X.votes n →
       h = V.blk k := by
     intro n hn cn k h u hk hx
     obtain ⟨t, _, hb⟩ := (hH n hn cn).held k h u hx
     have cl : X.correct (V.leader k) = true := by rw [hlead k hk]; exact cℓ
-    obtain ⟨u', hs'⟩ := hT.signed n hn cn k t h hb cl
+    obtain ⟨u', _, hs'⟩ := hT.signed n hn cn k t h hb cl
     exact (hH _ hℓ cℓ).one k u' h (hlead k hk) hs'
   -- every block reaches every correct node in time
   have arrive : ∀ j, X.wstart (s + j) = s → ∀ v ∈ X.nodes, X.correct v = true →
-      V.block v (s + j) (max rl GST + (j + 1) * Δb + Δ) (V.blk (s + j)) := by
+      V.block v (s + j) (max (rl + (j + 1) * Δb) GST + Δ) (V.blk (s + j)) := by
     intro j hk v hv cv
-    obtain ⟨_, _, u, hu, hsent⟩ := hprod _ hk
+    obtain ⟨_, _, ⟨u, hu, hsent⟩, _⟩ := hprod _ hk
     rw [show s + j - s + 1 = j + 1 by omega] at hu
     refine hT.bmono v _ _ _ _ (hrotor _ hk u _ hsent v hv cv) ?_
-    generalize (j + 1) * Δb = c at hu ⊢
-    have h1 := Nat.le_max_left rl GST
-    have h2 := Nat.le_max_right rl GST
-    have h3 : max u GST ≤ max rl GST + c := Nat.max_le.mpr ⟨by omega, by omega⟩
+    have h3 : max u GST ≤ max (rl + (j + 1) * Δb) GST :=
+      Nat.max_le.mpr ⟨Nat.le_trans hu (Nat.le_max_left _ _), Nat.le_max_right _ _⟩
     omega
   -- every correct node finds the leader's parent ready in time
   have ready : ∀ v ∈ X.nodes, X.correct v = true → V.toLive.ReadyH v (max rl GST + Δ) s (X.parent (V.blk s)) :=
     fun v hv cv => ready_fwd hT hℓ cℓ hv cv hpar
-  -- and every timeout of the window fires after that
+  -- and every timeout of the window fires after that: whether the window was found ready at its first
+  -- slot, at a final block of it, or just after genesis
   have late : ∀ v ∈ X.nodes, X.correct v = true → ∀ j T, X.wstart (s + j) = s → V.TO Δt Δb v (s + j) T →
-      max rl GST + (j + 1) * Δb + Δ < T := by
-    intro v hv cv j T hk ⟨r, hr, hT'⟩
-    have hg := hgst v hv cv _ r hk hr
-    obtain ⟨⟨p, hp⟩, _⟩ := (hH v hv cv).tset _ r hr
-    rw [hk] at hp
-    have h4 := hmin (max r GST + Δ) ⟨p, ready_fwd hT hv cv hℓ cℓ hp⟩
-    rw [hk, show s + j - s + 1 = j + 1 by omega] at hT'
-    subst hT'
-    generalize (j + 1) * Δb = c
-    have h5 : max r GST = r := Nat.max_eq_left hg
-    have h6 : max rl GST ≤ r + Δ := Nat.max_le.mpr ⟨by omega, by omega⟩
-    omega
+      max (rl + (j + 1) * Δb) GST + Δ < T := by
+    intro v hv cv j T hk ⟨k0, r, hr, hT'⟩
+    have hg := hgst v hv cv k0 _ r hk hr
+    obtain ⟨hw0, hle, hwhy⟩ := (hH v hv cv).arm _ _ _ hr
+    rw [hk] at hw0
+    have hs0 : s ≤ k0 := hw0 ▸ Net.wstart_le k0
+    have first : k0 = s → (∃ p, V.toLive.ReadyH v r s p) → max (rl + (j + 1) * Δb) GST + Δ < T := by
+      intro e ⟨p, hp⟩
+      have h4 := hmin (max r GST + Δ) ⟨p, ready_fwd hT hv cv hℓ cℓ hp⟩
+      rw [e, show s + j - s + 1 = j + 1 by omega] at hT'
+      subst hT'
+      generalize (j + 1) * Δb = c
+      have h5 : max r GST = r := Nat.max_eq_left hg
+      have h6 : max (rl + c) GST ≤ r + Δ + c := Nat.max_le.mpr ⟨by omega, by omega⟩
+      omega
+    rcases hwhy with ⟨e, hp⟩ | ⟨h, hsl, hfin⟩ | e
+    · rw [hk] at e
+      exact first e (by rw [e] at hp; exact hp)
+    · -- a final block `h` of slot `k0 = s + i`: a correct node voted for it before `r`, so it is the
+      -- leader's, sent by `r` and not before `rl + i Δb`
+      obtain ⟨i, rfl⟩ : ∃ i, k0 = s + i := ⟨k0 - s, by omega⟩
+      have hb : X.Backed r 3 (· = Vote.notar (s + i) h) := by
+        rcases hfin with hf | ⟨_, hn⟩
+        · rw [hsl] at hf
+          have := hF.sure v hv cv r _ hf
+          exact backed_le (q := 4) (by decide) this
+        · rw [hsl] at hn
+          exact hF.sure v hv cv r _ hn
+      obtain ⟨n', hn', cn', x, u', hx, hu', rfl⟩ := X.someone hA hb (by decide)
+      obtain ⟨t1, ht1, hb1⟩ := (hH n' hn' cn').held _ _ _ hx
+      have cl : X.correct (V.leader (s + i)) = true := by rw [hlead _ hw0]; exact cℓ
+      obtain ⟨u1, hu1, hs1⟩ := hT.signed n' hn' cn' _ t1 h hb1 cl
+      have e := (hH _ hℓ cℓ).one _ u1 h (hlead _ hw0) hs1
+      subst e
+      obtain ⟨_, _, _, hpace⟩ := hprod _ hw0
+      have hp1 := hpace u1 hs1
+      rw [show s + i - s = i by omega] at hp1
+      rw [show s + j - (s + i) + 1 = j - i + 1 by omega] at hT'
+      subst hT'
+      have e3 : (j + 1) * Δb = i * Δb + (j - i + 1) * Δb := by
+        rw [← Nat.add_mul]; congr 1; omega
+      rw [e3]
+      generalize (j - i + 1) * Δb = c
+      generalize i * Δb = d at hp1
+      have h6 : max (rl + (d + c)) GST ≤ r + c := Nat.max_le.mpr ⟨by omega, by omega⟩
+      omega
+    · -- just after genesis: the window's first slot, the genesis block ready for it at once
+      have e2 : k0 = s := by omega
+      refine first e2 ⟨X.genesis, Or.inl rfl, by omega, fun i h1 h2 => absurd h2 (by omega)⟩
   -- a vote in a slot of the window, if no skip comes before `M`, is for the leader's block
   have settle : ∀ M, (∀ n ∈ X.nodes, X.correct n = true → ∀ k u, X.wstart k = s → (Vote.skip k, u) ∈ X.votes n → M ≤ u) →
       ∀ k t v, v ∈ X.nodes → X.correct v = true → X.wstart k = s → t < M →
@@ -260,21 +315,24 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
       omega
   -- so, if no skip comes before `M`, each correct node votes for each block by its time
   have votes_by : ∀ M, (∀ n ∈ X.nodes, X.correct n = true → ∀ k u, X.wstart k = s → (Vote.skip k, u) ∈ X.votes n → M ≤ u) →
-      ∀ j, X.wstart (s + j) = s → max rl GST + (j + 1) * Δb + Δ < M → ∀ v ∈ X.nodes, X.correct v = true →
-      ∃ u, u ≤ max rl GST + (j + 1) * Δb + Δ ∧ (Vote.notar (s + j) (V.blk (s + j)), u) ∈ X.votes v := by
+      ∀ j, X.wstart (s + j) = s → max (rl + (j + 1) * Δb) GST + Δ < M → ∀ v ∈ X.nodes, X.correct v = true →
+      ∃ u, u ≤ max (rl + (j + 1) * Δb) GST + Δ ∧ (Vote.notar (s + j) (V.blk (s + j)), u) ∈ X.votes v := by
     intro M hM j
     induction j with
     | zero =>
       intro hw ht v hv cv
-      have hr : V.toLive.ReadyH v (max rl GST + (0 + 1) * Δb + Δ) (s + 0) (X.parent (V.blk (s + 0))) :=
-        ready_mono hF (ready v hv cv) (by omega)
+      have hr : V.toLive.ReadyH v (max (rl + (0 + 1) * Δb) GST + Δ) (s + 0) (X.parent (V.blk (s + 0))) := by
+        refine ready_mono hF (ready v hv cv) ?_
+        have : max rl GST ≤ max (rl + (0 + 1) * Δb) GST :=
+          Nat.max_le.mpr ⟨Nat.le_trans (Nat.le_add_right _ _) (Nat.le_max_left _ _), Nat.le_max_right _ _⟩
+        omega
       exact settle M hM _ _ v hv cv hw ht ((hH v hv cv).notar _ _ _ (arrive 0 hw v hv cv) (Or.inl ⟨hs, hr⟩))
     | succ j ih =>
       intro hw ht v hv cv
       have hk1 : X.wstart (s + j) = s := by
         have := Net.wstart_between (X := X) (s := s + (j + 1)) (w := s + j) (by rw [hw]; omega) (by omega)
         rw [this, hw]
-      have e : (j + 1 + 1) * Δb = (j + 1) * Δb + Δb := Nat.succ_mul _ _
+      have hB := Bmono j (j + 1) (by omega)
       obtain ⟨u0, hu0, hx0⟩ := ih hk1 (by omega) v hv cv
       have hf : X.first (s + (j + 1)) = false := by
         cases ef : X.first (s + (j + 1))
@@ -328,7 +386,7 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
   have voted : ∀ j, X.wstart (s + j) = s → ∀ v ∈ X.nodes, X.correct v = true →
       ∃ u, (Vote.notar (s + j) (V.blk (s + j)), u) ∈ X.votes v := by
     intro j hk v hv cv
-    obtain ⟨u, _, hx⟩ := votes_by (max rl GST + (j + 1) * Δb + Δ + 1)
+    obtain ⟨u, _, hx⟩ := votes_by (max (rl + (j + 1) * Δb) GST + Δ + 1)
       (fun n hn cn k u hk hx => absurd hx (noSkip n hn cn k u hk)) j hk (by omega) v hv cv
     exact ⟨u, hx⟩
   intro k hk w hw cw
@@ -379,7 +437,7 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
   -- and the finalization certificate forms at every correct node
   obtain ⟨t2, ht2⟩ := Live.all_held (c := .final (s + j)) hA hF rfl hfin w hw cw
   obtain ⟨t1, ht1⟩ := hnot w hw cw
-  obtain ⟨hsl, _, _⟩ := hprod _ hk
+  obtain ⟨hsl, _, _, _⟩ := hprod _ hk
   refine ⟨max t1 t2, Or.inr ⟨?_, ?_⟩⟩
   · rw [hsl]; exact hF.hmono _ _ _ _ ht2 (Nat.le_max_right _ _)
   · rw [hsl]; exact hF.hmono _ _ _ _ ht1 (Nat.le_max_left _ _)
@@ -517,6 +575,7 @@ def live : TLive net where
   leader := fun _ => ()
   sent := fun k u h => 1 ≤ k ∧ h = k ∧ u = 2 * k
   blk := id
+  armed := fun _ k0 k r => 1 ≤ k ∧ k0 = 1 ∧ r = 0
 
 theorem fair : live.toLive.Fair where
   mono := fun _ _ _ _ _ ⟨u, hm, hu⟩ h => ⟨u, hm, by omega⟩
@@ -536,7 +595,7 @@ theorem tfair : live.TFair 0 0 where
   forward := fun _ _ _ u _ ⟨S, hq, hS⟩ _ _ _ => ⟨S, hq, fun n hn hs => by
     obtain ⟨x, ⟨u', hm, hu⟩, hok⟩ := hS n hn hs
     exact ⟨x, ⟨u', hm, Nat.lt_of_lt_of_le hu (Nat.le_add_right_of_le (Nat.le_max_left _ _))⟩, hok⟩⟩
-  signed := fun _ _ _ k _ h ⟨h1, h2, _⟩ _ => ⟨2 * k, h1, h2, rfl⟩
+  signed := fun _ _ _ k _ h ⟨h1, h2, h3⟩ _ => ⟨2 * k, h3, h1, h2, rfl⟩
 
 theorem rotor (k : Nat) : live.Rotor 0 0 k := fun u _ ⟨h1, h2, h3⟩ _ _ _ =>
   ⟨h1, h2, by subst h3; exact Nat.le_add_right_of_le (Nat.le_max_left _ _)⟩
@@ -550,7 +609,9 @@ theorem first0 : live.FirstAt () 0 1 := ⟨⟨0, ready0 0⟩, fun _ _ _ => Nat.z
 theorem honest : ∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 v := by
   intro v _ _
   exact {
-    tset := fun k r ⟨hk, hr⟩ => by rw [hr, ws k hk]; exact first0
+    arm := fun k0 k r ⟨hk, h0, hr⟩ => by
+      subst h0; subst hr
+      exact ⟨by rw [ws k hk]; rfl, hk, Or.inl ⟨(ws k hk).symm, 0, ready0 0⟩⟩
     notar := fun k t h ⟨hk, hh, ht⟩ _ => ⟨.notar k k, 2 * k, mem_votes.mpr ⟨k, hk, Or.inl ⟨rfl, rfl⟩⟩, ht, rfl, rfl⟩
     held := by
       intro k h u hm
@@ -581,27 +642,32 @@ theorem honest : ∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 
       subst e1
       have e2 : r = 0 := by have := hf.2 0 0 (ready0 0); omega
       subst e2
-      refine ⟨ready0 0, fun k hk => ⟨rfl, fun _ => rfl, 2 * k, ?_, ws_pos hk, rfl, rfl⟩⟩
-      have := ws_pos hk
-      show 2 * k ≤ 0 + (k - 1 + 1) * 2
-      omega }
+      refine ⟨ready0 0, fun k hk => ⟨rfl, fun _ => rfl, ⟨2 * k, ?_, ws_pos hk, rfl, rfl⟩, ?_⟩⟩
+      · have := ws_pos hk
+        show 2 * k ≤ 0 + (k - 1 + 1) * 2
+        omega
+      · intro u ⟨_, _, hu⟩
+        subst hu
+        show 0 + (k - 1) * 2 ≤ 2 * k
+        omega }
 
 /-- **`theorem2`'s hypotheses hold together**, of a network with a correct leader and a window. -/
 theorem timed_hypotheses_hold :
     net.A1 ∧ net.Correct ∧ live.toLive.Fair ∧ live.TFair 0 0 ∧
     (∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 v) ∧ 2 * 0 < 1 ∧ net.first 1 = true ∧
-    live.leader 1 ∈ net.nodes ∧ net.correct (live.leader 1) = true ∧
+    net.slotOf net.genesis < 1 ∧ live.leader 1 ∈ net.nodes ∧ net.correct (live.leader 1) = true ∧
     (∀ k, net.wstart k = 1 → live.leader k = live.leader 1) ∧
-    (∀ v ∈ net.nodes, net.correct v = true → ∀ k r, net.wstart k = 1 → live.timeout v k r → 0 ≤ r) ∧
+    (∀ v ∈ net.nodes, net.correct v = true → ∀ k0 k r, net.wstart k = 1 → live.armed v k0 k r → 0 ≤ r) ∧
     (∀ k, net.wstart k = 1 → live.Rotor 0 0 k) ∧
     (∃ v ∈ net.nodes, net.correct v = true ∧ ∃ t p, live.toLive.ReadyH v t 1 p) :=
-  ⟨a1, correct, fair, tfair, honest, by decide, rfl, node, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ _ => Nat.zero_le _,
+  ⟨a1, correct, fair, tfair, honest, by decide, rfl, by decide, node, rfl, fun _ _ => rfl,
+    fun _ _ _ _ _ _ _ _ => Nat.zero_le _,
     fun k _ => rotor k, (), node, rfl, 0, 0, ready0 0⟩
 
 /-- **And its conclusion is not empty there:** every block of the window is final at the node. -/
 theorem timed_reaches (k : Nat) (hk : 1 ≤ k) : ∃ t, live.toLive.FinH () t k := by
-  obtain ⟨hA, hC, hF, hT, hH, hΔ, hs, hℓ, cℓ, hlead, hgst, hrotor, hreach⟩ := timed_hypotheses_hold
-  exact TLive.theorem2 hA hC hF hT hH hΔ hs hℓ cℓ hlead hgst hrotor hreach k (ws k hk) () node rfl
+  obtain ⟨hA, hC, hF, hT, hH, hΔ, hs, hgen, hℓ, cℓ, hlead, hgst, hrotor, hreach⟩ := timed_hypotheses_hold
+  exact TLive.theorem2 hA hC hF hT hH hΔ hs hgen hℓ cℓ hlead hgst hrotor hreach k (ws k hk) () node rfl
 
 end Alpenglow.Safety.TWitness
 
