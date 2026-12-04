@@ -236,7 +236,7 @@ def bytesAt (s : Shard) (pending : ByteArray) (loc : UInt64) (len : Nat) : IO By
     return if o < pending.size then pending.extract o (o + len) else ByteArray.empty
   Sys.readAt s.fd loc len
 
-/-- The whole record at `loc`; empty if the log cannot be read. -/
+/-- The whole record at `loc`; empty if the log cannot be read (`fault` says why). -/
 def recordAt (s : Shard) (pending : ByteArray) (loc : UInt64) : IO ByteArray := do
   let head ← s.bytesAt pending loc headerSize
   if head.size < headerSize then
@@ -251,7 +251,9 @@ def recordAt (s : Shard) (pending : ByteArray) (loc : UInt64) : IO ByteArray := 
 
 /-- Looks an address up. Returns the address of its index entry (or of the
 empty entry where it would go) and where its record is (`none_` if it has
-none). An entry address of 0 means the log could not be read. -/
+none). An entry address of 0 means the log could not be read: neither that
+the address is there nor that it is not. The second word is then where the
+record is that could not be read (`fault` says why). -/
 def locate (s : Shard) (pending : ByteArray) (b : ByteArray) (o : Nat) : IO (UInt64 × UInt64) := do
   let key := keyOf b o
   let mask := ((1 : UInt64) <<< s.bits.toUInt64) - 1
@@ -266,11 +268,28 @@ def locate (s : Shard) (pending : ByteArray) (b : ByteArray) (o : Nat) : IO (UIn
       let loc ← Mem.load64 (entry + 8)
       let head ← s.bytesAt pending loc 32
       if head.size != 32 then
-        return (0, none_)
+        return (0, loc)
       if Wire.eqAt head 0 b o 32 then
         return (entry, loc)
     i := (i + 1) &&& mask
   return (0, none_)
+
+/-- Why the record at `loc`, where the index points, cannot be read (`locate` gave an entry of 0, or `recordAt`
+an empty record), for a message: the log's file, and where reading the record stops and how. Only for that:
+it reads the record again. -/
+def fault (s : Shard) (pending : ByteArray) (loc : UInt64) : IO String := do
+  let head ← s.bytesAt pending loc headerSize
+  let tail ← if head.size == headerSize then s.bytesAt pending (loc + headerSize.toUInt64) (recRest head) else pure ByteArray.empty
+  let stop := loc + head.size.toUInt64 + tail.size.toUInt64
+  let whole := head.size == headerSize && tail.size == recRest head
+  let r ← if whole || stop >= s.flushed then pure (0 : UInt64) else Sys.readFault s.fd stop
+  let how :=
+    if whole then "it reads whole now: a read of it had failed"
+    else if stop >= s.flushed then s!"the log has only {s.flushed + pending.size.toUInt64} bytes"
+    else if r == 0 then s!"the file ends at offset {stop}"
+    else if Sys.isErr r then s!"a read at offset {stop} fails with error {Sys.errno r}"
+    else s!"a read at offset {stop} had failed"
+  return s!"{← Sys.fdPath s.fd}: the record at offset {loc} that its index points to cannot be read ({how})"
 
 /-- Doubles the table (one of 2^48 entries would not fit in memory). -/
 def grow (s : Shard) : IO Shard := do
