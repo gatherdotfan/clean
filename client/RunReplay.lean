@@ -21,6 +21,7 @@ import Solana.StatusCache
 import Ipc
 import Parallel
 import RunBlock
+import Asking
 
 /-!
 # `leansol replay`
@@ -69,7 +70,7 @@ def usage : String :=
   "                 leaving it as it is (not while a run with --live is going)\n" ++
   "  --node A:P     with --live: the running node that says where the chain is and whom to ask for blocks\n" ++
   "                 (default 127.0.0.1:9184)\n" ++
-  "  --fetchers N   with --live: processes fetching missing blocks (default 24)\n" ++
+  "  --fetchers N   with --live: processes fetching missing blocks (default 24, at most 1024)\n" ++
   "  --workers N    run the transactions of each block on N processes, each as soon as those it depends on\n" ++
   "                 are kept (default 0: here, one after another)\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
@@ -495,10 +496,12 @@ def signersFor (m : Snapshot.Manifest) (known : Alpenglow.Signers) (slot : UInt6
   let epoch := (scheduleOf m).epochOf slot
   if known.epoch == epoch && known.keys.size != 0 then known else Alpenglow.signers epoch (stakesOf m epoch).voters
 
-/-- A process that fetches blocks. For every slot number it is sent it asks validators for that slot's
-block, verifies it (its leader's signature, its proof of history, every transaction signature) and
-saves it in the directory, unless it is there already. -/
-def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) : IO Unit := do
+/-- A process that fetches the blocks of the slots it is sent (8 bytes each, down `requests`): for each it asks
+validators for that slot's block, verifies it (its leader's signature, its proof of history, every
+transaction signature) and saves it in `blocksDir`, unless it is there already, one at a time, telling the executor of each (`Asking.report`, down `done`, as fetcher
+number `me`) as soon as it is through with it: the executor gives a fetcher its next slot when it has
+room, so the lowest slot still wanted goes to the first fetcher that is free. -/
+def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) (me : Nat) (done : UInt64) : IO Unit := do
   let seed ← IO.getRandomBytes 32
   let pubkey := Ed25519.publicKey seed
   let port ← Udp.bind 0 0 20
@@ -513,7 +516,9 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
       break
     let slot := Wire.u64 request 0
     let path := s!"{blocksDir}/{slot}.block"
+    let mut outcome := Asking.fetchedAlready
     if (← Sys.readFile path 8).size == 0 then
+      outcome := Asking.fetchedNot
       -- whom to ask: a new sample of the validators every ten minutes
       let now ← Sys.monoMs
       if now - learned > 600000 || peers.size == 0 then
@@ -545,8 +550,12 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
           IO.eprintln s!"leansol replay: cannot write {path}"
         else
           Sys.unlink partPath
+          outcome := Asking.fetchedNow
       else if got.have_ > before || got.last != knownLast then
         let _ ← Sys.writeFileMode partPath (RunBlock.packPart got) 0x1a4
+    -- (the executor gone: nothing more to do)
+    if !(← Sys.writeFully done (Asking.report slot me outcome)) then
+      break
 
 /-- A process that checks signatures. For every slot number it is sent it reads that block and checks the
 signatures of its share of the transactions (every `workers`-th), and answers with how many did not
@@ -1312,13 +1321,11 @@ structure Now where
   unexecuted : UInt64
 
 /-- What is so at `nowMs` of the slots asked (`askSlot`, each first asked at `askFirst`'s), past `finalSlot`, of
-the `fetchers` (a slot's latest ask went to fetcher `RunBlock.fetcherFor slot (tries - 1)`, `tries` counting
-the asks of it), and of the blocks held; and `askSlot` without the slots now past `finalSlot`, which are no
-longer waited for. -/
-def sample (askSlot askFirst tries : Vector UInt64 4096) (finalSlot nowMs fetchers : UInt64) (waiting : Array Waiting) :
+the `fetchers` (`busy` of them with a slot in hand), and of the blocks held; and `askSlot` without the slots
+now past `finalSlot`, which are no longer waited for. -/
+def sample (askSlot askFirst : Vector UInt64 4096) (finalSlot nowMs fetchers busy : UInt64) (waiting : Array Waiting) :
     Now × Vector UInt64 4096 := Id.run do
   let mut slots := askSlot
-  let mut busyAt : Array Bool := Array.replicate fetchers.toNat false
   let mut outstanding : UInt64 := 0
   let mut oldest : UInt64 := 0
   for hk : k in [0:4096] do
@@ -1330,15 +1337,6 @@ def sample (askSlot askFirst tries : Vector UInt64 4096) (finalSlot nowMs fetche
         outstanding := outstanding + 1
         let first := askFirst[k]'hk.upper
         oldest := max oldest (if nowMs >= first then nowMs - first else 0)
-        if fetchers != 0 then
-          let t := tries[k]'hk.upper
-          let f := RunBlock.fetcherFor sl (if t == 0 then 0 else t - 1) fetchers.toNat % fetchers.toNat
-          if h : f < busyAt.size then
-            busyAt := busyAt.set f true h
-  let mut busy : UInt64 := 0
-  for b in busyAt do
-    if b then
-      busy := busy + 1
   let mut unexecuted : UInt64 := 0
   for w in waiting do
     if !w.executed then
@@ -2598,6 +2596,43 @@ def announce (sock : UInt64) (port : UInt16) (stateDir : String) (m : Snapshot.M
     fail s!"cannot write to {stateDir}/replay"
   tell sock port (signersEvent epoch)
 
+/-- The slots to ask the fetchers for, lowest first: past `finalSlot` by at most 256, not held (`waiting`),
+and either `missing` (the chain needs it next) or at least 16 behind the `tip` (the node should have had
+it by now) and not known to have been skipped. -/
+def wantedSlots (waiting : Array Waiting) (finalSlot missing tip : UInt64) : Array UInt64 := Id.run do
+  let mut out : Array UInt64 := Array.emptyWithCapacity 256
+  for s in [1:257] do
+    let want := finalSlot + s.toUInt64
+    if (want == missing || (want + 16 <= tip && !(skipped waiting want))) && waitingAt waiting want == Sbpf.notFound then
+      out := out.push want
+  return out
+
+/-- Asks the fetchers for the `wanted` slots (`Asking.pick`), and counts the asks in `askSlot`, `askFirst` and
+`fetch` (the `fetch` line). A fetcher that cannot be written to is gone, and given nothing more. -/
+def askFetchers (a0 : Asking) (askFetcher : Array UInt64) (wanted : Array UInt64) (missing now : UInt64)
+    (askSlot0 askFirst0 : Vector UInt64 4096) (fetch0 : Fetch) : IO (Asking × (Vector UInt64 4096) × (Vector UInt64 4096) × Fetch) := do
+  let (sends, picked) := a0.pick wanted missing now
+  let mut a := picked
+  let mut askSlot := askSlot0
+  let mut askFirst := askFirst0
+  let mut fetch := fetch0
+  for p in sends do
+    let want := p.1
+    let k := p.2
+    let ix := want.toNat % 4096
+    have hx : ix < 4096 := Nat.mod_lt _ (by decide)
+    if hk : k < askFetcher.size then
+      if !(← Sys.writeFully askFetcher[k] (u64 want)) then
+        a := a.gone k want
+        continue
+    if askSlot[ix] == want then
+      fetch := { fetch with again := fetch.again + 1 }
+    else
+      askSlot := askSlot.set ix want hx
+      askFirst := askFirst.set ix now hx
+      fetch := { fetch with asked := fetch.asked + 1 }
+  return (a, askSlot, askFirst, fetch)
+
 /-- How the executor is going, for the node to show (see `Export.json`); `phases`: where its time went since it
 last said (`Phase.json`); `fetch`: what asking for missing blocks came to (`Fetch.json`). -/
 def status (slot executed early certified tip savedSlot : UInt64) (stopped : Bool) (recent : Array Bool) (recentAt : UInt64)
@@ -2673,7 +2708,7 @@ def main : IO Unit := do
       else if a == "--node" then
         node := v
       else if a == "--fetchers" then
-        fetchers := (RunBlock.number v).toNat
+        fetchers := min (RunBlock.number v).toNat Asking.most
       else if a == "--votes" then
         votes := (RunBlock.number v).toUInt16
       else if a == "--workers" then
@@ -2947,23 +2982,28 @@ def main : IO Unit := do
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks
   let mut askFetcher : Array UInt64 := Array.emptyWithCapacity fetchers
+  -- (what the fetchers report, each slot as they are through with it: one pipe they all write to)
+  let (fetchDone, fetchReports) ← if live then Sys.pipe else pure (0, 0)
   if live then
     Sys.ignoreBrokenPipes
     let leaders := LeaderSchedule.table manifest 0
-    for _ in [0:fetchers] do
+    for k in [0:fetchers] do
       let (requests, ask) ← Sys.pipe
       let pid ← Sys.fork
       if pid == 0 then
         Sys.dieWithParent
         Sys.close ask
+        Sys.close fetchDone
         for fd in askFetcher do
           Sys.close fd
-        fetcher blocksDir node leaders requests
+        fetcher blocksDir node leaders requests k fetchReports
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to fetch blocks"
       Sys.close requests
       askFetcher := askFetcher.push ask
+    Sys.close fetchReports
+    Sys.setNonBlocking fetchDone
   -- ---- with --votes: the vote service is told who the validators are, of this epoch and of those after
   -- it whose stakes are known
   let sock ← if votes != 0 then Sys.udpSocket else pure 0
@@ -2985,9 +3025,8 @@ def main : IO Unit := do
   let (nodeIp, nodePort) := RunBlock.parseAddr node
   -- the cluster's newest slot, as the node last said; when each slot's block was last asked for
   let mut tip : UInt64 := 0
-  let mut asked : Vector UInt64 4096 := Vector.replicate 4096 0
-  -- how many times each slot was asked for (by slot % 4096): each time another fetcher is asked
-  let mut tries : Vector UInt64 4096 := Vector.replicate 4096 0
+  -- where the asking of the fetchers stands
+  let mut asking := Asking.create askFetcher.size
   -- (for the `fetch` line, `Fetch`: the slot each entry of `askFirst` is for, until its block is found, and when
   -- it was first asked; what asking came to since the last line)
   let mut askSlot : Vector UInt64 4096 := Vector.replicate 4096 0
@@ -3267,24 +3306,13 @@ def main : IO Unit := do
       if now - looked >= 500 then
         looked := now
         tip := RunBlock.number (RunBlock.jsonField (← RunBlock.httpGet nodeIp nodePort "/summary.json") "tipSlot" 0)
-        if ha : askFetcher.size ≠ 0 then
-          for s in [1:257] do
-            let want := final.slot + s.toUInt64
-            if (want == missing || (want + 16 <= tip && !(skipped waiting want))) && waitingAt waiting want == Sbpf.notFound
-                && now - asked[want.toNat % 4096]'(by omega) > (if want == missing then 8000 else 30000) then
-              asked := asked.set (want.toNat % 4096) now (by omega)
-              if askSlot[want.toNat % 4096]'(by omega) == want then
-                fetch := { fetch with again := fetch.again + 1 }
-              else
-                askSlot := askSlot.set (want.toNat % 4096) want (by omega)
-                askFirst := askFirst.set (want.toNat % 4096) now (by omega)
-                fetch := { fetch with asked := fetch.asked + 1 }
-              -- (not the same fetcher as last time: one that cannot get the slot would hold it up for good)
-              let attempt := tries[want.toNat % 4096]'(by omega)
-              tries := tries.set (want.toNat % 4096) (attempt + 1) (by omega)
-              let k := RunBlock.fetcherFor want attempt askFetcher.size % askFetcher.size
-              let fd := askFetcher[k]'(Nat.mod_lt _ (Nat.pos_of_ne_zero ha))
-              let _ ← Sys.writeFully fd (u64 want)
+      if askFetcher.size != 0 then
+        asking ← asking.collect fetchDone now
+        let (asked, slots, firsts, counted) ← askFetchers asking askFetcher (wantedSlots waiting final.slot missing tip) missing now askSlot askFirst fetch
+        asking := asked
+        askSlot := slots
+        askFirst := firsts
+        fetch := counted
       phases ← Phase.lap phases Phase.ask
     else
       -- of the blocks saved for the slots after this one: the one built on it that leads to a block some
@@ -3436,7 +3464,7 @@ def main : IO Unit := do
         let wf ← faultsOf workerPids
         let workerFaults := if wf >= workerFaultsAt then wf - workerFaultsAt else 0
         workerFaultsAt := wf
-        let (fetchNow, kept) := Fetch.sample askSlot askFirst tries final.slot now askFetcher.size.toUInt64 waiting
+        let (fetchNow, kept) := Fetch.sample askSlot askFirst final.slot now askFetcher.size.toUInt64 asking.busy waiting
         askSlot := kept
         let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false finals finalsAt (Phase.json phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults) (fetch.json fetchNow))
         IO.println s!"slot {final.slot}: {n} blocks executed, every bank hash matching, {early} of them before they were final, {certified} certificates checked{if invalid != 0 then s!", {invalid} blocks not valid" else ""} · {(now - reported) / (n - reportedAt)} ms a block · {if tip > final.slot then tip - final.slot else 0} slots behind"
@@ -3510,7 +3538,7 @@ def main : IO Unit := do
         let wf ← faultsOf workerPids
         let workerFaults := if wf >= workerFaultsAt then wf - workerFaultsAt else 0
         workerFaultsAt := wf
-        let (fetchNow, kept) := Fetch.sample askSlot askFirst tries final.slot now askFetcher.size.toUInt64 waiting
+        let (fetchNow, kept) := Fetch.sample askSlot askFirst final.slot now askFetcher.size.toUInt64 asking.busy waiting
         askSlot := kept
         let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false finals finalsAt (Phase.json phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults) (fetch.json fetchNow))
         IO.println s!"slot {final.slot}: {n - reportedAt} blocks made final in the last {(now - reported) / 1000} s, none now · {if tip > final.slot then tip - final.slot else 0} slots behind"
@@ -3530,7 +3558,7 @@ def main : IO Unit := do
     let wf ← faultsOf workerPids
     IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) (if wf >= workerFaultsAt then wf - workerFaultsAt else 0))
     if live then
-      IO.println (fetch.line (Fetch.sample askSlot askFirst tries final.slot (← Sys.monoMs) askFetcher.size.toUInt64 waiting).1)
+      IO.println (fetch.line (Fetch.sample askSlot askFirst final.slot (← Sys.monoMs) askFetcher.size.toUInt64 asking.busy waiting).1)
   if live then
     let _ ← checkpoint world dir blocksDir savedSlot final
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"

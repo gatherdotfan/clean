@@ -738,6 +738,13 @@ def pipe : IO (UInt64 × UInt64) := do
   let writing ← Mem.load32 (p + 28)
   return (reading, writing)
 
+/-- Reads from `fd` no longer wait: one with nothing to read fails at once (`read` then gives an empty
+array), as one at end of file does. -/
+def setNonBlocking (fd : UInt64) : IO Unit := do
+  -- fcntl(fd, F_SETFL, O_NONBLOCK)
+  let _ ← syscall 72 fd 4 0x800 0 0 0
+  pure ()
+
 /-- Asks for a pipe that holds `bytes` before a writer has to wait. -/
 def setPipeSize (fd bytes : UInt64) : IO Unit := do
   let _ ← syscall 72 fd 1031 bytes 0 0 0
