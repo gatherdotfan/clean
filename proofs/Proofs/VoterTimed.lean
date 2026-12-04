@@ -19,15 +19,30 @@ Proven of `Voter`'s code here:
   (`add_missing_parent_ready`). So the model's rule is this one, not one that allows only the window's
   first slot;
 * `held` (`voter_held`): a vote to notarize is for a block the node was given;
-* `nf` (`voter_nf`): a notar-fallback vote follows the node's own vote in the slot, not for that block.
+* `nf` (`voter_nf`): a notar-fallback vote follows the node's own vote in the slot, not for that block;
+* `final` (`voter_tryFinal`): holding a notarization certificate for the block it voted for, with no skip or
+  fallback vote in the slot, it has voted to finalize the slot, or its root has passed the slot (`RootPast`,
+  `root_past`). Every function keeps it (`FinI`, `final_fire` in `Proofs.VoterLiveFinal`);
+* `skip` (`voter_skip`), under `TEnv`: each skip has a reason of its window by its time. A deadline passed
+  (with `Fires`: the deadline was set the model's fire time before), or `SafeToSkip` or `SafeToNotar` (with
+  `RepTrue`: the report weighed is true of the Pool then). A `SafeToNotar` that follows a skip in the slot
+  takes that skip's reason instead (`skip_why`, by induction on the acts before).
+
+`voter_thonest` puts them together: `THonest` holds of a correct node running `Voter`, given `notar`, `one`
+and `produce`. `voter_theorem2` is then Theorem 2 for a network of `Voter`s.
 
 Not proven here (see the README):
-* `notar` and `final` (`tryNotar`, `tryFinal` at once): `Voter`, as Agave's votor, ignores a block or a
-  certificate of a slot at or below its root, and the model's rules have no such escape;
-* `skip`: its timeout case needs `Voter`'s clock read as the model's time, and the fire time of each
-  deadline from the time it was set; its `SafeToSkip` and `SafeToNotar` cases need the vote service's
-  reports to be true of the Pool (the converse of `RepSkip` and `RepNotar`);
-* `one` and `produce`, the leader's: not `Voter`'s.
+* `notar` (`tryNotar` at once). It needs a parent found ready by Definition 15 to be among the slot's `ready`
+  (that parent, not only some parent, as `CloC` gives), and held blocks with their parent ready or voted
+  for to have had their slot voted in (through the `tryWaiting` cascade, records kept in order of slot);
+* `one` and `produce`: the leader's, not `Voter`'s.
+
+What `TEnv` takes as given, and whether it could be proven of our code:
+* `Fires`: half is `Voter`'s code (`deadline_exact` gives each deadline as its set time plus a wait of at
+  least 400 ms plus `(k - k0 + 1)` slot times), half the environment (the `now` an event tells is the model's
+  time, Δtimeout ≤ 400 ms, Δblock ≤ the slot time);
+* `RepTrue`: a property of the vote service (its reports count the Pool's votes), whose code these proofs do
+  not cover; with a model of the Pool it could be proven of `VoteService`.
 -/
 
 namespace Voter.Stream

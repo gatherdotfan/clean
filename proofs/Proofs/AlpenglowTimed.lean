@@ -61,15 +61,20 @@ final. Timeouts set from the slot after genesis are those of the first window (`
 that is the found-ready case). So with `2 Δ < Δtimeout` every timeout of the window fires after the node's
 vote. Take the first time a correct node skips a slot of the window: a timeout can't be why (the node
 voted before it fired), nor `SafeToSkip` or `SafeToNotar` (the stake behind them needs a correct node
-that skipped earlier, or voted for a block the leader didn't send). So no correct node skips the window;
+that skipped earlier, or a vote of its own for a block the leader didn't send). So no correct node skips the window;
 each votes to notarize each block, the notarization certificates form, each votes to finalize, and the
 finalization certificates form.
 
 What is assumed and not derived: that some correct node finds a parent ready for the window at all (the
 paper takes this from its Lemma 42; `Live.keeps_going` gives only that every correct node gets to the
 window or past it, by a timeout or a final block, and a node can pass a window from a final block of it
-with no `ParentReady` for its first slot). `Proofs.VoterTimed` derives `arm`, `held` and `nf` from
-`Voter`'s code; `Voter`'s deadlines are the timeouts here with `Δtimeout = 400 ms` and `Δblock` its slot
+with no `ParentReady` for its first slot); and that a correct node's root passes a slot of the window only
+once it has voted to finalize the slot (`hroot`). `tryNotar` and `tryFinal` are not owed at or below a
+node's root (`RootPast`), as `Voter` and Agave's votor ignore blocks and certificates there; with that,
+a node could learn a later block final, take it as its root, and never vote in a slot of the window, the
+window's blocks then final only as ancestors. `hroot` rules that out; proving instead that such blocks are
+final as ancestors is still to do. `Proofs.VoterTimed` derives `arm`, `held`, `nf`, `final` and (under its
+`TEnv`) `skip` from `Voter`'s code; `Voter`'s deadlines are the timeouts here with `Δtimeout = 400 ms` and `Δblock` its slot
 time (`Voter.Events.deadline_exact`), while no stall is noted.
 -/
 

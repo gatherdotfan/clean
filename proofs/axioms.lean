@@ -15,6 +15,7 @@ import Proofs.VoterLiveFire
 import Proofs.VoterLiveReady
 import Proofs.AlpenglowTimed
 import Proofs.VoterTimed
+import Proofs.VoterLiveFinal
 
 /-! What each theorem the README names rests on. `make proofs` runs this after `lake build Proofs` and
 requires every line to list only Lean's three standard axioms (`propext`, `Classical.choice`,
@@ -105,3 +106,9 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Stream.voter_arm
 #print axioms Voter.Stream.voter_held
 #print axioms Voter.Stream.voter_nf
+#print axioms Voter.Stream.voter_tryFinal
+#print axioms Voter.Stream.voter_skip
+#print axioms Voter.Stream.final_fire
+#print axioms Voter.Stream.root_past
+#print axioms Voter.Stream.voter_thonest
+#print axioms Voter.Stream.voter_theorem2
