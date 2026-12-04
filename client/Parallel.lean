@@ -1,4 +1,5 @@
 import Ipc
+import Encoding.Json
 import Solana.Bank
 
 /-!
@@ -30,8 +31,9 @@ namespace Parallel
 /-- A worker as the executor sees it: where its requests go and its answers come from, the programs it
 has registered (address, then from when each is callable and the size of its code) and where each is
 (`index`, open-addressed, each a position plus one), the program accounts of the first two loaders it
-holds, the transactions it has in hand (in the order sent), and whether it is to forget its programs before
-the next (a program changed since it was last sent one). -/
+holds, the transactions it has in hand (in the order sent), whether it is to forget its programs before
+the next (a program changed since it was last sent one), and its process (a child of the executor's; 0 if
+not known). -/
 structure Worker where
   ask : Ipc.Ring
   hear : Ipc.Ring
@@ -40,6 +42,7 @@ structure Worker where
   held : Array ByteArray
   queue : Array Nat
   forget : Bool
+  pid : UInt64
   deriving Inhabited
 
 /-- Where a transaction went: not sent yet (`idle`), run by the executor itself (`here`), kept (`kept`), or the
@@ -257,7 +260,7 @@ def receiptOf (b : ByteArray) (bank : Bank.Bank) : Bank.Receipt := Id.run do
     let at_ := Bank.find accounts a.key
     accounts := if h : at_ < accounts.size then accounts.set at_ a h else accounts.push a
   return ⟨String.fromUTF8! error, Wire.u8 b 0 == 1, fee, units, limit, loaded, Array.emptyWithCapacity 0, ByteArray.empty,
-    { bank with accounts := accounts }, "", Array.emptyWithCapacity 0⟩
+    { bank with accounts := accounts }, "", Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
 
 /-- An answer followed by how long the worker took over the transaction, from its message to the answer
 (microseconds): `receiptOf` reads nothing past the accounts. -/
@@ -302,9 +305,76 @@ def spinPop (r : Ipc.Ring) (tries : Nat) : IO (Option Ipc.Msg) := do
       return ← r.pop
   return none
 
+/-- How the process `pid`, a child of this one, ended ("" if it has not: 0 is not looked at). It is reaped if it
+has; one that is not a child, or was reaped before, has ended too. -/
+def ended (pid : UInt64) : IO String := do
+  if pid == 0 then
+    return ""
+  let st := Sys.scratch 8
+  let p := Unsafe.addr st
+  Mem.store64 (p + 24) 0
+  -- wait4(pid, &status, WNOHANG, NULL)
+  let r ← Sys.syscall 61 pid (p + 24) 1 0 0 0
+  if r == 0 then
+    return ""
+  if Sys.isErr r then
+    return "has ended"
+  let status := (← Mem.load64 (p + 24)) &&& 0xFFFF
+  if (status &&& 0x7F) != 0 then
+    return s!"was killed by signal {status &&& 0x7F}"
+  return s!"exited with code {status >>> 8}"
+
+/-- Whether a stop (SIGTERM or SIGINT, held back by `Sys.holdStopSignals`) is waiting; it is left there, for
+`Sys.stopAsked` to take. -/
+def stopWaiting : IO Bool := do
+  let set := Sys.scratch 8
+  let p := Unsafe.addr set
+  Mem.store64 (p + 24) 0
+  -- rt_sigpending(set, 8)
+  let r ← Sys.syscall 127 (p + 24) 8 0 0 0 0
+  if Sys.isErr r then
+    return false
+  return ((← Mem.load64 (p + 24)) &&& Sys.stopSignals) != 0
+
+/-- How long a stop asked for waits for answers that do not come, from when the wait first timed out (ms). -/
+def stopPatience : UInt64 := 5000
+
+/-- Why answers waited for from the workers of `pool` may never come, `waited` ms after the wait first timed out:
+a worker has ended, or a stop was asked for (with `--live`) and none has come for `stopPatience`. "" if neither.
+Looked at only when a wait times out, never as answers come. -/
+def stuck (pool : Array Worker) (waited : UInt64) : IO String := do
+  for hj : j in [0:pool.size] do
+    let how ← ended pool[j].pid
+    if how != "" then
+      return s!"worker {j} (pid {pool[j].pid}) {how}"
+  if waited >= stopPatience then
+    if ← stopWaiting then
+      return s!"a stop was asked for, and the workers have not answered in {waited / 1000} s"
+  return ""
+
+/-- Stops the executor in the block of `slot`, for `why` (`stuck`): the block is not committed. It is said on
+stderr and, with `--live`, in `stopFile` (the status the node publishes), as `leansol replay` says any stop. -/
+def abandon (stopFile : String) (slot : UInt64) (why : String) : IO Unit := do
+  let said := s!"slot {slot}: {why}; the block is abandoned, not committed"
+  if stopFile != "" then
+    let _ ← Sys.writeFileAtomic stopFile s!"\{\"slot\": {slot}, \"stopped\": true, \"why\": {Json.quote said}, \"at\": {← Sys.nowMs}}".toUTF8
+  IO.eprintln s!"leansol replay: {said}"
+  Sys.exit 1
+
+/-- After a wait for answers from the workers of `pool` timed out: when it first did (`since`, 0 if this is the
+first time), and the executor stopped (`abandon`) if they may never come (`stuck`). -/
+def timedOut (pool : Array Worker) (since : UInt64) (stopFile : String) (slot : UInt64) : IO UInt64 := do
+  let now ← Sys.monoMs
+  let first := if since == 0 then now else since
+  let why ← stuck pool (now - first)
+  if why != "" then
+    abandon stopFile slot why
+  return first
+
 /-- The `hashes` of all of `inputs`, the workers of `pool` (if any, and there are enough) each working out a
-share of them, of about as many bytes. -/
-def hashAll (pool : Array Worker) (inputs : Array ByteArray) : IO ByteArray := do
+share of them, of about as many bytes. A worker that has ended stops the executor (`timedOut`), in the block
+of `slot`. -/
+def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String) (slot : UInt64) : IO ByteArray := do
   let shares := if pool.size != 0 && inputs.size >= 64 then pool.size else 1
   let mut total : UInt64 := 1
   for x in inputs do
@@ -331,10 +401,13 @@ def hashAll (pool : Array Worker) (inputs : Array ByteArray) : IO ByteArray := d
     let mut got : Option Ipc.Msg := none
     if hw : j < pool.size then
       if sentTo[j] then
+        let mut since : UInt64 := 0
         while got.isNone do
           got ← spinPop pool[j].hear 20000
           if got.isNone then
             got ← pool[j].hear.recv 1000
+            if got.isNone then
+              since ← timedOut pool since stopFile slot
     if hb : j + 1 < bounds.size then
       outs := outs ++ (match got with | some m => m.data | none => hashes inputs bounds[j] bounds[j + 1])
   return outs

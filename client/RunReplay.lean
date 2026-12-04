@@ -1564,15 +1564,19 @@ def Aside.poll (a : Aside) (pool : Array Parallel.Worker) : IO Aside := do
     | some m => return a.took m.data
   return a
 
-/-- Waits for every answer. -/
-def Aside.drain (a0 : Aside) (pool : Array Parallel.Worker) : IO Aside := do
+/-- Waits for every answer (a worker that has ended stops the executor, in the block of `slot`:
+`Parallel.timedOut`). -/
+def Aside.drain (a0 : Aside) (pool : Array Parallel.Worker) (stopFile : String) (slot : UInt64) : IO Aside := do
   let mut a := a0
   if h : 0 < pool.size then
     let hear := pool[pool.size - 1].hear
     while a.next < a.sentIdx.size do
       let mut got ← Parallel.spinPop hear 20000
+      let mut since : UInt64 := 0
       while got.isNone do
         got ← hear.recv 1000
+        if got.isNone then
+          since ← Parallel.timedOut pool since stopFile slot
       a := a.took (match got with | some x => x.data | none => ByteArray.empty)
   return a
 
@@ -1604,7 +1608,7 @@ def writesLast (last : Array UInt64) (uses : Array (Array (ByteArray × Bool))) 
 hash before if that is on record): each account's present state hashed (by the workers of `pool`), unless it
 is still exactly as it was hashed while the block went (`aside`); each account's new hash noted in the world. -/
 def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array UInt64) (touched : Array Sbpf.Account)
-    (touchedHashes : Array ByteArray) (aside : Aside) : IO (World × Array UInt64) := do
+    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) : IO (World × Array UInt64) := do
   let doneIdx := aside.doneIdx
   let doneAcc := aside.doneAcc
   let doneHash := aside.doneHash
@@ -1636,7 +1640,7 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     let was := touched[k]'(by omega)
     if (touchedHashes[k]'(by omega)).size != 2048 && was.lamports != 0 then
       inputs := inputs.push (LtHash.accountInput was.lamports was.data was.executable was.owner was.key)
-  let outs ← Parallel.hashAll pool inputs
+  let outs ← Parallel.hashAll pool inputs stopFile slot
   let mut beforeAt : UInt64 := afters.toUInt64
   let mut hashed : UInt64 := 0
   let mut sumFile := LtHash.toFile sum0
@@ -1914,6 +1918,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let mut answered := ByteArray.empty
     let mut here := false
     if parallel then
+      -- (the sleeps with no answer, and when the wait was first looked at: `Parallel.timedOut`)
+      let mut naps : UInt64 := 0
+      let mut since : UInt64 := 0
       repeat
         if hl : 0 < tooLarge.size then
           t := tooLarge[0]
@@ -2035,6 +2042,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 quiet := false
             if quiet then
               waiter.commit seq 5
+              -- (no answer for about a second: whether one can still come)
+              naps := naps + 1
+              if naps % 200 == 0 then
+                since ← Parallel.timedOut pool since o.stopFile slot
             else
               waiter.cancel
         us ← Phase.lap us Phase.wait
@@ -2065,12 +2076,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       -- (what the workers still have in hand is waited for, so that the next block starts with nothing left)
       let mut drained : Array Parallel.Worker := Array.emptyWithCapacity pool.size
       if hashing then
-        aside ← aside.drain pool
+        aside ← aside.drain pool o.stopFile slot
       for x in pool do
         for _ in x.queue do
           let mut got : Option Ipc.Msg := none
+          let mut since : UInt64 := 0
           while got.isNone do
             got ← x.hear.recv 1000
+            if got.isNone then
+              since ← Parallel.timedOut pool since o.stopFile slot
         drained := drained.push { x with queue := Array.emptyWithCapacity 4 }
       return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us⟩
     -- (the machine as it is now: programs were registered while others were sent out)
@@ -2266,7 +2280,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       chained := Parallel.offer chained freed deps onWorker writesTable
   -- (the hashes still to come back)
   if hashing then
-    aside ← aside.drain pool
+    aside ← aside.drain pool o.stopFile slot
   us ← Phase.lap us Phase.drain
   -- (a block received over the limits is dead to Agave, and is not voted on)
   if over != "" then
@@ -2425,7 +2439,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   processed := processed.push cached
   us ← Phase.lap us Phase.footer
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
-  let (moved, sum) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside
+  let (moved, sum) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot
   world := moved
   if o.lines then
     for was in touched do
@@ -2828,7 +2842,7 @@ def main : IO Unit := do
         fail "cannot start a process to run transactions"
       workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
-        Array.emptyWithCapacity 4, false⟩
+        Array.emptyWithCapacity 4, false, pid⟩
   let mut signaturesChecked : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state
@@ -2878,6 +2892,11 @@ def main : IO Unit := do
   let (wrong, resumed) := Resume.bankStart live resume bankWhy saved logWhy logSize
   if wrong != "" then
     fail s!"{livePath} {wrong}: not going on from it"
+    return
+  -- (a state saved on this store is of its snapshot's slot or later: one of before was saved on another
+  -- snapshot, which one loaded since has replaced)
+  if resumed && Wire.u64 saved 8 < manifest.slot then
+    fail s!"{livePath}/bank.bin is of slot {Wire.u64 saved 8}, before the snapshot of slot {manifest.slot} the store holds: it was saved on another snapshot; not going on from it"
     return
   let current := resumed && saved.extract 0 8 == Resume.bankMagic
   -- (the log of changes: the one --live keeps, or a new one, over that one if resuming; with --live and nothing
@@ -2934,26 +2953,31 @@ def main : IO Unit := do
       fail s!"{livePath} {keysWrong}: not going on from it"
       return
     world := { world with stakeKeys := keys }
-    -- the stakes of epochs the snapshot did not know (none further is an epoch not turned yet), and rewards
-    -- still being paid
+    -- the stakes of the epochs a run in the saved slot's epoch works with that the snapshot does not record,
+    -- each read by its number (each epoch's turn wrote the next one's, `stakes-EPOCH.bin`): the epoch's own
+    -- and the next's (certificates, the stake programs see, the next turn), and the one before's (certificates
+    -- of its last blocks). Only those: a state many epochs past its snapshot reads three files, not one for each
+    -- turn. One that is missing stops it, as going on would check certificates against no validators; only
+    -- the epoch before may be absent, when it is older than the snapshot's newest (no file was ever written)
     let mut known := manifest.epochStakes
     let mut newest : UInt64 := 0
     for e in known do
       if e.epoch > newest then
         newest := e.epoch
-    let mut more := true
-    for _ in [0:8] do
-      if more then
-        let (stakesWhy, stakesFile) ← Sys.readFileOrWhy s!"{livePath}/stakes-{newest + 1}.bin" (0x1000000 + 1)
-        let (stakesWrong, there) := Resume.stakesOf (newest + 1) stakesWhy stakesFile 0x1000000
+    let now := epochOf manifest slot
+    let needed : Array UInt64 := if now == 0 then #[now, now + 1] else #[now - 1, now, now + 1]
+    for e in needed do
+      if (LeaderSchedule.inSnapshot known e).isNone then
+        let (stakesWhy, stakesFile) ← Sys.readFileOrWhy s!"{livePath}/stakes-{e}.bin" (0x1000000 + 1)
+        let (stakesWrong, there) := Resume.stakesOf e stakesWhy stakesFile 0x1000000
         if stakesWrong != "" then
           fail s!"{livePath} {stakesWrong}: not going on from it"
           return
         if there then
           known := known.push (Snapshot.EpochStakes.ofBytes stakesFile)
-          newest := newest + 1
-        else
-          more := false
+        else if e >= now || e > newest then
+          fail s!"{livePath}/stakes-{e}.bin is missing: the stakes of epoch {e}, which a run in slot {slot} (epoch {now}) needs: not going on from it"
+          return
     manifest := { manifest with epochStakes := known }
     if Wire.u8 (← world.get Sbpf.epochRewardsSysvar).data 80 == 1 then
       let (rewardsWhy, file) ← Sys.readFileOrWhy s!"{livePath}/rewards.bin" (0x10000000 + 1)
@@ -3024,8 +3048,16 @@ def main : IO Unit := do
   -- it whose stakes are known
   let sock ← if votes != 0 then Sys.udpSocket else pure 0
   let mut announced : Array UInt64 := Array.emptyWithCapacity 4
-  if votes != 0 then
+  -- (STATE/replay holds what the vote service reads and where the workers' time went: made, and checked, when
+  -- either is written there, --live or not, --votes or not)
+  if votes != 0 || workerCount != 0 then
     Sys.mkdir s!"{stateDir}/replay"
+    let d ← Sys.openFile s!"{stateDir}/replay" 0x10000
+    if Sys.isErr d then
+      fail s!"cannot make {stateDir}/replay (errno {Sys.errno d})"
+    else
+      Sys.close d
+  if votes != 0 then
     -- (the vote service counts its deadlines in slots as long as these)
     let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/slot-ms.bin" (u64 (SlotTime.nsAt manifest.regimes slot / 1000000))
     -- (and how the cluster's epochs go, from the bank: the vote service counts the epochs of slots by it)
@@ -3038,6 +3070,7 @@ def main : IO Unit := do
   let mut announcedAt ← Sys.monoMs
   let usageSince ← Sys.nowMs
   let mut usageWritten := usageSince
+  let mut usageUnwritten := false
   let (nodeIp, nodePort) := RunBlock.parseAddr node
   -- the cluster's newest slot, as the node last said; when each slot's block was last asked for
   let mut tip : UInt64 := 0
@@ -3264,7 +3297,9 @@ def main : IO Unit := do
       let mut files : Array String := Array.emptyWithCapacity workerCount
       for wi in [0:workerCount] do
         files := files.push s!"{stateDir}/replay/programs-{wi}.bin"
-      let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/programs.json" (← Parallel.usageJson files usageSince usageWritten 300).toUTF8
+      if !(← Sys.writeFileAtomic s!"{stateDir}/replay/programs.json" (← Parallel.usageJson files usageSince usageWritten 300).toUTF8) && !usageUnwritten then
+        usageUnwritten := true
+        IO.eprintln s!"leansol replay: cannot write {stateDir}/replay/programs.json: the workers' time by program is not reported"
     -- ---- the next final block
     let mut chosen := Sbpf.notFound
     if live then

@@ -818,6 +818,11 @@ def main : IO Unit := do
   if !peek && !incremental then
     if existing.size != 0 && !replace then
       fail s!"{dir} already holds a store (slot {RunBlock.jsonField existing "slot" 0}); pass --replace to overwrite it"
+    -- a run that saved its state there would go on from it over the new store: as for an update, it is moved
+    -- aside first
+    let (bankWhy, _) ← Sys.sizeOrWhy s!"{dir}/live/bank.bin"
+    if bankWhy != 2 then
+      fail s!"{dir}/live holds the saved state of a run, which is built on the store as it is: move {dir}/live aside to load another snapshot there"
     Sys.mkdir dir
     Sys.unlink s!"{dir}/state.json"
   if !peek && incremental then
@@ -1292,7 +1297,8 @@ def account : IO Unit := do
   IO.println s!"rent epoch   {Accounts.recRentEpoch r}"
   IO.println s!"data         {Fmt.thousands dataLen.toUInt64} bytes{if dataLen != 0 then s!" · sha256 {Hex.encode (Sha256.hash data)}" else ""}"
   if dataFile != "" then
-    let _ ← Sys.writeFileAtomic dataFile data
+    if !(← Sys.writeFileAtomic dataFile data) then
+      fail s!"cannot write the data to {dataFile}"
   IO.println s!"last written slot {Accounts.recSlot r} (store of slot {RunBlock.jsonField state "slot" 0})"
 
 end RunSnapshot
