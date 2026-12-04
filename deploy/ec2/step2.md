@@ -65,7 +65,7 @@ the store (disk), computing, or waiting for the workers or for blocks. Three sou
    | file | one line per sample | read it as |
    |---|---|---|
    | `disk.log` | per device of the data disk (the RAID and each NVMe in it): reads a second, kB read a second, `r_await_ms` (ms a read takes), writes the same, queue length, `%util` | `iostat -x`, from the same `/proc/diskstats` counters. On `md0` the time columns read 0 (the kernel does not time a RAID's requests); its members' are the real ones. |
-   | `vm.log` | major page faults a second, kB paged in, swap in/out, CPU % user, system, iowait, idle, steal | `vmstat`. A major fault is a page of the memory-mapped store read from disk. |
+   | `vm.log` | major page faults a second, kB paged in, swap in/out, CPU % user, system, iowait, idle, steal | `vmstat`. A major fault is a read from disk of the memory-mapped store; with readahead one fault can bring in many pages, so kB paged in is the volume and faults are the count of waits. |
    | `procs.log` | the executor's main process (`main`), each worker (`w0`…, and `hash`, the one hashing accounts aside), each fetcher (`f0`…): % CPU, major faults a second, `%io_wait` (time waiting on disk, page-fault reads included), `%runq_wait` (time ready but without a CPU); then a line summing each group | `top` and `pidstat`, per process. The roles follow the order replay starts its processes in. `%io_wait` needs `kernel.task_delayacct = 1` (setup.sh sets it); the watcher says so when it is off. |
    | `machine.last` | the latest sample summed up in one line, also in `watch.log` and printed by `status` | |
 

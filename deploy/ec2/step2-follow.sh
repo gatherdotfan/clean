@@ -157,7 +157,7 @@ machine_sample() {  # one machine sample: the change since the last one, appende
       FNR == NR { k = key(); seen[k] = 1; for (i = 1; i <= NF; i++) old[k, i] = $i; next }
       { k = key() }
       $1 == "T" { dt = d(2); next }
-      dt <= 0 || !(k in seen) { next }
+      dt < 1 || !(k in seen) { next }  # (under a second since the last: too short to say anything)
       $1 == "D" {
         r = d(3); w = d(7)
         ra = r > 0 ? d(6) / r : 0; wa = w > 0 ? d(10) / w : 0
@@ -178,7 +178,7 @@ machine_sample() {  # one machine sample: the change since the last one, appende
         next
       }
       END {
-        if (dt <= 0) exit
+        if (dt < 1) exit
         printf "%s %.0f %.0f %.1f %.1f %s %s %s %s %s\n", t, v["pgmajfault"] / dt, v["pgpgin"] / dt, v["pswpin"] / dt, v["pswpout"] / dt,
           pct(us), pct(sy), pct(io), pct(id), pct(st) >> vm
         for (g in gn) if (g != "main") printf "%s %s(%d) - %s %.0f %s -\n", t, g, gn[g], pct(gc[g]), gm[g], pct(gb[g]) >> procs
@@ -342,7 +342,7 @@ cmd_watch() {
   fi
   machine_raw > "$RUN/machine.prev"  # (from now: not from an earlier watcher's last sample)
   while :; do
-    machine_sample
+    machine_sample  # (the first, at once, is too short a time to count and writes nothing)
     sample
     if [ -s "$RUN/machine.last" ]; then say "$(cat "$RUN/machine.last")"; fi
     if [ -n "$why" ]; then
