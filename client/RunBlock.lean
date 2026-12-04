@@ -245,7 +245,10 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
     -- longer than it was given (and the clock is read after every datagram, so however many keep coming
     -- they cannot hold it here). The while is counted from when the sending ended, not from when the round
     -- began: signing 400 requests can take longer than the 100 ms, and then only one answer was read a round.
-    let listenUntil := min ((← Sys.monoMs) + (if last >= Shred.maxData then 300 else 100)) deadline
+    -- While the end is unknown, the listening stops as soon as a shred tells it: the shreds can then be asked
+    -- for at once, rather than when the 300 ms are up (most of a small block's fetch, on every block).
+    let endKnown := last < Shred.maxData
+    let listenUntil := min ((← Sys.monoMs) + (if endKnown then 100 else 300)) deadline
     repeat
       let d ← port.recv
       if d.data.size != 0 then
@@ -276,12 +279,14 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
               if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
                 shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
-      if (← Sys.monoMs) >= listenUntil || (last < Shred.maxData && have_ >= wanted.toUInt64) then
+      if (← Sys.monoMs) >= listenUntil || (last < Shred.maxData && (have_ >= wanted.toUInt64 || !endKnown)) then
         break
-    for k in [0:peers.size] do
-      if h : k < peers.size then
-        if (peers[k]'h).state == 0 then
-          peers := peers.set k { peers[k]'h with state := 2 } h
+    -- (those that did not answer are silent, unless the listening was cut short by the end being learned)
+    if endKnown || last >= Shred.maxData then
+      for k in [0:peers.size] do
+        if h : k < peers.size then
+          if (peers[k]'h).state == 0 then
+            peers := peers.set k { peers[k]'h with state := 2 } h
   return (⟨shreds.toArray, last, have_, requests, pings, first, wanted⟩, peers)
 
 /-- `fetchFrom` with nothing in hand. -/
