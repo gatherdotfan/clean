@@ -1950,15 +1950,39 @@ def Info.none : Info := ⟨ByteArray.empty, 0, 0, 0, 0, 0⟩
 accounts `callerMetas` (Agave's `SerializedAccountMetadata`): the addresses of its key, owner, balance and
 data. `original` is how long its data was when the caller started. -/
 def placeIn (input : Input) (callerMetas : Array Meta) (index original : Nat) (packed : Bool) : Option (UInt64 × UInt64 × UInt64 × UInt64) := Id.run do
+  -- The first reference to `index` is the one laid out (a later one is a repeat), after one zone for each
+  -- account named before it, counted once each: the accounts seen so far are bits of four words (the
+  -- indexes of a transaction's accounts are below 256; any other is looked for among those before it).
   let mut k := 0
+  let mut seen0 : UInt64 := 0
+  let mut seen1 : UInt64 := 0
+  let mut seen2 : UInt64 := 0
+  let mut seen3 : UInt64 := 0
   for hi : i in [0:callerMetas.size] do
-    if !(isRepeat callerMetas i) then
-      if (callerMetas[i]'(hi.upper)).index == index then
+    let x := (callerMetas[i]'(hi.upper)).index
+    if x == index then
+      -- (k counts accounts among the i before this one, so it is never above i: the two tests of `k ≤ i`
+      -- always pass, and are there for the compiler, to bound `k`)
+      if k ≤ i then
         if h : 4 * k < input.zones.size then
           let data := inputStart + input.zones[4 * k]'h
           return if packed then some (data - 48, data + original.toUInt64, data - 16, data)
             else some (data - 80, data - 48, data - 16, data)
-        return none
+      return none
+    let mut fresh := false
+    if x < 256 then
+      let bit : UInt64 := (1 : UInt64) <<< (x % 64).toUInt64
+      let w := x / 64
+      let seen := if w == 0 then seen0 else if w == 1 then seen1 else if w == 2 then seen2 else seen3
+      if seen &&& bit == 0 then
+        fresh := true
+        if w == 0 then seen0 := seen0 ||| bit
+        else if w == 1 then seen1 := seen1 ||| bit
+        else if w == 2 then seen2 := seen2 ||| bit
+        else seen3 := seen3 ||| bit
+    else
+      fresh := !(isRepeat callerMetas i)
+    if fresh && k ≤ i then
       k := k + 1
   return none
 
