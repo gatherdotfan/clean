@@ -1,0 +1,6 @@
+33-slot epochs: epoch 7, 33 of 33 slots as Agave; its last six slots led by 4 0 0 0 0 4, its first by 4
+33-slot epochs: epoch 8, 33 of 33 slots as Agave; its last six slots led by 4 4 4 4 4 0, its first by 0
+33-slot epoch 8 alone in its table: 33 of 33 slots as Agave; slot 297 has a leader: false
+35-slot epoch 9: 35 of 35 slots as Agave; its last five slots led by 3 3 3 3 3, its first by 3
+32-slot epoch 10: 32 of 32 slots as Agave
+3-slot epoch 11: table bytes 0, slot 3000 has a leader: false

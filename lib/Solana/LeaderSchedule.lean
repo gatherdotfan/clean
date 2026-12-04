@@ -147,7 +147,8 @@ def draw (voters : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) 
 -- A table of schedules, for handing to other processes: for each epoch,
 --   epoch, first slot, number of slots, number of leaders (8 bytes each),
 --   the leaders' identities (32 bytes each, in schedule order),
---   and two bytes for each run of four slots: which of them leads it.
+--   and two bytes for each whole run of four slots: which of them leads it (`leaderAt` wraps the slots
+--   of a last run cut short round to the first, as Agave does).
 
 /-- One epoch's part of a table: its schedule over the `slots` slots from `first`, from its stakes. `what`
 chooses what is kept for each leader: 0 its identity, 1 its vote account, 2 the address that collects its
@@ -191,7 +192,13 @@ def leaderAt (t : ByteArray) (slot : UInt64) : ByteArray := Id.run do
     let slots := Wire.u64 t (o + 16)
     let picks := Wire.skipN t (o + 32) (Wire.u64 t (o + 24)) 32
     if slot >= first && slot < first + slots then
-      let which := (Wire.u16 t (Wire.skipN t picks ((slot - first) / run.toUInt64) 2)).toNat
+      -- the epoch has one leader for each whole run of four slots (`draw`), and Agave finds a slot's as
+      -- `slot_index % num_slots / repeat`, `num_slots` being those runs' slots: the slots of a last run cut
+      -- short (an epoch not a multiple of four long) wrap round to the epoch's first leader
+      let whole := slots / run.toUInt64 * run.toUInt64
+      if whole == 0 then
+        return ByteArray.empty
+      let which := (Wire.u16 t (Wire.skipN t picks ((slot - first) % whole / run.toUInt64) 2)).toNat
       return t.extract (o + 32 + 32 * which) (o + 64 + 32 * which)
     o := Wire.skipN t picks (slots / run.toUInt64) 2
   return ByteArray.empty
