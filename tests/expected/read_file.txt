@@ -1,0 +1,15 @@
+readFile, 128 MiB allowed: 100000 bytes, the file's: true, room for at most 100001: true
+readFileOrWhy, 128 MiB allowed: errno 0, 100000 bytes, the file's: true, room for at most 100001: true
+readFile, 1000 allowed: 1000 bytes, the file's first: true
+readFileOrWhy, exactly its size allowed: errno 0, 100000 bytes, the file's: true
+readFileOrWhy, a byte more than its size allowed: errno 0, 100000 bytes
+readAllFrom, room 7, 128 MiB allowed: errno 0, 100000 bytes, the file's first: true
+readAllFrom, room 7, 50000 allowed: errno 0, 50000 bytes, the file's first: true
+readAllFrom, room 7, 100000 allowed: errno 0, 100000 bytes, the file's first: true
+readAllFrom, room 99999, 100001 allowed: errno 0, 100000 bytes, the file's first: true
+readFrom, room 7, 128 MiB allowed: 100000 bytes, the file's first: true
+readFrom, room 7, 50000 allowed: 50000 bytes, the file's first: true
+readFrom, room 100000, 100001 allowed: 100000 bytes, the file's first: true
+an empty file: readFile 0 bytes; readFileOrWhy errno 0, 0 bytes
+no file: readFile 0 bytes; readFileOrWhy errno 2, 0 bytes
+/proc/self/status: readFile starts "Name:": true; readFileOrWhy errno 0, starts "Name:": true
