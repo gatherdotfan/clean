@@ -41,6 +41,8 @@ jobs:
         run: tests/snapshot_peek.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
+      - name: leansol tx names each transaction format and shows every balance change, address tables included
+        run: tests/tx_output.sh
       - name: the outputs are static and freestanding
         run: |
           file build/leanc build/leansol

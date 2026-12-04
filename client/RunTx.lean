@@ -147,7 +147,8 @@ def main : IO Unit := do
     IO.println s!"units        {Fmt.thousands r.units} of {Fmt.thousands r.limit}"
   for line in r.logs do
     IO.println s!"log          {line}"
-  for key in msg.keys do
+  -- every account it named, those taken from address tables included
+  for key in r.keys do
     let was := bank.get key
     let now := r.bank.get key
     if was.lamports != now.lamports || was.data != now.data || was.owner != now.owner then
