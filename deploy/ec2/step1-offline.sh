@@ -12,6 +12,8 @@
 #   - `make proofs`: the theorems, checked by the official Lean toolchain, and the axioms each rests on;
 #   - `make lean-gaps`: the official toolchain type-checks every Lean file the client is built from;
 #   - the crypto probe (deploy/ec2/bench/crypto.lean): per-operation cost of ed25519, PoH, BLAKE3...;
+#   - the snapshot-load probe (deploy/ec2/bench/snapload.lean): where the time of `leansol snapshot`'s
+#     parent process goes (Zstandard, tar, routing accounts, pipes), stage by stage;
 #   - the workloads in deploy/ec2/bench.py: a mainnet block, the test snapshot, account lookups, the
 #     transaction and AMM examples.
 # Results: $OUT/results.txt (the summary, with each step's exit code), $OUT/*.log, $OUT/bench.jsonl.
@@ -73,6 +75,7 @@ note "machine: $(lscpu | awk -F': *' '/^Model name/ {print $2; exit}'), $(nproc)
 
 [ -x build/ec2-cpu ] || build/leanc -I rt -I lib -o build/ec2-cpu deploy/ec2/bench/cpu.lean
 [ -x build/ec2-crypto ] || build/leanc -I rt -I lib -o build/ec2-crypto deploy/ec2/bench/crypto.lean
+[ -x build/ec2-snapload ] || build/leanc -I rt -I lib -o build/ec2-snapload deploy/ec2/bench/snapload.lean
 note "cpu: $(build/ec2-cpu)"
 note ""
 
@@ -86,6 +89,8 @@ crypto() {
 }
 step crypto crypto
 note "$(sed 's/^/  crypto: /' "$OUT/crypto.log")"
+step snapload build/ec2-snapload tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst 20
+note "$(sed 's/^/  snapload: /' "$OUT/snapload.log")"
 
 work="$DATA/bench/step1-$$"
 step bench python3 deploy/ec2/bench.py "$REPS" "$OUT/bench.jsonl" "$work"

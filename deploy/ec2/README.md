@@ -74,7 +74,10 @@ then checks that `lo` is the only interface before running anything, and runs th
 3. `make lean-gaps`: every Lean file the client is built from, type-checked by the official toolchain.
 4. The crypto probe, `REPS` times: per-operation microseconds for ed25519 verification, 20,000 PoH
    hashes, 20,000 SHA-256 compressions, a 2 KiB BLAKE3 output and a 200-signature root.
-5. The `bench.py` workloads, `REPS` times each, the same ones as the VM benchmark of 2026-12-03:
+5. The snapshot-load probe, once: the test snapshot streamed 20 times through the stages of
+   `leansol snapshot`'s parent process (Zstandard alone, then joining buffers, tar and account
+   records, choosing shards, writing to pipes), each stage's best of three and what it adds.
+6. The `bench.py` workloads, `REPS` times each, the same ones as the VM benchmark of 2026-12-03:
    - a mainnet block (203 signatures);
    - the test snapshot with 1, 4 and 16 workers;
    - ten account lookups;
