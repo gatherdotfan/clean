@@ -2,8 +2,15 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # main, and the combined trees PRs are tested on together before they merge one by one (ci/combo...)
+    branches: [main, 'ci/**']
   pull_request:
+  workflow_dispatch:
+
+# a newer push to the same ci/ branch or pull request makes its older run moot; every run on main is kept
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
