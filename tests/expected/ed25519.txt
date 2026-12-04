@@ -19,6 +19,21 @@ verify 3: ok
 reject tampered msg 3: ok
 reject tampered sig 3: ok
 rfc8032 test 1: ok
+rfc8032 test 2: ok
+rfc8032 test 3: ok
+speccheck case 0: refused: ok
+speccheck case 1: refused: ok
+speccheck case 2: refused: ok
+speccheck case 3: accepted: ok
+speccheck case 4: refused: ok
+speccheck case 5: refused: ok
+speccheck case 6: refused: ok
+speccheck case 7: refused: ok
+speccheck case 8: refused: ok
+speccheck case 9: refused: ok
+speccheck case 10: refused: ok
+speccheck case 11: refused: ok
+verify and verifyReference agree on 120 of 120 signatures (13 accepted)
 5866666666666666666666666666666666666666666666666666666666666666
 f7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f
 on the curve: 199 of 400 candidates; the symbol and decoding agree on 400
