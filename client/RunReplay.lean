@@ -12,6 +12,7 @@ import Solana.LeaderSchedule
 import Solana.Alpenglow
 import Solana.Epoch
 import Solana.FeeRate
+import Solana.EpochSchedule
 import Solana.Turbine
 import Solana.Leader
 import Solana.Table
@@ -382,6 +383,9 @@ def keyIndex (keys : Array ByteArray) (key : ByteArray) : Nat := Id.run do
       return i
   return Sbpf.notFound
 
+/-- The cluster's epochs, as the bank records them. -/
+def scheduleOf (m : Snapshot.Manifest) : EpochSchedule.Schedule := ⟨m.slotsPerEpoch, m.firstNormalEpoch, m.firstNormalSlot⟩
+
 /-- The stakes recorded for an epoch, or none. -/
 def stakesOf (m : Snapshot.Manifest) (epoch : UInt64) : Snapshot.EpochStakes := Id.run do
   for e in m.epochStakes do
@@ -482,7 +486,7 @@ def next (waiting : Array Waiting) (slot : UInt64) (id : ByteArray) (proven : Bo
 
 /-- The validators who can certify `slot`: those of its epoch, worked out anew only when the epoch changes. -/
 def signersFor (m : Snapshot.Manifest) (known : Alpenglow.Signers) (slot : UInt64) : Alpenglow.Signers :=
-  let epoch := if m.slotsPerEpoch == 0 then 0 else slot / m.slotsPerEpoch
+  let epoch := (scheduleOf m).epochOf slot
   if known.epoch == epoch && known.keys.size != 0 then known else Alpenglow.signers epoch (stakesOf m epoch).voters
 
 /-- A process that fetches blocks. For every slot number it is sent it asks validators for that slot's
@@ -713,7 +717,7 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   record := Wire.putU64 (Wire.putU64 (Sbpf.zeros record 16) (Wire.u64 oldBudget.data 0)) (paid + incinerated + burned)
   writes := writes.push { oldRewards with data := record.push 1 }
   -- the new epoch's budget, from the supply as these rewards will leave it; the old one stays beside it
-  let budget := Epoch.budget manifest.regimes manifest.inflation epoch manifest.slotsPerEpoch (supply + paid + stakeRewards)
+  let budget := Epoch.budget manifest.regimes manifest.inflationFrom manifest.inflation epoch manifest.slotsPerEpoch (supply + paid + stakeRewards)
   let mut state := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 49) budget) manifest.slotsPerEpoch) epoch
   state := if oldBudget.data.size >= 24 then state.push 1 ++ oldBudget.data.extract 0 24 else state.push 0
   writes := writes.push ⟨voteRewardAccount, Sbpf.systemProgram, machine.rentMinimum state.size, state, false⟩
@@ -822,8 +826,9 @@ structure Chain where
   owingFrom : Array UInt64
   /-- what each block after the final one, up to this one, changed: the oldest first; none if this is final -/
   layers : Array Held
-  /-- (with `Options.cache`) the status cache: of each of the last 151 blocks, oldest first, the transactions
-  processed that named a recent blockhash, by `Leader.key` -/
+  /-- the status cache: of each of the last 151 blocks, oldest first, the transactions processed (charged, as
+  Agave's status cache holds every transaction committed, one with a durable nonce too), two words each as
+  `Leader.keys` gives them -/
   processed : Array (Array UInt64)
   /-- what the bank registered with its blockhash (`FeeRate.derive`), and the signatures it processed: the
   next bank's number follows from both -/
@@ -831,7 +836,7 @@ structure Chain where
   signatures : UInt64
 
 def epochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
-  if m.slotsPerEpoch == 0 then 0 else m.firstNormalEpoch + (slot - m.firstNormalSlot) / m.slotsPerEpoch
+  (scheduleOf m).epochOf slot
 
 /-- Saves the state as of the final chain `c` for a later run to go on from: the changed accounts to the
 log, then `bank.bin` beside it (a tag, the slot, the length of the log, the bank hash, the blockhash, the
@@ -866,9 +871,8 @@ structure Options where
   trace : Nat
   traceSlot : UInt64
   cap : UInt64
-  /-- keep the status cache (`Chain.processed`), for leading; and, as a leader, choose which of the block's
-  transactions go in (`Leader`), passing over the others -/
-  cache : Bool
+  /-- as a leader, choose which of the block's transactions go in (`Leader`), passing over the others; else
+  the block is one received, and dead if Agave would find it so (`Leader.repeated`, `Leader.Tracker`) -/
   choose : Bool
   /-- where a stop is said, with its reason (`stopAt`; "" for nowhere) -/
   stopFile : String
@@ -1035,7 +1039,7 @@ def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt
     slots := slots.push (if s == Features.off || s <= since then Features.off else s)
   let at_ := if h : Features.doubleDisinflation < slots.size then slots[Features.doubleDisinflation] else 0
   let at_ := if at_ == Features.off then 0 else at_
-  return Features.inflation m.inflation slots (Epoch.years m.regimes 64368000 (epochOf m at_ * m.slotsPerEpoch))
+  return Features.inflation m.inflation slots (Epoch.years m.regimes m.inflationFrom ((scheduleOf m).firstSlot (epochOf m at_)))
 
 /-- The features' accounts, in the order of `Features.keys`. -/
 def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
@@ -1044,14 +1048,25 @@ def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
     out := out.push (← w.get key)
   return out
 
-/-- When each slot-time feature (`SlotTime.reductions`) was turned on, by its account, if it was. -/
-def slotTimeActivations (w : World) : IO (Array (Option UInt64)) := do
-  let mut out : Array (Option UInt64) := Array.emptyWithCapacity 4
-  for r in SlotTime.reductions do
-    let a ← w.get (Base58.decode r.1)
-    let on := a.owner == Features.program && a.lamports != 0 && a.data.size >= 9 && Wire.u8 a.data 0 == 1
-    out := out.push (if on then some (Wire.u64 a.data 1) else none)
+/-- When each of the features `keys` was turned on, by its account, if it was. -/
+def activationsOf (w : World) (keys : Array ByteArray) : IO (Array (Option UInt64)) := do
+  let mut out : Array (Option UInt64) := Array.emptyWithCapacity keys.size
+  for key in keys do
+    out := out.push (Features.activatedAt (← w.get key))
   return out
+
+/-- When each slot-time feature (`SlotTime.reductions`) was turned on, by its account, if it was. -/
+def slotTimeActivations (w : World) : IO (Array (Option UInt64)) :=
+  activationsOf w SlotTime.keys
+
+/-- How long slots last, by the manifest and the slot-time features as `w` has them (`SlotTime.restored`). -/
+def slotRegimes (w : World) (m : Snapshot.Manifest) : IO (Array SlotTime.Regime) := do
+  return SlotTime.restored m.nsPerSlot m.perYear m.slot (← slotTimeActivations w) m.slotsPerEpoch m.firstNormalEpoch m.firstNormalSlot
+
+/-- The slot inflation's years are counted from, by the features as `w` has them (`Epoch.inflationFrom`). -/
+def inflationFromIn (w : World) (m : Snapshot.Manifest) : IO UInt64 := do
+  let start := Features.inflationStart (← activationsOf w Features.inflationKeys)
+  return Epoch.inflationFrom start m.slotsPerEpoch m.firstNormalEpoch m.firstNormalSlot
 
 /-- Whether `blockhash` is among the `recent` ones (32 bytes each). -/
 def knownIn (recent blockhash : ByteArray) : Bool := Id.run do
@@ -1340,6 +1355,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- what this bank registers with its blockhash, from its parent's and the signatures the parent processed;
   -- what a durable nonce records as it advances is the parent's, registered with the latest blockhash
   let lamportsPerSignature := FeeRate.derive (FeeRate.ofBytes manifest.governor) c.lamportsPerSignature c.signatures
+  -- A block received: no transaction in it may have been processed before, in it or in one of the last 151
+  -- blocks on its chain (Agave's status cache), or the block is dead to Agave, and is not voted on.
+  let mut pairs : Array (UInt64 × UInt64) := Array.emptyWithCapacity (if o.choose then 0 else block.transactions.size)
+  if !o.choose then
+    for tx in block.transactions do
+      pairs := pairs.push (Leader.keys tx)
+    let again := Leader.repeated c.processed pairs
+    if again != "" then
+      return ⟨c, again, 0, 0, Array.emptyWithCapacity 0, noStream, pool⟩
   -- (the signature checkers start on the block at once, each reading it for itself)
   for fd in askChecker do
     let _ ← Sys.writeFully fd (u64 slot)
@@ -1389,8 +1413,26 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         touchedHashes := touchedHashes.push (world.hashOf was.key)
         world := world.keep a true
       machine := { machine with features := Features.setOf after }
+      -- (full inflation turned on now starts inflation's years, as Agave counts them, from the epoch before)
+      manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
       manifest := { manifest with inflation := inflationAfter manifest after (slot - 1) }
       IO.println s!"slot {slot}: turned on {Features.names newly}"
+    -- the slot-time features are turned on as the others are; slots shorten from the next epoch's first
+    -- slot, and the regimes are worked out anew from the same baseline (Agave's `refresh_slot_params`)
+    let mut timeAccounts : Array Sbpf.Account := Array.emptyWithCapacity 4
+    for key in SlotTime.keys do
+      timeAccounts := timeAccounts.push (← world.get key)
+    let (_, timeWrites) := Features.activate (Features.slots timeAccounts slot) timeAccounts slot
+    if timeWrites.size != 0 then
+      for a in timeWrites do
+        let was ← world.get a.key
+        touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
+        touched := touched.push was
+        touchedHashes := touchedHashes.push (world.hashOf was.key)
+        world := world.keep a true
+      manifest := { manifest with regimes := ← slotRegimes world manifest }
+      let next := SlotTime.at_ manifest.regimes (slot + manifest.slotsPerEpoch)
+      IO.println s!"slot {slot}: turned on {timeWrites.size} slot-time feature(s): from slot {next.from_}, slots last {next.ns / 1000000} ms"
   -- (what an account must hold is asked of the machine below: it needs the chain's rent from the start)
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
@@ -1477,14 +1519,19 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- the transactions charged (as a leader: chosen), and those of them the status cache keeps; as a leader,
   -- what the chain has processed already, the block's costs, and its entries' bytes
   let mut kept : Array Nat := Array.emptyWithCapacity block.transactions.size
-  let mut cached : Array UInt64 := Array.emptyWithCapacity (if o.cache || o.choose then block.transactions.size else 0)
+  let mut cached : Array UInt64 := Array.emptyWithCapacity (2 * block.transactions.size)
   let mut done := Set64.create (if o.choose then 524288 else 1)
   if o.choose then
     for keys in c.processed do
-      for k in keys do
+      for hi : i in [0:keys.size / 2] do
         if done.count < 262144 then
-          done := done.insert k
+          done := done.insert (if hk : 2 * i < keys.size then keys[2 * i] else 1)
   let mut costs := Leader.Costs.empty
+  -- (a block received: what it costs as Agave counts it, within the limits of its slot; and the first limit
+  -- it went over)
+  let limits := Leader.limitsAt (SlotTime.at_ manifest.regimes slot)
+  let mut tracker := Leader.Tracker.empty
+  let mut over := ""
   let mut entryBytes : UInt64 := 0
   let streaming := o.choose && stream0.seed.size != 0
   let mut stream := stream0
@@ -1662,7 +1709,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let capped := if traced then o.cap else 0
     let bank : Bank.Bank := ⟨{ machine with cap := capped }, accounts, (if known then msg.blockhash else latest), c.lamportsPerSignature⟩
     -- (as a leader: at most 64 accounts, not processed before, and room for its entry)
-    let key := if o.cache || o.choose then Leader.key tx else 0
+    let pair := if hp : t < pairs.size then pairs[t] else Leader.keys tx
+    let key := pair.1
     let size := if o.choose then raw.size.toUInt64 + 56 else 0
     if o.choose && (keys.size > 64 || done.contains key || entryBytes + size > Leader.entryBytesMost) then
       continue
@@ -1694,10 +1742,18 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       stream := stream.add raw
       if stream.bytes >= batchBytes then
         stream ← stream.flush
+    -- (a block received: each transaction charged counts its cost as it ran, as Agave's `check_block_cost_limits`;
+    -- the accounts it writes are all of its own, those it took from tables too, as planned for one a worker ran)
+    if !o.choose && receipt.charged && over == "" then
+      let all := if fromWorker then (if hp : t < planned.size then planned[t] else keys) else keys
+      let (next, why) := tracker.add limits (Leader.executedCost tx (min receipt.units receipt.limit) receipt.loaded)
+        (Leader.allocatedBy tx) (Leader.writableKeys tx all)
+      tracker := next
+      if why != "" then
+        over := s!"transaction {t}: {why}"
     if receipt.charged then
       kept := kept.push t
-      if (o.cache || o.choose) && known then
-        cached := cached.push key
+      cached := (cached.push pair.1).push pair.2
     if o.timing then
       let now ← Sys.nowUs
       usRun := usRun + (now - mark)
@@ -1857,6 +1913,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (the hashes still to come back)
   if hashing then
     aside ← aside.drain pool
+  -- (a block received over the limits is dead to Agave, and is not voted on)
+  if over != "" then
+    return ⟨c, over, 0, 0, Array.emptyWithCapacity 0, noStream, pool⟩
   -- ---- the block's end
   -- (a leader's block: its blockhash is that of the entries sent, and it is made now, within the bounds)
   let nowUs ← Sys.nowUs
@@ -1887,11 +1946,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut leaderReward : UInt64 := 0
   let mut leaderCredited := "nobody"
   let genesis ← world.get genesisCertificate
-  let migrationEpoch := if genesis.data.size >= 8 && manifest.slotsPerEpoch != 0 then Wire.u64 genesis.data 0 / manifest.slotsPerEpoch else 0xFFFFFFFFFFFFFFFE
+  let migrationEpoch := if genesis.data.size >= 8 && manifest.slotsPerEpoch != 0 then (scheduleOf manifest).epochOf (Wire.u64 genesis.data 0) else 0xFFFFFFFFFFFFFFFE
   for pass in [0:2] do
     let about := if pass == 0 then certs.rewardSlot else certs.finalSlot
     if about != 0 then
-      let stakes := stakesOf manifest (if manifest.slotsPerEpoch == 0 then 0 else about / manifest.slotsPerEpoch)
+      let stakes := stakesOf manifest ((scheduleOf manifest).epochOf about)
       -- (the validators in order: the same for every block of an epoch)
       if stakes.epoch != rankedEpoch || rankedOrder.size == 0 then
         rankedOrder := Alpenglow.ranks stakes.voters
@@ -2004,12 +2063,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut recent := c.recent ++ block.blockhash
   if recent.size > 32 * 151 then
     recent := recent.extract (recent.size - 32 * 151) recent.size
-  let mut processed := c.processed
-  if o.cache || o.choose then
-    processed := Array.emptyWithCapacity 152
-    for hk : k in [(if c.processed.size >= 151 then c.processed.size - 150 else 0):c.processed.size] do
-      processed := processed.push c.processed[k]
-    processed := processed.push cached
+  let mut processed : Array (Array UInt64) := Array.emptyWithCapacity 152
+  for hk : k in [(if c.processed.size >= 151 then c.processed.size - 150 else 0):c.processed.size] do
+    processed := processed.push c.processed[k]
+  processed := processed.push cached
   let usFooter := (← Sys.nowUs) - mark
   mark ← Sys.nowUs
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
@@ -2447,19 +2504,18 @@ def main : IO Unit := do
   let features := Features.setOf featureSlots
   if features &&& Features.missing != 0 then
     stopAt stopFile slot s!"the chain has turned on features this client does not have the rules of yet: {Features.names (features &&& Features.missing)}"
-  -- how long slots last: the regime the manifest has, and those the slot-time features bring (`SlotTime`)
-  let slotTimes ← slotTimeActivations world
-  let reduced := SlotTime.regimes ⟨0, manifest.nsPerSlot, manifest.perYear⟩ slotTimes manifest.slotsPerEpoch
-    manifest.firstNormalEpoch manifest.firstNormalSlot
+  -- how long slots last: the regime the manifest has, and those the slot-time features bring (`SlotTime`);
   -- (once one is in force, the manifest holds the shortened length, and what came before is genesis's: Agave
-  -- then counts from genesis, which for mainnet, as for any cluster made with the defaults, is 400 ms)
-  let shortened := (SlotTime.at_ reduced slot).from_ != 0
-  let regimes := if !shortened then reduced
-    else SlotTime.regimes SlotTime.legacy slotTimes manifest.slotsPerEpoch manifest.firstNormalEpoch manifest.firstNormalSlot
-  let now := SlotTime.at_ regimes slot
+  -- then counts from genesis, which for mainnet, as for any cluster made with the defaults, is 400 ms. Asked
+  -- at the snapshot's slot: a run that resumes later has the snapshot's manifest, and the features since.)
+  let regimes ← slotRegimes world manifest
+  let now := SlotTime.at_ regimes manifest.slot
   if now.ns != manifest.nsPerSlot || now.perYear != manifest.perYear then
     stopAt stopFile slot s!"slots last {manifest.nsPerSlot} ns here, by the manifest, but {now.ns} ns by the features: this client cannot tell how long they lasted before"
   manifest := { manifest with regimes := regimes }
+  -- when inflation started, by the features (on mainnet, the first slot of epoch 149)
+  manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
+  IO.println s!"inflation    counted from slot {manifest.inflationFrom}"
   manifest := { manifest with inflation := inflationAfter manifest featureSlots manifest.slot }
   let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := interpret, features := features }
   -- the last block known to be final, and the blocks executed since that are not yet known to be
@@ -2495,6 +2551,9 @@ def main : IO Unit := do
     Sys.mkdir s!"{stateDir}/replay"
     -- (the vote service counts its deadlines in slots as long as these)
     let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/slot-ms.bin" (u64 (SlotTime.nsAt manifest.regimes slot / 1000000))
+    -- (and how the cluster's epochs go, from the bank: the vote service counts the epochs of slots by it)
+    if !(← Sys.writeFileAtomic s!"{stateDir}/replay/epochs.bin" (EpochSchedule.toBytes (scheduleOf manifest))) then
+      fail s!"cannot write to {stateDir}/replay"
     for e in manifest.epochStakes do
       if e.epoch >= epochOf manifest slot then
         announce sock votes stateDir manifest e.epoch
@@ -2522,7 +2581,7 @@ def main : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, shadow != 0 || identityFile != "", false, stopFile⟩
+  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile⟩
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)

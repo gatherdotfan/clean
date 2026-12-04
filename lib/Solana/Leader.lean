@@ -1,10 +1,14 @@
 import Solana.Bank
+import Solana.SlotTime
+import Solana.Table
 
 /-!
 # What a leader may put in its block
 
-Replay trusts that a block is valid; a leader must make it so. Every rule here is one that, broken by a
-single transaction, makes Agave's validators reject the whole block (Agave v4.4.1, under Alpenglow):
+A leader must make its block valid. Every rule here is one that, broken by a single transaction, makes
+Agave's validators reject the whole block (Agave v4.4.1, under Alpenglow). Two of them replay checks of
+every block another leader made, by Agave's exact rules, before it is voted on (the end of this file): a
+transaction processed before, and the block's cost limits.
 
 * each transaction alone (`admissible`): its size, an encoding with nothing non-canonical or left over,
   the counts of signatures, keys, instructions and their accounts, and every signature valid;
@@ -191,5 +195,218 @@ def Costs.add (c0 : Costs) (cost allocated : UInt64) (accounts : Array UInt64) :
     if !found then
       c := { c with accounts := c.accounts.push a, units := c.units.push cost }
   return c
+
+-- ------------------------------------------------------------------ a block received, before it is voted on
+
+/-! A block another leader made is dead to Agave if a single transaction in it was processed before, or if
+its transactions together go over the block's cost limits; such a block is never voted on. What follows
+is what replay (`RunReplay.step`) checks of every block it did not make itself, by Agave 4.3.2's rules:
+`runtime/src/bank/check_transactions.rs` (the status cache), `runtime/src/transaction_execution.rs`
+(`check_block_cost_limits`), `cost-model/src/cost_model.rs` and `cost_tracker.rs`, and
+`runtime/src/slot_params.rs` (the limits). Unlike the leader's rules above, these are exact: a
+leader may leave out what fits, a validator must not refuse what does. -/
+
+/-- What the status cache knows a transaction by, in full: its message's hash (as Agave's `message_hash`, a
+transaction is the same as another if its message is, whatever its signatures), as two words, the first
+`key`. 127 bits: two messages that share them cannot be found. -/
+def keys (tx : Tx.Transaction) : UInt64 × UInt64 :=
+  let h := Sha256.hash tx.signed
+  (Wire.u64 h 0 ||| 1, Wire.u64 h 8)
+
+/-- Where among the first `upto` of `pairs` is `(a, b)` (`pairs.size` if nowhere). -/
+def pairAt (pairs : Array (UInt64 × UInt64)) (a b : UInt64) (upto : Nat) : Nat := Id.run do
+  for h : k in [0:min upto pairs.size] do
+    have : k < pairs.size := Nat.lt_of_lt_of_le h.upper (Nat.min_le_right _ _)
+    if pairs[k].1 == a && pairs[k].2 == b then
+      return k
+  return pairs.size
+
+/-- Why a block's transactions (`pairs`, by `keys`) may not be processed, or "" if they may: one repeats
+another of the block, or one was processed already in a block of `cache` (the status cache: of each of the
+last 151 blocks on the chain, the transactions processed, two words each as `keys` gives them). Agave fails
+such a transaction with AlreadyProcessed, and the block is dead. -/
+def repeated (cache : Array (Array UInt64)) (pairs : Array (UInt64 × UInt64)) : String := Id.run do
+  let mut size : UInt64 := 16
+  while size < 2 * pairs.size.toUInt64 + 16 && size < 0x100000000 do
+    size := 2 * size
+  let mut seen := Set64.create size.toNat
+  for h : t in [0:pairs.size] do
+    let (a, b) := pairs[t]
+    if seen.contains a then
+      let u := pairAt pairs a b t
+      if u < t then
+        return s!"transaction {t} repeats transaction {u} of the block (AlreadyProcessed)"
+    seen := seen.insert a
+  for block in cache do
+    for h : i in [0:block.size / 2] do
+      let a := if hi : 2 * i < block.size then block[2 * i] else 0
+      if seen.contains a then
+        let b := if hi : 2 * i + 1 < block.size then block[2 * i + 1] else 0
+        let t := pairAt pairs a b pairs.size
+        if t < pairs.size then
+          return s!"transaction {t} was processed already, in one of the last {cache.size} blocks (AlreadyProcessed)"
+  return ""
+
+/-- A block's limits (Agave's `CostTrackerLimits`): units in all, units on any account written, and bytes
+of accounts created. -/
+structure Limits where
+  block : UInt64
+  account : UInt64
+  allocated : UInt64
+
+/-- The limits of a block of a slot in `regime` (Agave's `SlotParams::cost_limits`): the legacy ones (24,000,000
+units an account, 60,000,000 a block, 100,000,000 bytes) in the regime a run starts in (from slot 0); in one a
+slot-time feature brought, those of its length (350 ms: 21,000,000, 52,500,000 and 87,500,000; 300 ms:
+18,000,000, 45,000,000, 75,000,000; 250 ms: 15,000,000, 37,500,000, 62,500,000; 200 ms: 12,000,000,
+30,000,000, 50,000,000). With `raise_block_limits_to_100m`, which is on, the units are 100/60 of those: on
+mainnet now (200 ms) 20,000,000 an account and 50,000,000 a block. -/
+def limitsAt (regime : SlotTime.Regime) : Limits :=
+  let (account, block, allocated) : UInt64 × UInt64 × UInt64 :=
+    if regime.from_ == 0 then (24000000, 60000000, 100000000)
+    else if regime.ns == 350000000 then (21000000, 52500000, 87500000)
+    else if regime.ns == 300000000 then (18000000, 45000000, 75000000)
+    else if regime.ns == 250000000 then (15000000, 37500000, 62500000)
+    else if regime.ns == 200000000 then (12000000, 30000000, 50000000)
+    else (24000000, 60000000, 100000000)
+  ⟨block * 100 / 60, account * 100 / 60, allocated⟩
+
+/-- A transaction's cost once it has run (Agave's `calculate_cost_for_executed_transaction`), having run
+`units` and loaded `loaded` bytes of accounts: 720 a signature of the message's, 2,400 for each ed25519
+signature the precompile checks, 6,690 secp256k1, 4,800 secp256r1 (as the first byte of each of their
+instructions counts them), 300 for each account the message asks to write (before any is made read-only),
+a unit for every 4 bytes of the instructions' data, the units, and 8 for every 32 KiB page loaded. -/
+def executedCost (tx : Tx.Transaction) (units loaded : UInt64) : UInt64 := Id.run do
+  let m := tx.message
+  let mut signatures : UInt64 := 720 * m.signers.toUInt64
+  let mut data : UInt64 := 0
+  for ix in m.instructions do
+    let program := if h : ix.program < m.keys.size then m.keys[ix.program] else ByteArray.empty
+    let count := Wire.u8 ix.data 0
+    if program == Bank.ed25519Program then
+      signatures := signatures + 2400 * count
+    else if program == Bank.secp256k1Program then
+      signatures := signatures + 6690 * count
+    else if program == Bank.secp256r1Program then
+      signatures := signatures + 4800 * count
+    data := data + min ix.data.size.toUInt64 65535
+  let mut writes := (m.keys.size - m.readonlySigned - m.readonlyUnsigned).toUInt64
+  for l in m.lookups do
+    writes := writes + l.writable.size.toUInt64
+  return signatures + 300 * writes + (min data 65535) / 4 + units + (min loaded 0xFFFFFFFF + 32767) / 32768 * 8
+
+/-- The bytes of accounts a system program instruction's `data` asks to create, as Agave's cost model reads it
+(bincode, at most 1,232 bytes read, trailing bytes allowed): `some 0` for one that creates nothing, `none` for
+one that cannot be read or asks for more than 10 MiB (then the transaction counts nothing at all). -/
+def systemSpace (data : ByteArray) : Option UInt64 := Id.run do
+  if data.size < 4 || data.size > 0x100000 then
+    return none
+  let tag := Wire.u32 data 0
+  let size := data.size.toUInt64
+  -- (a seed: its length at `at_`, then its bytes, which must be UTF-8)
+  let seedAt : UInt64 := if tag == 11 then 12 else 36
+  let seed := if seedAt + 8 <= size then Wire.u64 data seedAt.toNat else 0xFFFFFFFF
+  let seedOk := seed <= 4096 && seedAt + 8 + seed <= size
+    && Sbpf.utf8 (data.extract (seedAt + 8).toNat (seedAt + 8 + seed).toNat)
+  let (need, spaceAt) : UInt64 × UInt64 :=
+    if tag == 0 || tag == 13 then (52, 12)
+    else if tag == 1 || tag == 6 || tag == 7 then (36, 0)
+    else if tag == 2 || tag == 5 then (12, 0)
+    else if tag == 4 || tag == 12 then (4, 0)
+    else if tag == 8 then (12, 4)
+    else if tag == 3 then (if seedOk then (92 + seed, 52 + seed) else (0xFFFFFFFF, 0))
+    else if tag == 9 then (if seedOk then (84 + seed, 44 + seed) else (0xFFFFFFFF, 0))
+    else if tag == 10 then (if seedOk then (76 + seed, 0) else (0xFFFFFFFF, 0))
+    else if tag == 11 then (if seedOk then (52 + seed, 0) else (0xFFFFFFFF, 0))
+    else (0xFFFFFFFF, 0)
+  if need > size || need > 1232 then
+    return none
+  if spaceAt == 0 then
+    return some 0
+  let space := Wire.u64 data spaceAt.toNat
+  return if space > 10485760 then none else some space
+
+/-- Bytes of accounts the system program's instructions in `tx` ask to create, as Agave's cost model counts
+them (`calculate_allocated_accounts_data_size`): their sum, at most 20 MiB; nothing if one of them cannot be
+read or asks for more than 10 MiB. -/
+def allocatedBy (tx : Tx.Transaction) : UInt64 := Id.run do
+  let m := tx.message
+  let mut sum : UInt64 := 0
+  for ix in m.instructions do
+    let program := if h : ix.program < m.keys.size then m.keys[ix.program] else ByteArray.empty
+    if program == Sbpf.systemProgram then
+      match systemSpace ix.data with
+      | none => return 0
+      | some space => sum := sum + space
+  return min sum 20971520
+
+/-- The accounts `tx` writes, as Agave's `is_writable` has them: of `keys` (its own, then those it takes from
+address tables, the writable ones first), those the message asks to write, less the programs it calls (unless
+it names the upgradeable loader) and the reserved addresses. -/
+def writableKeys (tx : Tx.Transaction) (keys : Array ByteArray) : Array ByteArray := Id.run do
+  let m := tx.message
+  let mut borrowed : UInt64 := 0
+  for l in m.lookups do
+    borrowed := borrowed + l.writable.size.toUInt64
+  let mut loader := false
+  for key in keys do
+    if key == Sbpf.loaderId then
+      loader := true
+  let mut out : Array ByteArray := Array.emptyWithCapacity 16
+  for hk : k in [0:keys.size] do
+    let asked := if k < m.signers then k < m.signers - m.readonlySigned
+      else if k < m.keys.size then k < m.keys.size - m.readonlyUnsigned
+      else (k - m.keys.size).toUInt64 < borrowed
+    let mut called := false
+    if !loader then
+      for ix in m.instructions do
+        if ix.program == k then
+          called := true
+    if asked && !called && !(Bank.reserved keys[k]) then
+      out := out.push keys[k]
+  return out
+
+/-- What the transactions of a received block cost so far (Agave's `CostTracker`): in all, the bytes of accounts
+created, and on each account written, by its whole address. -/
+structure Tracker where
+  total : UInt64
+  allocated : UInt64
+  accounts : Array ByteArray
+  units : Array UInt64
+  /-- finds an account's place in `accounts` (`Sbpf.keyAt`) -/
+  slots : Array UInt64
+
+def Tracker.empty : Tracker := ⟨0, 0, Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, Array.replicate 4096 0⟩
+
+/-- `Sbpf.keyLink` for the address about to be pushed (at `keys.size`), the table first doubled when the
+addresses would fill half of it. -/
+def keyLinkGrowing (slots : Array UInt64) (keys : Array ByteArray) (key : ByteArray) : Array UInt64 := Id.run do
+  let mut t := slots
+  if 2 * (keys.size + 1) > slots.size then
+    t := Array.replicate (2 * slots.size + 1024) 0
+    for h : k in [0:keys.size] do
+      t := Sbpf.keyLink t keys keys[k] k
+  return Sbpf.keyLink t keys key keys.size
+
+/-- A transaction processed, costing `cost`, creating `allocated` bytes of accounts and writing `writable`,
+added as Agave's `CostTracker::try_add` adds it: the tracker after, and the limit it would go over ("" if
+none: then it is added). -/
+def Tracker.add (t0 : Tracker) (l : Limits) (cost allocated : UInt64) (writable : Array ByteArray) : Tracker × String := Id.run do
+  if t0.total + cost > l.block then
+    return (t0, s!"its cost, {cost}, takes the block's to {t0.total + cost}, over {l.block} (WouldExceedMaxBlockCostLimit)")
+  if cost > l.account then
+    return (t0, s!"its cost, {cost}, is over the {l.account} an account may take (WouldExceedMaxAccountCostLimit)")
+  if t0.allocated + allocated > l.allocated then
+    return (t0, s!"it takes the bytes of accounts created to {t0.allocated + allocated}, over {l.allocated} (WouldExceedAccountDataBlockLimit)")
+  let mut t := { t0 with total := t0.total + cost, allocated := t0.allocated + allocated }
+  for key in writable do
+    let at_ := Sbpf.keyAt t.slots t.accounts key
+    if h : at_ < t.units.size then
+      let now := t.units[at_] + cost
+      if now > l.account then
+        return (t0, s!"it takes the cost on account {Base58.encode key} to {now}, over {l.account} (WouldExceedMaxAccountCostLimit)")
+      t := { t with units := t.units.set at_ now h }
+    else
+      t := { t with slots := keyLinkGrowing t.slots t.accounts key, accounts := t.accounts.push key, units := t.units.push cost }
+  return (t, "")
 
 end Leader

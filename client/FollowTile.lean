@@ -526,8 +526,12 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           else
             -- passed on down its tree, when this node's place in it gives it nodes to send to (shreds that came
             -- by repair never are: they do not come this way)
-            if cfg.stateDir != "" && schedule.size != 0 && h.slot / 432000 != treeEpoch then
-              treeEpoch := h.slot / 432000
+            -- (the slot's epoch, as the schedule lays epochs out: the bank's, not 432,000 slots each)
+            let slotEpoch := match LeaderSchedule.epochAt schedule h.slot with
+              | some e => e
+              | none => treeEpoch
+            if cfg.stateDir != "" && schedule.size != 0 && slotEpoch != treeEpoch then
+              treeEpoch := slotEpoch
               let b ← Sys.readFile s!"{cfg.stateDir}/live/stakes-{treeEpoch}.bin" 0x1000000
               treeNodes := Turbine.nodes (Snapshot.EpochStakes.ofBytes b).voters
               mine := treeNodes.size

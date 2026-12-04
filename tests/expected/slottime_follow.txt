@@ -1,0 +1,9 @@
+before epoch 5: [from 0: 400 ms] 
+the first block of epoch 5 rewrites 1 account(s): 0180f5200000000000
+after: [from 0: 400 ms] [from 2592000: 200 ms] 
+the three slots from the end of epoch 5 take 800 ms (400 + 200 + 200)
+the first block of epoch 6 rewrites 0
+resumed at slot 3,000,000 from the same snapshot: [from 0: 400 ms] [from 2592000: 200 ms] 
+from a snapshot at slot 3,000,000: [from 0: 400 ms] [from 2592000: 200 ms] 
+300 ms genesis, the 350 ms feature on: [from 0: 300 ms] 
+  and with none on: [from 0: 300 ms] 

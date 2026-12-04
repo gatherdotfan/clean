@@ -174,6 +174,8 @@ structure Side where
   guard : VoteGuard.Guard
   /-- votes the rules asked for that the guard refused (none, unless the rules are wrong) -/
   refused : UInt64
+  /-- the cluster's epochs, as the executor read them from the bank (`STATE/replay/epochs.bin`) -/
+  schedule : EpochSchedule.Schedule
   deriving Inhabited
 
 /-- Is `a` before `b`, byte by byte (as blocks of one slot are ordered)? -/
@@ -199,7 +201,7 @@ def Side.use (s0 : Side) (c : Votes.Message) (cfg : Config) (now : UInt64) : Sid
 
 /-- A vote of this validator's for its peers, signed, if it is one of the validators of the vote's epoch. -/
 def Side.signed (s : Side) (cfg : Config) (a : Voter.Act) : Option (Epoch × Nat × Votes.Message) :=
-  match find s.epochs (a.slot / slotsPerEpoch) with
+  match find s.epochs (s.schedule.epochOf a.slot) with
   | none => none
   | some e =>
     let rank := e.own cfg.account cfg.me cfg.bls
@@ -269,7 +271,7 @@ def Side.rooted (s0 : Side) (cfg : Config) (root : UInt64) : IO Side := do
       notes := notes.push n
   let mut epochs : Array Epoch := Array.emptyWithCapacity 4
   for e in s.epochs do
-    if e.signers.epoch + 1 >= root / slotsPerEpoch then
+    if e.signers.epoch + 1 >= s.schedule.epochOf root then
       epochs := epochs.push e
   let mut certs : Array Votes.Message := Array.emptyWithCapacity s.certs.size
   for c in s.certs do
@@ -313,7 +315,7 @@ def Side.act (s0 : Side) (cfg : Config) (now : UInt64) : IO Side := do
       for a in allowed do
         match s.signed cfg a with
         | none =>
-          let epoch := a.slot / slotsPerEpoch
+          let epoch := s.schedule.epochOf a.slot
           if s.outside != epoch + 1 then
             IO.println s!"not among the validators of epoch {epoch} (vote account, identity and BLS key), or they are not known yet (the executor writes them down): votes are recorded, not sent"
             s := { s with outside := epoch + 1 }
@@ -333,7 +335,7 @@ def Side.message (s0 : Side) (cfg : Config) (node d : ByteArray) (now : UInt64) 
   | none => return (s0, false)
   | some m =>
     if m.kind <= 6 then
-      match rankFor s0.epochs cfg.me node m.slot s0.st.root s0.st.highest with
+      match rankFor s0.schedule s0.epochs cfg.me node m.slot s0.st.root s0.st.highest with
       | none => return (s0, false)
       | some (e, rank) =>
         let (pool, made) := s0.pool.vote e rank m cfg.version
@@ -348,7 +350,7 @@ def Side.message (s0 : Side) (cfg : Config) (node d : ByteArray) (now : UInt64) 
           let after ← ({ (s.use c cfg now) with made := s.made + 1 }).act cfg now
           return (after, false)
     else
-      let (pool, verdict) := s0.pool.certificate s0.epochs m cfg.version
+      let (pool, verdict) := s0.pool.certificate s0.schedule s0.epochs m cfg.version
       let s := { s0 with pool := pool }
       if verdict == 1 then
         let after ← ({ (s.use m cfg now) with received := s.received + 1 }).act cfg now
@@ -504,6 +506,15 @@ def main : IO Unit := do
     fail usage
   let me := Ed25519.publicKey seed
   let secret := Alpenglow.blsSecret seed me
+  -- the record of votes, put back before anything else: no file is a fresh start, and anything else that
+  -- does not give this identity's votes (a file that cannot be read, another identity's, a damaged one)
+  -- stops the service, which would otherwise forget votes it cast and might vote again in their slots
+  let record := if recordPath != "" then recordPath else s!"{stateDir}/vote-record{if shadow then "-shadow" else ""}.bin"
+  let (why, file) ← Sys.readFileOrWhy record (VoteService.recordMost + 1)
+  let (wrong, recalled) := VoteService.recordRead me why file VoteService.recordMost
+  if wrong != "" then
+    fail s!"{record} {wrong}: not voting without the votes it records (a file that is another identity's or damaged can be moved away to start afresh)"
+    return
   -- the node: the cluster's shred version, and the port it tells gossip validators are to send votes to
   let (nodeIp, nodePort) := RunBlock.parseAddr node
   let summary ← RunBlock.httpGet nodeIp nodePort "/summary.json"
@@ -518,12 +529,6 @@ def main : IO Unit := do
     IO.eprintln s!"leansol vote: the node tells gossip no vote address: validators cannot send votes here until it runs with --vote-port {listen}"
   else if advertised != listen then
     IO.eprintln s!"leansol vote: the node tells gossip votes go to port {advertised}, but they are taken here on {listen}"
-  -- the record of votes: put back, unless it is another identity's or damaged, when voting is not safe
-  let record := if recordPath != "" then recordPath else s!"{stateDir}/vote-record{if shadow then "-shadow" else ""}.bin"
-  let mut recalled := ByteArray.empty
-  match recordOf me (← Sys.readFile record 0x4000000) with
-  | none => fail s!"{record} is not a record of this identity's votes: not voting without one (move it away to start afresh)"
-  | some r => recalled := r
   let cfg : Config := ⟨me, account, secret, (Bls12381.generator.scale secret).toBytes false, version, shadow, record, dirOf record⟩
   let sock ← Sys.udpSocket
   if Sys.isErr (← Sys.bind sock 0 listen.toUInt16) then
@@ -538,7 +543,7 @@ def main : IO Unit := do
   let begun := (← IO.monoMsNow).toUInt64
   let mut started := false
   let mut early : Array Voter.Held := Array.emptyWithCapacity 64
-  let mut side : Side := ⟨Voter.start ⟨0, ByteArray.empty⟩ 200 0, Pool.empty, Outbox.empty, Array.emptyWithCapacity 4, false, Array.emptyWithCapacity 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Array.emptyWithCapacity 256, Array.emptyWithCapacity 0, 0, ⟨0, Array.emptyWithCapacity 64⟩, 0⟩
+  let mut side : Side := ⟨Voter.start ⟨0, ByteArray.empty⟩ 200 0, Pool.empty, Outbox.empty, Array.emptyWithCapacity 4, false, Array.emptyWithCapacity 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Array.emptyWithCapacity 256, Array.emptyWithCapacity 0, 0, ⟨0, Array.emptyWithCapacity 64⟩, 0, EpochSchedule.mainnet⟩
   let mut links : Array Link := Array.emptyWithCapacity 1024
   let mut peers : Array Peer := Array.emptyWithCapacity 0
   let mut ids : Array ByteArray := Array.emptyWithCapacity 0
@@ -588,11 +593,16 @@ def main : IO Unit := do
         let mut cast : Array VoteGuard.Vote := Array.emptyWithCapacity 64
         for a in st.cast 0 do
           cast := cast.push ⟨a.kind, a.slot, a.id⟩
-        side := { side with st := st, printed := b.slot, pool := side.pool.prune b.slot, finalTop := b.slot, finalAt := now, guard := ⟨st.since, cast⟩ }
+        -- (the cluster's epochs, which the executor wrote down before it told of any block)
+        let epochsFile ← Sys.readFile s!"{stateDir}/replay/epochs.bin" 64
+        let schedule := match EpochSchedule.ofBytes epochsFile with
+          | some sch => sch
+          | none => EpochSchedule.mainnet
+        side := { side with st := st, printed := b.slot, pool := side.pool.prune b.slot, finalTop := b.slot, finalAt := now, guard := ⟨st.since, cast⟩, schedule := schedule }
         started := true
-        IO.println s!"from the final block {short b.id} of slot {b.slot}"
+        IO.println s!"from the final block {short b.id} of slot {b.slot}; epochs of {schedule.slotsPerEpoch} slots from slot {schedule.firstNormalSlot} (epoch {schedule.firstNormalEpoch})"
         for k in [0:3] do
-          let epoch := b.slot / slotsPerEpoch + k.toUInt64 - 1
+          let epoch := schedule.epochOf b.slot + k.toUInt64 - 1
           let f ← Sys.readFile s!"{stateDir}/replay/signers-{epoch}.bin" 0x1000000
           if f.size != 0 && f.size % 120 == 0 then
             side := { side with epochs := side.epochs.push (Epoch.read epoch f) }
@@ -614,7 +624,7 @@ def main : IO Unit := do
           IO.println s!"to lead from slot {first}: its reward certificates, of slots {first - rewardDelay} to {first - rewardDelay + 3}, are kept written"
       else if kind == 3 && d.size == 9 && started then
         let epoch := Wire.u64 d 1
-        if (find side.epochs epoch).isNone && epoch + 1 >= side.st.root / slotsPerEpoch then
+        if (find side.epochs epoch).isNone && epoch + 1 >= side.schedule.epochOf side.st.root then
           let f ← Sys.readFile s!"{stateDir}/replay/signers-{epoch}.bin" 0x1000000
           if f.size != 0 && f.size % 120 == 0 then
             let e := Epoch.read epoch f
@@ -642,7 +652,7 @@ def main : IO Unit := do
         for w in windows do
           for k in [0:4] do
             let slot := w + k.toUInt64 - rewardDelay
-            match find side.epochs (slot / slotsPerEpoch) with
+            match find side.epochs (side.schedule.epochOf slot) with
             | none => pure ()
             | some e =>
               let certs := side.pool.rewards e slot cfg.version
@@ -674,15 +684,15 @@ def main : IO Unit := do
         if ← Sys.writeFileAtomic s!"{stateDir}/replay/ready.bin" ((Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 48) side.st.highest) p.slot) ++ p.id) then
           readyTold := side.st.highest
     -- ------------------------------------------------ whom to speak to
-    let into := side.st.root % slotsPerEpoch
-    let key := ((side.st.root / slotsPerEpoch) * 4 + (if into < 8 then 1 else 0) + (if into >= slotsPerEpoch - 30000 then 2 else 0)) * 64 + side.epochs.size.toUInt64
+    let into := side.schedule.into side.st.root
+    let key := ((side.schedule.epochOf side.st.root) * 4 + (if into < 8 then 1 else 0) + (if side.schedule.inLast 30000 side.st.root then 2 else 0)) * 64 + side.epochs.size.toUInt64
     if now - lastBook > 10000 then
       book ← listing nodeIp nodePort version
       peers := addressed peers book
       lastBook := now
     if key != phase then
       phase := key
-      ids := VoteService.peers side.epochs side.st.root
+      ids := VoteService.peers side.schedule side.epochs side.st.root
       side := { side with sending := sending shadow ids me }
       -- the connections this side opened stay with their peers; those of validators no longer among them
       -- end, and so do this side's own if it is no longer one of them

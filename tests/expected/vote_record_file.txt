@@ -1,0 +1,6 @@
+no record: starts, with 0 bytes of votes
+the record (81 bytes): starts, with 49 bytes of votes
+a directory where the record goes: REFUSES: cannot be read (errno 21)
+an empty file: REFUSES: is empty, and a record is never
+a path through a file (ENOTDIR): REFUSES: cannot be read (errno 20)
+read from a pipe in two parts: errno 0, 81 bytes, the whole record: true

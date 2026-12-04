@@ -1,0 +1,9 @@
+mainnet: turned on at slot 64800004, years from slot 64368000 (the old constant: true)
+mainnet: budget of epoch 1099 61809996919773 (as before: true)
+the switch without the vote: 31104000 (pico's)
+devnet's before mainnet's: 432000; after: 64800004
+only pico: 31104000; none on: 0
+turned on in epoch 0: years from 0; in epoch 1: 0; in epoch 3: 864000
+slot 0 cluster: years from slot 0; to the end of epoch 0: d55adad7cf6d663f (from 64,368,000 instead: 58d055db6e383b42)
+slot 0 cluster: budget of epoch 1 on 500M SOL 109467650740807 (from 64,368,000 instead: 20534319474952)
+warm-up: turned on at slot 100 (epoch 2): years from 32; at slot 9000 (epoch 8): 4064; at slot 20000 (epoch 9): 8160

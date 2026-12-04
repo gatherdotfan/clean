@@ -1,0 +1,19 @@
+3 * 8192 by a UInt64 argument: 24581, 24571
+300 * 1 as a UInt8: 44
+255 + 1 as a UInt8: 0
+0 - 1 as a UInt16: 65535
+0 - 1 as a Nat: 0
+1 <<< 40 by a UInt32: 256
+1 <<< 40 by a UInt64: 1099511627776
+1 <<< 40 of two literals, a Nat: 1099511627776, 1099511627777
+2^63 * 2 + 7 as a UInt64: 7
+70000 / 3 % 1000 ^^^ 5 as a UInt16: 493, as a Nat: 328
+-5 as a UInt32: 4294967291; ~~~5 as a UInt8: 250
+printed first: 4464; then given as a UInt16: 4464
+through another let, as a UInt8: 45, and the first: 2
+0 - 5 added to a UInt32: 2, 2
+compared with a UInt16: not below
+min with a UInt8: 44
+a let mut fixed by its updates, as a UInt8: 232
+left alone, a Nat: 18446744073709551615, 9223372036854775808
+in a term: 45; by a result type: 18446744073709551615
