@@ -1,4 +1,5 @@
 import Solana.Wire
+import Solana.StatusCache
 
 /-!
 # Going on from a saved state
@@ -102,5 +103,32 @@ def rewardsOf (why : UInt64) (file : ByteArray) (most : Nat) : String :=
     else if (file.size - 8 - 8 * shares.toNat) % 56 != 0 then
       s!"rewards.bin is damaged: its rewards are not whole ({file.size - 8 - 8 * shares.toNat} bytes)"
     else ""
+
+/-- The status cache of the last 151 blocks saved with the state of `slot` (`processed-{slot}.bin`, `StatusCache.save`),
+as `Sys.readFileOrWhy` read it (asked for one byte more than `most`). A checkpoint writes it before every `bank.bin`,
+named by the slot, so with a `bank.bin` of `slot` it must be there: no file is an error (a state saved before the
+cache was kept, or one moved away), as are a file that cannot be read, one longer than `most`, and one that is not a
+cache (`StatusCache.load`). Returns what is wrong ("" if nothing) and the cache. -/
+def processedOf (slot : UInt64) (why : UInt64) (file : ByteArray) (most : Nat) : String × Array (Array UInt64) :=
+  let name := s!"processed-{slot}.bin"
+  if why == 2 then (s!"has a bank.bin of slot {slot} but no {name}, the transactions its last blocks processed (a state saved before they were kept: move it away to start from the snapshot)", Array.emptyWithCapacity 0)
+  else if why != 0 then (s!"{name} cannot be read (errno {why})", Array.emptyWithCapacity 0)
+  else if file.size > most then (s!"{name} is longer than it may be ({most} bytes)", Array.emptyWithCapacity 0)
+  else
+    let (wrong, kept) := StatusCache.load file
+    if wrong != "" then (s!"{name} {wrong}", Array.emptyWithCapacity 0) else ("", kept)
+
+/-- The snapshot's status cache (`status_cache.bin`, which `leansol snapshot` extracts beside `manifest.bin`), as
+`Sys.readFileOrWhy` read it (asked for one byte more than `most`), for a run that starts from the snapshot. A
+snapshot always holds one, so no file is an error, as are a file that cannot be read, one longer than `most`, and
+one that is not a status cache as Agave writes it (`StatusCache.parse`). Returns what is wrong ("" if nothing)
+and the cache. -/
+def statusCacheOf (why : UInt64) (file : ByteArray) (most : Nat) : String × StatusCache.Cache :=
+  if why == 2 then ("status_cache.bin is missing, which every snapshot has (extract the snapshot again)", StatusCache.empty)
+  else if why != 0 then (s!"status_cache.bin cannot be read (errno {why})", StatusCache.empty)
+  else if file.size > most then (s!"status_cache.bin is longer than this client reads ({most} bytes)", StatusCache.empty)
+  else
+    let (wrong, cache) := StatusCache.parse file
+    if wrong != "" then (s!"status_cache.bin {wrong}", StatusCache.empty) else ("", cache)
 
 end Resume
