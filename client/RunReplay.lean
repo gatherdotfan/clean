@@ -301,7 +301,11 @@ def World.save (w : World) (slot : UInt64) : IO World := do
           let a := held.accounts[k]'h2.upper
           let r := Accounts.recordFrom (a.key ++ a.owner) 0 32 a.lamports Accounts.noRent slot a.executable a.data 0 a.data.size
           let (entry, loc) ← overlay.locate pending a.key 0
-          overlay ← overlay.point entry (loc == Accounts.none_) (Accounts.Shard.keyOf r 0) (overlay.flushed + pending.size.toUInt64)
+          -- (an entry of 0 is no place in the index: the log cannot be read where it says the account is)
+          if entry == 0 then
+            fail s!"cannot save the state: the accounts log cannot be read: {← overlay.fault pending loc}"
+          else
+            overlay ← overlay.point entry (loc == Accounts.none_) (Accounts.Shard.keyOf r 0) (overlay.flushed + pending.size.toUInt64)
           pending := pending ++ r
           if pending.size >= 4194304 then
             overlay ← overlay.flush pending
