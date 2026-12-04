@@ -3,7 +3,8 @@
 # and of the one after: each epoch's turn writes the next one's to STATE/live/stakes-EPOCH.bin, and the snapshot's
 # manifest only knows those of the epochs around its own slot. However many epochs have turned since the
 # snapshot (8, 9, 10 here), and whether or not an earlier, no longer needed file is missing, a restart must either
-# have the validators of the epoch it resumes in, and of the next, or refuse to start.
+# have the validators of the epoch it resumes in, and of the next, or refuse to start (as it must when the next
+# epoch's file is the one missing).
 #
 # The stakes of the epoch the run is in, and those after it, are what replay tells the vote service
 # (STATE/replay/signers-EPOCH.bin), so each case looks for those files.
@@ -82,6 +83,7 @@ case_ "8 turns" 8 0
 case_ "9 turns" 9 0
 case_ "10 turns" 10 0
 case_ "8 turns, stakes-6.bin gone" 8 6
+case_ "8 turns, stakes-12.bin gone" 8 12
 
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]
