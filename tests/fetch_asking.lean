@@ -7,7 +7,10 @@ Three fetchers, slots wanted from 101 up:
 - what a fetcher reports frees its room; a slot it could not get waits out its backoff, unless the chain
   needs it next, and then goes to another fetcher than the last;
 - a slot in a hand for 30 s is taken to be lost; a fetcher that is gone gets nothing more;
-- reports are 16 bytes, read whole however many come at once. -/
+- reports are 16 bytes, read whole however many come at once;
+- a slot 4096 after another, in the same place, starts its count of asks afresh (its first failure waits
+  1 s, not the other's 30 s); a fetcher that held a slot too long and reports it late does not take it out
+  of the hand of the fetcher asked for it since. -/
 
 def shown (sends : Array (UInt64 × Nat)) : String := Id.run do
   let mut s := ""
@@ -71,10 +74,32 @@ def main : IO Unit := do
   -- 8. many reports at once, and a cut one, are read whole: 300 reports in one buffer
   let mut many : Array (UInt64 × Nat × UInt64) := Array.emptyWithCapacity 300
   for i in [0:300] do
-    many := many.push ((1000 + i).toUInt64, i % 3, Asking.fetchedNow)
+    many := many.push ((1000 + i).toUInt64, (1000 + i) % 3, Asking.fetchedNow)
   let (_, busyAll) := (Asking.create 3).pick (wantedFrom 1000 6) 0 0
   let after := busyAll.took (reports many) 10
   IO.println s!"300 reports taken: load{loads after}, slot 1000 in a hand: {after.flying[1000]'(by decide) == 1000}"
   let cut := (reports #[(7, 1, Asking.fetchedNot)]).extract 0 15
   let same := busyAll.took cut 10
   IO.println s!"a cut report changes nothing: load{loads same}"
+  -- 9. slot 5000 asked and not got six times; then 9096 (the same place, 5000 + 4096): its first failure
+  -- waits 1 s, not the 30 s of 5000's seventh
+  let mut c := Asking.create 3
+  let mut t : UInt64 := 0
+  for _ in [0:6] do
+    let (sent, c1) := c.pick #[5000] 0 t
+    for x in sent do
+      c := c1.took (reports #[(x.1, x.2, Asking.fetchedNot)]) t
+    t := t + 40000
+  IO.println s!"5000 asked {c.triesOf 5000} times, waits {c.retryAt[5000 % 4096]'(by decide) - (t - 40000)} ms after the last"
+  let (sent9, c9) := c.pick #[9096] 0 t
+  let mut d := c9
+  for x in sent9 do
+    d := c9.took (reports #[(x.1, x.2, Asking.fetchedNot)]) t
+  IO.println s!"9096 asked {d.triesOf 9096} time:{shown sent9}; after its first failure it waits {d.retryAt[9096 % 4096]'(by decide) - t} ms"
+  -- 10. 300 given to f0, held 30 s, so given to f1; f0's late report leaves it in f1's hand, f1's takes it out
+  let (s10, e1) := (Asking.create 2).pick #[300] 0 0
+  let (s11, e2) := e1.pick #[300] 0 30000
+  let e3 := e2.took (reports #[(300, 0, Asking.fetchedNot)]) 31000
+  let (s12, e4) := e3.pick #[300] 0 31000
+  let e5 := e4.took (reports #[(300, 1, Asking.fetchedNow)]) 32000
+  IO.println s!"300 given:{shown s10}, then held 30 s:{shown s11}; f0 late: in f1's hand {e3.flying[300]'(by decide) == 300}, asked again:{shown s12}; f1's report: in a hand {e5.flying[300]'(by decide) == 300}, load{loads e5}"

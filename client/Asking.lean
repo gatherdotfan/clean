@@ -52,14 +52,17 @@ def lostAfter : UInt64 := 30000
 
 end Asking
 
-/-- Where the asking stands. By slot % 4096: the slot a fetcher has in hand there (0: none) and since when;
-the slot a fetcher could not get there, and until when it is not asked again; how many times the slot
-there was asked. And how many slots each of the `fetchers` holds (at most `most`). -/
+/-- Where the asking stands. By slot % 4096: the slot a fetcher has in hand there (0: none), since when and
+which fetcher; the slot a fetcher could not get there, and until when it is not asked again; the slot
+asked for there, and how many times (a slot taking the place of another, 4096 before it, starts from
+none). And how many slots each of the `fetchers` holds (at most `most`). -/
 structure Asking where
   flying : Vector UInt64 4096
   flyingAt : Vector UInt64 4096
+  flyingBy : Vector UInt64 4096
   failedSlot : Vector UInt64 4096
   retryAt : Vector UInt64 4096
+  triedSlot : Vector UInt64 4096
   tries : Vector UInt64 4096
   load : Vector UInt64 1024
   fetchers : Nat
@@ -68,7 +71,14 @@ namespace Asking
 
 def create (fetchers : Nat) : Asking :=
   ⟨Vector.replicate 4096 0, Vector.replicate 4096 0, Vector.replicate 4096 0, Vector.replicate 4096 0,
-    Vector.replicate 4096 0, Vector.replicate 1024 0, min fetchers most⟩
+    Vector.replicate 4096 0, Vector.replicate 4096 0, Vector.replicate 4096 0, Vector.replicate 1024 0,
+    min fetchers most⟩
+
+/-- How many times `slot` was asked for: none if its place (`slot % 4096`) is another slot's count. -/
+def triesOf (a : Asking) (slot : UInt64) : UInt64 :=
+  let ix := slot.toNat % 4096
+  have hx : ix < 4096 := Nat.mod_lt _ (by decide)
+  if a.triedSlot[ix] == slot then a.tries[ix] else 0
 
 /-- How many slots fetcher `k` holds. -/
 def loadOf (a : Asking) (k : Nat) : UInt64 :=
@@ -98,10 +108,11 @@ def took (a0 : Asking) (r : ByteArray) (now : UInt64) : Asking := Id.run do
     have hx : ix < 4096 := Nat.mod_lt _ (by decide)
     if k < a.fetchers && a.loadOf k != 0 then
       a := a.withLoad k (a.loadOf k - 1)
-    if a.flying[ix] == sl then
+    -- (in no hand now, unless another fetcher was asked for it since, this one having held it too long)
+    if a.flying[ix] == sl && a.flyingBy[ix] == w >>> 8 then
       a := { a with flying := a.flying.set ix 0 hx }
     if (w &&& 0xFF) == fetchedNot then
-      a := { a with failedSlot := a.failedSlot.set ix sl hx, retryAt := a.retryAt.set ix (now + backoff a.tries[ix]) hx }
+      a := { a with failedSlot := a.failedSlot.set ix sl hx, retryAt := a.retryAt.set ix (now + backoff (a.triesOf sl)) hx }
   return a
 
 /-- `a` with all the reports waiting in `done` (a pipe that does not block) taken in. -/
@@ -122,7 +133,7 @@ def fetcherWithRoom (a : Asking) (want : UInt64) : Nat := Id.run do
   let n := a.fetchers
   if n == 0 then
     return 0
-  let k0 := RunBlock.fetcherFor want (a.tries[want.toNat % 4096]'(Nat.mod_lt _ (by decide))) n % n
+  let k0 := RunBlock.fetcherFor want (a.triesOf want) n % n
   for d in [0:n] do
     let c := (k0 + d) % n
     if a.loadOf c < depth then
@@ -147,8 +158,10 @@ def pick (a0 : Asking) (wanted : Array UInt64) (missing now : UInt64) : Array (U
         -- (no fetcher has room: the rest wait for the next round)
         break
       a := a.withLoad k (a.loadOf k + 1)
-      a := { a with flying := a.flying.set ix want hx,
-                    flyingAt := a.flyingAt.set ix now hx, tries := a.tries.set ix (a.tries[ix] + 1) hx }
+      let tried := a.triesOf want
+      a := { a with flying := a.flying.set ix want hx, flyingAt := a.flyingAt.set ix now hx,
+                    flyingBy := a.flyingBy.set ix k.toUInt64 hx, triedSlot := a.triedSlot.set ix want hx,
+                    tries := a.tries.set ix (tried + 1) hx }
       sends := sends.push (want, k)
   return (sends, a)
 
@@ -157,6 +170,6 @@ def gone (a : Asking) (k : Nat) (want : UInt64) : Asking :=
   let ix := want.toNat % 4096
   have hx : ix < 4096 := Nat.mod_lt _ (by decide)
   let b := a.withLoad k gone_
-  { b with flying := if b.flying[ix] == want then b.flying.set ix 0 hx else b.flying }
+  { b with flying := if b.flying[ix] == want && b.flyingBy[ix] == k.toUInt64 then b.flying.set ix 0 hx else b.flying }
 
 end Asking
