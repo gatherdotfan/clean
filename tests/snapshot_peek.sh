@@ -1,0 +1,67 @@
+#!/bin/sh
+# `leansol snapshot --peek`: what it says of an archive it cannot read the manifest of. Each case both ways:
+# unpacked in a process of its own, and in the one that reads the tar (--one-process).
+#
+#   tests/snapshot_peek.sh      (needs build/leansol and python3)
+set -u
+cd "$(dirname "$0")/.."
+B=build/leansol
+W=build/tests/peek
+mkdir -p $W
+FULL=tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst
+I736=tests/snapshots/incremental/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst
+pass=0
+fail=0
+# check NAME WANT_EXIT PATTERN ARGS...: `leansol snapshot ARGS` must exit WANT_EXIT and print a line matching
+# PATTERN, both ways
+check() {
+  name=$1; want=$2; pattern=$3; shift 3
+  for mode in "" --one-process; do
+    $B snapshot $mode "$@" --nodes 127.0.0.1:9 > $W/out.txt 2>&1
+    code=$?
+    if [ $code -eq "$want" ] && grep -qE -- "$pattern" $W/out.txt; then
+      pass=$((pass + 1))
+    else
+      echo "FAIL  $name $mode (exit $code, wanted $want and /$pattern/)"; tail -3 $W/out.txt; fail=$((fail + 1))
+    fi
+  done
+}
+
+check "a whole archive" 0 "^result       manifest read" --file $FULL --peek
+# (each manifest starts past the first 1,000 bytes of the archive; of the incremental, within its first 20,000,
+# so that much is enough to peek at it)
+head -c 1000 $FULL > $W/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst
+check "cut short at 1,000 bytes" 1 "^result       FAILED: the archive ends early" \
+  --file $W/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst --peek
+head -c 1000 $I736 > $W/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst
+check "an incremental cut short" 1 "^result       FAILED: the archive ends early" \
+  --incremental-file $W/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst --peek
+head -c 20000 $I736 > $W/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst
+check "an incremental cut after its manifest" 0 "^result       manifest read" \
+  --incremental-file $W/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst --peek
+check "nothing at all" 1 "^result       FAILED: the archive ends early" --file /dev/null --peek
+
+# a tar that ends with no manifest in it: the version file and the tar's end, in Zstandard raw blocks
+python3 - $W/snapshot-1-11111111111111111111111111111111.tar.zst <<'EOF'
+import io, sys, tarfile
+tar = io.BytesIO()
+with tarfile.open(fileobj=tar, mode="w", format=tarfile.USTAR_FORMAT) as t:
+    info = tarfile.TarInfo("version"); info.size = 5
+    t.addfile(info, io.BytesIO(b"1.2.0"))
+body = tar.getvalue()
+# frame: magic, no checksum or content size, a window of 128 KiB; raw blocks (kind 0) of up to 128 KiB
+out = bytearray(b"\x28\xb5\x2f\xfd\x00\x38")
+for at in range(0, len(body), 131072):
+    piece = body[at:at + 131072]
+    last = at + 131072 >= len(body)
+    out += ((len(piece) << 3) | last).to_bytes(3, "little") + piece
+open(sys.argv[1], "wb").write(out)
+EOF
+check "a tar with no manifest" 1 "^result       FAILED: the archive has no manifest" \
+  --file $W/snapshot-1-11111111111111111111111111111111.tar.zst --peek
+# (loaded, not peeked at, it was never taken for good: there is nothing to check the accounts against)
+check "a tar with no manifest, loaded" 1 "^result       INVALID: the manifest records no lattice hash" \
+  --file $W/snapshot-1-11111111111111111111111111111111.tar.zst --accounts $W/store --workers 2 --replace
+
+echo "snapshot_peek: $pass passed, $fail failed"
+[ $fail -eq 0 ]
