@@ -377,6 +377,7 @@ def main : IO Unit := do
   let outsetUs := (← Sys.nowMs) * 1000
   -- the leader schedule, if a snapshot has been loaded: computed once here, inherited by every tile
   let mut schedule := ByteArray.empty
+  let mut epochSchedule := EpochSchedule.mainnet
   let mut staked := ByteArray.empty
   let mut stakedNext : UInt64 := 0
   let mut epochStakes : Array Snapshot.EpochStakes := Array.emptyWithCapacity 0
@@ -389,7 +390,8 @@ def main : IO Unit := do
     let manifest := Snapshot.parse bytes
     if manifest.error != "" then
       die s!"{stateDir}/manifest.bin: {manifest.error}"
-    let (extended, wrong) ← LeaderSchedule.extend (LeaderSchedule.table manifest 0) s!"{stateDir}/live" 0
+    epochSchedule := LeaderSchedule.epochsOf manifest
+    let (extended, wrong) ← LeaderSchedule.extend epochSchedule (LeaderSchedule.table manifest 0) s!"{stateDir}/live" 0
     schedule := extended
     if wrong != "" then
       IO.eprintln s!"leansol: {stateDir}/live {wrong}: the leader schedule is not known past the epoch before it"
@@ -404,7 +406,7 @@ def main : IO Unit := do
     let (low, high) := LeaderSchedule.covers schedule
     IO.eprintln s!"leansol: leader schedule for slots {low} to {high - 1}, from the stakes in the snapshot of slot {manifest.slot} and those the executor worked out since"
   let cfg : Config :=
-    { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule, staked := staked, stakedNext := stakedNext, epochStakes := epochStakes,
+    { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule, epochSchedule := epochSchedule, staked := staked, stakedNext := stakedNext, epochStakes := epochStakes,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
       cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool, spoolMinFree := spoolMinFree,
       stateDir := stateDir, net := netMode, tpuPort := tpuPort, transactions := transactions }

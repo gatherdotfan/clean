@@ -3,6 +3,7 @@ import Net.Xdp
 import Tally
 import Solana.Shred
 import Solana.Snapshot
+import Solana.EpochSchedule
 
 /-!
 # What the tiles share
@@ -159,6 +160,10 @@ structure Config where
   followTiles : Nat
   /-- The leader schedule (`LeaderSchedule.table`), computed from the stakes in a loaded snapshot; empty without one. -/
   schedule : ByteArray
+  /-- The cluster's epoch schedule (the loaded snapshot's bank's), by which `schedule` is extended epoch by
+  epoch, each over its own slots (a warm-up epoch's are twice the one before's); mainnet's without a snapshot,
+  when there is no schedule to extend. -/
+  epochSchedule : EpochSchedule.Schedule := EpochSchedule.mainnet
   /-- The identities of the validators with stake in the loaded snapshot's epochs, 32 bytes each (the gossip
   tile keeps their rows in its node table come what may), and the first epoch after those; empty and 0
   without a snapshot. -/

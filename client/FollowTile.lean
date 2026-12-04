@@ -476,7 +476,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
         let fresh := at_ >= slots.size
         if fresh && h.slot >= covered && cfg.stateDir != "" && now - extended >= 10000 then
           extended := now
-          let (more, wrong) ← LeaderSchedule.extend schedule s!"{cfg.stateDir}/live" 0
+          let (more, wrong) ← LeaderSchedule.extend cfg.epochSchedule schedule s!"{cfg.stateDir}/live" 0
           schedule := more
           if wrong != "" && wrong != extendWrong then
             IO.eprintln s!"leansol: {cfg.stateDir}/live {wrong}: the leader schedule is not known past the epoch before it"
