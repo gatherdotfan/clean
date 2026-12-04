@@ -110,6 +110,9 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Stream.voter_nf
 #print axioms Voter.Stream.voter_tryFinal
 #print axioms Voter.Stream.voter_skip
+#print axioms Voter.Stream.voter_notar
+#print axioms Voter.Stream.notI_tryWaiting
+#print axioms Voter.Stream.Run.notI
 #print axioms Voter.Stream.final_fire
 #print axioms Voter.Stream.root_past
 #print axioms Voter.Stream.voter_thonest
