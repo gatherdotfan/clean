@@ -87,6 +87,7 @@ check "version 0: named" "^ +version 0 · 1 signature"
 transfer "version 0"
 cp $W/out.txt $W/out-v0.txt
 $B tx "$V1" --account "$PAYER" --slot 5 > $W/out.txt 2>&1
+check "v1: named" "^ +(v1|version 1) · 1 signature"
 transfer v1
 cp $W/out.txt $W/out-v1.txt
 
