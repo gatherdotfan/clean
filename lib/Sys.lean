@@ -686,7 +686,8 @@ def writeFrom (fd addr len : UInt64) : IO Bool := do
 def writeFully (fd : UInt64) (data : ByteArray) : IO Bool :=
   writeFrom fd (Unsafe.addr data + 24) data.size.toUInt64
 
-/-- Reads exactly `len` bytes at offset `off` of a file. Returns fewer only at the end of the file or on error. -/
+/-- Reads exactly `len` bytes at offset `off` of a file. Returns fewer only at the end of the file or when the
+kernel refuses a read (`readFault` tells which); an interrupted read is made again. -/
 def readAt (fd off : UInt64) (len : Nat) : IO ByteArray := do
   let buf := scratch len
   let p := Unsafe.addr buf
@@ -694,9 +695,29 @@ def readAt (fd off : UInt64) (len : Nat) : IO ByteArray := do
   while got < len.toUInt64 do
     let r ← syscall 17 fd (p + 24 + got) (len.toUInt64 - got) (off + got) 0 0
     if isErr r || r == 0 then
-      break
-    got := got + r
+      if r == 0 || errno r != 4 then
+        break
+    else
+      got := got + r
   setSize buf got
+
+/-- Why `readAt` stopped at offset `off`, for a message: what a read of the byte there gives now. 0 if the file
+ends there; 1 if it can be read (what failed has passed); else the error (`isErr`, `errno`). -/
+def readFault (fd off : UInt64) : IO UInt64 := do
+  let buf := scratch 1
+  let mut r ← syscall 17 fd (Unsafe.addr buf + 24) 1 off 0 0
+  while isErr r && errno r == 4 do
+    r ← syscall 17 fd (Unsafe.addr buf + 24) 1 off 0 0
+  return r
+
+/-- The path an open file has (as `/proc/self/fd` says), for a message; "file descriptor N" if it cannot be had. -/
+def fdPath (fd : UInt64) : IO String := do
+  let link := s!"/proc/self/fd/{fd}".toUTF8.push 0
+  let buf := scratch 4096
+  let r ← syscall 89 (Unsafe.addr link + 24) (Unsafe.addr buf + 24) 4096 0 0 0
+  if isErr r || r == 0 then
+    return s!"file descriptor {fd}"
+  return String.fromUTF8! (← setSize buf r)
 
 /-- The size of an open file. -/
 def fileSize (fd : UInt64) : IO UInt64 := do

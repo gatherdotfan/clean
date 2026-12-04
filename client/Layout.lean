@@ -96,6 +96,8 @@ def blockRequests : Nat := 212
 blocks are being saved now (0) or not (1). (Free slots of the page, between the block counters and the shreds'.) -/
 def spoolSkipped : Nat := 213
 def spoolFull : Nat := 214
+/-- Verified blocks not saved in the spool because writing the file failed (with room on the disk). -/
+def spoolFailed : Nat := 215
 -- The turbine tile: shreds that arrive unasked, relayed by validators.
 def shredsRx : Nat := 216
 def shredsData : Nat := 217
@@ -133,6 +135,9 @@ def tpuReceived : Nat := 236
 def tpuPassed : Nat := 237
 /-- The newest slot a follow tile took a shred of whose root the slot's scheduled leader signed (`Tip.raise`). -/
 def shredTip : Nat := 238
+/-- When a follow tile last said a block could not be written to the spool (monotonic ms; 0: never): said at
+most once a minute, by whichever tile fails first. -/
+def spoolFailedSaid : Nat := 239
 
 end M
 
@@ -268,5 +273,9 @@ def routeShred (sh : Shared) (data : ByteArray) : IO Unit := do
     let ring := sh.toBlocks[h.slot.toNat % sh.toBlocks.size]'(Nat.mod_lt _ (by omega))
     if !(← ring.push 0 (data ++ root)) then
       m.add M.shredsDropped 1
+  else if h.ok ∧ root.size = 32 then
+    -- (a valid shred with no follow tile to take it is dropped, not bad: `Main` refuses to start so)
+    m.add (if h.isData then M.shredsData else M.shredsCode) 1
+    m.add M.shredsDropped 1
   else
     m.add M.shredsBad 1

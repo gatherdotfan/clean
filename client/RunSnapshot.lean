@@ -500,9 +500,9 @@ def storedData (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) (ke
   if shard.failed then
     shard.release
     return ByteArray.empty
-  let (_, loc) ← shard.locate ByteArray.empty key 0
+  let (entry, loc) ← shard.locate ByteArray.empty key 0
   let mut data := ByteArray.empty
-  if loc != Accounts.none_ then
+  if entry != 0 && loc != Accounts.none_ then
     let r ← shard.recordAt ByteArray.empty loc
     let d := Accounts.recData r
     if r.size >= Accounts.headerSize && d.size == Accounts.recDataLen r && Accounts.recLamports r != 0 then
@@ -818,6 +818,11 @@ def main : IO Unit := do
   if !peek && !incremental then
     if existing.size != 0 && !replace then
       fail s!"{dir} already holds a store (slot {RunBlock.jsonField existing "slot" 0}); pass --replace to overwrite it"
+    -- a run that saved its state there would go on from it over the new store: as for an update, it is moved
+    -- aside first
+    let (bankWhy, _) ← Sys.sizeOrWhy s!"{dir}/live/bank.bin"
+    if bankWhy != 2 then
+      fail s!"{dir}/live holds the saved state of a run, which is built on the store as it is: move {dir}/live aside to load another snapshot there"
     Sys.mkdir dir
     Sys.unlink s!"{dir}/state.json"
   if !peek && incremental then
@@ -1272,11 +1277,15 @@ def account : IO Unit := do
   let shard ← Accounts.Shard.openRead dir id seed
   if shard.failed then
     fail s!"cannot open shard {id} of {dir}"
-  let (_, loc) ← shard.locate ByteArray.empty key 0
+  let (entry, loc) ← shard.locate ByteArray.empty key 0
+  if entry == 0 then
+    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
   if loc == Accounts.none_ then
     IO.println s!"{address}: no such account at slot {RunBlock.jsonField state "slot" 0}"
     Sys.exit 1
   let r ← shard.recordAt ByteArray.empty loc
+  if r.size == 0 then
+    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
   let data := Accounts.recData r
   let dataLen := Accounts.recDataLen r
   if r.size < Accounts.headerSize || data.size != dataLen then
@@ -1288,7 +1297,8 @@ def account : IO Unit := do
   IO.println s!"rent epoch   {Accounts.recRentEpoch r}"
   IO.println s!"data         {Fmt.thousands dataLen.toUInt64} bytes{if dataLen != 0 then s!" · sha256 {Hex.encode (Sha256.hash data)}" else ""}"
   if dataFile != "" then
-    let _ ← Sys.writeFileAtomic dataFile data
+    if !(← Sys.writeFileAtomic dataFile data) then
+      fail s!"cannot write the data to {dataFile}"
   IO.println s!"last written slot {Accounts.recSlot r} (store of slot {RunBlock.jsonField state "slot" 0})"
 
 end RunSnapshot

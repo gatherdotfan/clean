@@ -299,6 +299,8 @@ def main : IO Unit := do
       i := i + 2
   if tiles == 0 || tiles > 16 then
     die "--tiles must be between 1 and 16"
+  if tvuPort != 0 && followTiles == 0 then
+    die "--follow-tiles must be at least 1 with --tvu-port: the shreds received would have no process to assemble them"
   if !(isPlainName cluster) then
     die "--cluster must be a plain name (letters, digits, '-', '_', '.')"
   if jsonOut && duration == 0 then
