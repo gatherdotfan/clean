@@ -291,7 +291,12 @@ def hashes (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run d
 
 /-- Those `hashes` for a worker to work out (message 4). -/
 def hashMessage (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run do
-  let mut b := Fast.push32 (ByteArray.empty.push 4) (stop - start).toUInt64
+  -- (made with room for all of it: grown as it fills, it would be copied again and again)
+  let mut size : UInt64 := 5
+  for hk : k in [0:inputs.size] do
+    if start <= k && k < stop then
+      size := size + 4 + inputs[k].size.toUInt64
+  let mut b := Fast.push32 ((ByteArray.emptyWithCapacity size.toNat).push 4) (stop - start).toUInt64
   for hk : k in [0:inputs.size] do
     if start <= k && k < stop then
       b := putBytes b inputs[k]
@@ -396,7 +401,7 @@ def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String)
       if shares > 1 && message.size.toUInt64 + 64 < messageMost then
         sent ← pool[j].ask.push 0 message
     sentTo := sentTo.push sent
-  let mut outs := ByteArray.emptyWithCapacity 65536
+  let mut outs := ByteArray.emptyWithCapacity (2048 * inputs.size)
   for hj : j in [0:sentTo.size] do
     let mut got : Option Ipc.Msg := none
     if hw : j < pool.size then
