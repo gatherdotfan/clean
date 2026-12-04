@@ -32,6 +32,11 @@ tmux new -s follow                    # so a dropped SSH does not stop it
 deploy/ec2/step2-follow.sh run        # node, executor, and a sample line every minute
 ```
 
+`FETCHERS=96 deploy/ec2/step2-follow.sh run` sets how many processes fetch the blocks the node missed
+(`--fetchers`; unset, the executor's default of 24). Those fetches bound how fast the executor can catch
+up: on 2026-12-04, 24 fetchers back-filled 0.6–1.5 blocks a second, below mainnet's 4.66 slots a second,
+and 96 kept it above that.
+
 What it starts, as [`deploy/leansol.service`](../leansol.service) and
 [`deploy/leansol-replay.service`](../leansol-replay.service) do:
 
@@ -45,7 +50,43 @@ leansol replay --state /var/lib/leansol/state --blocks /var/lib/leansol/spool --
 These are left out on purpose: `--identity` on the executor (with it, the executor would make blocks
 in that identity's leader slots), `--votes`, `leansol vote`, `--tpu-port` and `--transactions`.
 
-Logs: `/var/lib/leansol/step2/{node,replay,watch}.log`.
+Logs: `/var/lib/leansol/step2/{node,replay,watch}.log`, and the machine samples below.
+
+## Where the executor's time goes
+
+The question for this run is why the executor takes as long as it does a block: reading accounts from
+the store (disk), computing, or waiting for the workers or for blocks. Three sources answer it.
+
+1. **`phases` lines in `replay.log`** (after each `slot N: K blocks executed` line, and in
+   `replay.json`): the executor's own split of its time, by what it was doing. A client from before the
+   per-phase timing prints none.
+2. **Machine samples**: each minute the watcher writes, in `/var/lib/leansol/step2`:
+
+   | file | one line per sample | read it as |
+   |---|---|---|
+   | `disk.log` | per device of the data disk (the RAID and each NVMe in it): reads a second, kB read a second, `r_await_ms` (ms a read takes), writes the same, queue length, `%util` | `iostat -x`, from the same `/proc/diskstats` counters. On `md0` the time columns read 0 (the kernel does not time a RAID's requests); its members' are the real ones. |
+   | `vm.log` | major page faults a second, kB paged in, swap in/out, CPU % user, system, iowait, idle, steal | `vmstat`. A major fault is a read from disk of the memory-mapped store; with readahead one fault can bring in many pages, so kB paged in is the volume and faults are the count of waits. |
+   | `procs.log` | the executor's main process (`main`), each worker (`w0`…, and `hash`, the one hashing accounts aside), each fetcher (`f0`…): % CPU, major faults a second, `%io_wait` (time waiting on disk, page-fault reads included), `%runq_wait` (time ready but without a CPU); then a line summing each group | `top` and `pidstat`, per process. The roles follow the order replay starts its processes in. `%io_wait` needs `kernel.task_delayacct = 1` (setup.sh sets it); the watcher says so when it is off. |
+   | `machine.last` | the latest sample summed up in one line, also in `watch.log` and printed by `status` | |
+
+3. **`deploy/ec2/step2-follow.sh profile [SECONDS]`** (60 by default): `perf` records the executor's
+   main process and its busiest worker at once, for that long, and writes the top of the report (by
+   binary, then by function) to `profile-TIME.txt`. It attaches to the running processes and stops
+   nothing; perf's own cost is a few % of a core while it records. The `perf.data` files stay in
+   `step2/perf/` for a deeper look (`perf report -i FILE`); remove them when done. A profile shows
+   time on the CPU only: time asleep, waiting on disk or on the workers, is in `procs.log`.
+
+**After about 10 minutes of following, run `profile` first**, then again whenever `ms a block` changes a lot.
+
+How to tell the cases apart:
+
+- **Disk-bound reads**: `main` well under 100% CPU, a high `%io_wait` and major faults a second, and
+  `r_await_ms` and `%util` up on the NVMe members. The profile shows kernel page-fault functions
+  (`filemap_fault`, `do_page_fault` and the like) high.
+- **Computing on main**: `main` near 100% CPU, few major faults; the profile names the functions.
+- **Waiting for workers**: `main` low on CPU and on `%io_wait`, workers busy (`w*` high) or answering slowly.
+- **Waiting for blocks**: everything low; the `phases` line's sleep and blocks parts high, and the lag
+  grows while `ms a block` is low.
 
 ## What to watch
 
@@ -53,10 +94,12 @@ Logs: `/var/lib/leansol/step2/{node,replay,watch}.log`.
 |---|---|---|
 | Bank hashes | `replay.log`: `slot N: K blocks executed, every bank hash matching ...` | the line keeps coming. That is the comparison with Agave: each block's footer states the bank hash Agave's validators computed, and a final block whose hash differs stops the executor. |
 | A leader's bad block | `replay.log`: `its bank hash is not the one its footer states, so it is not built on` | rare, and not a stop. If the chain later makes that block final, the executor stops: then the client is wrong. |
-| Replay lag | `... N slots behind` in `replay.log`, and in `watch.log` | falls over the hours. From a snapshot it starts tens of thousands of slots behind, because the snapshot is hours old. The README measured about 120 ms a block with `--workers 8`, against 400 ms a slot, so it should gain about 2 slots a second. Expect hours to catch up. If the lag rises steadily, the executor is too slow on this machine: record `ms a block` and stop. |
+| Replay lag | `... N slots behind` in `replay.log`, and in `watch.log` | falls, if the executor is faster than the chain. From a snapshot it starts tens of thousands of slots behind, because the snapshot is hours old. Do not assume 400 ms a slot: on 2026-12-04 mainnet made 4.66 slots a second (about 215 ms a slot), and on an i4i.8xlarge with `--workers 8` and 96 fetchers the executor took 85–250 ms a block when the block was on hand, 4.3 blocks a second at best. That is slower than the chain, so the lag grew (from 20,433 to 26,353 slots in about 45 min) and the tip was never reached. To catch up the executor needs well under 215 ms a block on average, waits for fetches included. If the lag rises steadily, the executor is too slow on this machine: record `ms a block` and stop. |
+| Where a block's time goes | `replay.log`: the `phases ...` line after each `blocks executed` line, and `"phases"` in the spool's `replay.json` (microseconds) | record them. Each splits the interval since the last one into phases that add up to it: `sleep`, `blocks` and `ask` are waiting for blocks to arrive; `send`, `wait`, `load`, `run`, `take` and `keep` are the transactions; `checks` is waiting for the signature checkers. |
 | Blocks received | `leansol_blocks_verified_total`, `leansol_blocks_invalid_total`, `leansol_slots_repaired_total` | verified rises about 2.5 a second. Invalid stays near 0. |
 | Signatures | `leansol_signatures_bad_total` | stays near 0. |
-| CPU | `top`, `mpstat -P ALL 60` | the node takes about 6 cores, the executor 1 plus its workers. |
+| CPU | `top`, `mpstat -P ALL 60`, `procs.log` | the node takes about 6 cores, the executor 1 plus its workers. |
+| Disk reads | `disk.log`, `machine.last` | see "Where the executor's time goes". |
 | Memory | `free -g` in `watch.log` | stays steady. A steady climb over hours is a leak to report. |
 | Disk | `df` in `watch.log` | the spool is trimmed as the state is saved, so it settles. |
 | Egress | `watch.log` (from `/proc/net/dev`), and `leansol_tx_bytes_total` | see below. |
@@ -100,8 +143,13 @@ Stop it by hand too if any of these happens:
 ## Stop
 
 ```sh
-deploy/ec2/step2-follow.sh stop      # SIGTERM to both. The executor saves its state as it stops.
+deploy/ec2/step2-follow.sh stop      # ends the watcher, then SIGTERM to both. The executor saves its state as it stops.
 ```
+
+One watcher at a time: `run` and `watch` refuse to start while another watcher is alive
+(its pid is in `/var/lib/leansol/step2/watch.pid`). `stop` ends the watcher at once, without waiting
+out the sample interval; the watcher stops the node and executor it found running when it started,
+never those of a later `run`, and `stop` then ends anything still running.
 
 Then copy off `/var/lib/leansol/step2/` and the step 1 results, and stop or terminate the instance.
 Instance store is erased on stop, including the 210 GB state, and the next run loads a snapshot again.
