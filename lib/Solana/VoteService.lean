@@ -407,7 +407,8 @@ def combined (e : Epoch) (kind : UInt8) (slot : UInt64) (block : ByteArray) (fir
   return (if Votes.certified c e.signers version then some c else none, true)
 
 /-- A vote of the validator of rank `rank` in the slot's epoch `e` (found by `rankFor`). It is counted
-once, and not if it contradicts what that validator voted in the slot before (`Tally.admits`). Returns
+once, and not if it contradicts what that validator voted in the slot before (`Tally.admits`), nor if
+`e` has another number of validators than the epoch the slot's votes were first counted against. Returns
 the certificate the votes now make, if that is new and holds (none for a slot at or before the root,
 whose votes are kept only for rewards; a false signature among the votes is found and taken out first,
 `cleanHeard`): votes to notarize a block make it notarized at three fifths of the
@@ -427,6 +428,10 @@ def Pool.vote (p : Pool) (e : Epoch) (rank : Nat) (m : Votes.Message) (version :
     if p.tallies[k].slot == m.slot then
       at_ := k
   let t : Tally := if h : at_ < p.tallies.size then p.tallies[at_] else ⟨m.slot, Fast.zeroed count count, Array.emptyWithCapacity 3⟩
+  -- (a slot's votes are counted against one epoch's validators: a vote passed an epoch of another size
+  -- than the slot's tally was made for is not counted, rather than written past the tally's ranks)
+  if t.marks.size != count then
+    return (p, none)
   if !(t.admits rank m) then
     return (p, none)
   let mark := (Wire.u8 t.marks rank).toUInt8
