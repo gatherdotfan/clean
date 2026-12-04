@@ -20,7 +20,7 @@ def usage : String :=
   "leansol tx — apply a signed transaction to accounts, locally\n" ++
   "\n" ++
   "usage: leansol tx TRANSACTION [options]\n" ++
-  "  TRANSACTION         the signed transaction, Base64 (legacy or version 0)\n" ++
+  "  TRANSACTION         the signed transaction, Base64 (legacy, version 0 or v1)\n" ++
   "  --account SPEC      an account as it is before the transaction; repeatable. SPEC is\n" ++
   "                        ADDRESS:OWNER:LAMPORTS:DATAHEX\n" ++
   "                      ADDRESS and OWNER are Base58 addresses; OWNER may be `system`.\n" ++
@@ -44,7 +44,7 @@ def describe (tx : Tx.Transaction) : IO Unit := do
   let msg := tx.message
   if h : 0 < tx.signatures.size ∧ 0 < msg.keys.size then
     IO.println s!"transaction  {Base58.encode (tx.signatures[0]'h.left)}"
-    IO.println s!"             {if msg.versioned then "version 0" else "legacy"} · {tx.signatures.size} signature{if tx.signatures.size == 1 then "" else "s"} · {msg.keys.size} accounts{if msg.lookups.size != 0 then s!" + {msg.lookups.size} address table" else ""}"
+    IO.println s!"             {if msg.v1 then "v1" else if msg.versioned then "version 0" else "legacy"} · {tx.signatures.size} signature{if tx.signatures.size == 1 then "" else "s"} · {msg.keys.size} accounts{if msg.lookups.size != 0 then s!" + {msg.lookups.size} address table" else ""}"
     IO.println s!"fee payer    {Base58.encode (msg.keys[0]'h.right)}"
   for h : k in [0:msg.instructions.size] do
     let ix := msg.instructions[k]
