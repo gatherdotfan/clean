@@ -16,6 +16,20 @@ def bytes (n : Nat) : ByteArray := Id.run do
     b := b.push (k % 251).toUInt8
   return b
 
+/-- `readAllFrom` of the file at `path` (which holds `data`), starting with room for `room` bytes. -/
+def grown (path : String) (data : ByteArray) (room max : Nat) : IO String := do
+  let fd ← Sys.openFile path 0
+  let (why, g) ← Sys.readAllFrom fd room max
+  Sys.close fd
+  return s!"errno {why}, {g.size} bytes, the file's first: {g == data.extract 0 g.size}"
+
+/-- `readFrom` of the file at `path` (which holds `data`), starting with room for `room` bytes. -/
+def rest (path : String) (data : ByteArray) (room max : Nat) : IO String := do
+  let fd ← Sys.openFile path 0
+  let f ← Sys.readFrom fd room max
+  Sys.close fd
+  return s!"{f.size} bytes, the file's first: {f == data.extract 0 f.size}"
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
@@ -33,6 +47,15 @@ def main : IO Unit := do
   IO.println s!"readFileOrWhy, exactly its size allowed: errno {why}, {g.size} bytes, the file's: {g == data}"
   let (why, g) ← Sys.readFileOrWhy path 100001
   IO.println s!"readFileOrWhy, a byte more than its size allowed: errno {why}, {g.size} bytes"
+  -- (a file that holds more than the room it was said to need: the room grows, twice over each time,
+  -- up to the most allowed; and readFile's one more read takes the rest)
+  IO.println s!"readAllFrom, room 7, 128 MiB allowed: {← grown path data 7 0x8000000}"
+  IO.println s!"readAllFrom, room 7, 50000 allowed: {← grown path data 7 50000}"
+  IO.println s!"readAllFrom, room 7, 100000 allowed: {← grown path data 7 100000}"
+  IO.println s!"readAllFrom, room 99999, 100001 allowed: {← grown path data 99999 100001}"
+  IO.println s!"readFrom, room 7, 128 MiB allowed: {← rest path data 7 0x8000000}"
+  IO.println s!"readFrom, room 7, 50000 allowed: {← rest path data 7 50000}"
+  IO.println s!"readFrom, room 100000, 100001 allowed: {← rest path data 100000 100001}"
   let _ ← Sys.writeFileAtomic path ByteArray.empty
   let f ← Sys.readFile path 64
   let (why, g) ← Sys.readFileOrWhy path 64

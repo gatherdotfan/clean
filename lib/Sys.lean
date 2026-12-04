@@ -74,60 +74,91 @@ def roomFor (fd : UInt64) (max : Nat) : IO Nat := do
   let size ← Mem.load64 (Unsafe.addr st + 24 + 48)
   return if size == 0 || size >= max.toUInt64 || size >= 0x4000000000000000 then max else (size + 1).toNat
 
-/-- Reads a whole (small) file that should be there, telling apart why it could not be: `(0, bytes)`
-when read to its end (of a file longer than `max` bytes, the first `max`), `(2, empty)` when there is no
-such file (ENOENT), and `(errno, empty)` when there is one that cannot be opened or read (a directory,
-EISDIR, among them). A read may give fewer bytes than asked for without the file having ended (a pipe, a
-file in /proc, a signal): it reads again until one gives none, or `max` bytes are in; one cut short by a
-signal (EINTR) is tried again. The bytes are read into room for what the file holds (`roomFor`), made
-larger, up to `max`, if it turns out to hold more. -/
-def readFileOrWhy (path : String) (max : Nat) : IO (UInt64 × ByteArray) := do
-  let cpath := path.toUTF8.push 0
-  let fd ← syscall 2 (Unsafe.addr cpath + 24) 0 0 0 0 0
-  if isErr fd then
-    return (errno fd, ByteArray.empty)
-  let mut room ← roomFor fd max
+/-- How many bytes `buf` has room for (its capacity word), whatever was asked for when it was made. -/
+def capacityOf (buf : @& ByteArray) : IO UInt64 := Mem.load64 (Unsafe.addr buf + 16)
+
+/-- The first `got` bytes of `buf` in a new array with room for `room` bytes: made here, and copied into
+with the bytes' own length, so that the room is what was asked for (an append might make only as much
+as the bytes need). -/
+def grownTo (buf : ByteArray) (got : UInt64) (room : Nat) : IO ByteArray := do
+  let bigger := scratch room
+  if (← capacityOf buf) < got || (← capacityOf bigger) < got then
+    return bigger
+  Mem.copy (Unsafe.addr bigger + 24) (Unsafe.addr buf + 24) got
+  setSize bigger got
+
+/-- `readFileOrWhy` on a file already open, starting with room for `room` bytes (`roomFor`): reads until
+a read gives none, or `max` bytes are in; one cut short by a signal (EINTR) is tried again. When the room
+is full before then, the file holds more than it said: the bytes so far go to twice the room, up to
+`max` (`grownTo`). A read never asks for more than the buffer's capacity word says it holds. -/
+def readAllFrom (fd : UInt64) (room0 max : Nat) : IO (UInt64 × ByteArray) := do
+  let mut room := if room0 == 0 || room0 > max then max else room0
   let mut buf := scratch room
   let total := max.toUInt64
   let mut got : UInt64 := 0
   let mut why : UInt64 := 0
   let mut more := true
   while more && got < total do
-    if got >= room.toUInt64 then
-      -- (the file holds more than it said: twice the room, up to `max`, with what is read so far)
+    let mut cap ← capacityOf buf
+    if got >= cap then
       room := if room < max / 2 then room * 2 else max
-      buf := scratch room ++ (← setSize buf got)
-    let r ← syscall 0 fd (Unsafe.addr buf + 24 + got) (room.toUInt64 - got) 0 0 0
-    if isErr r then
-      if errno r != 4 then
-        why := errno r
-        more := false
-    else if r == 0 then
+      buf ← grownTo buf got room
+      cap ← capacityOf buf
+    let upto := if cap < total then cap else total
+    if got >= upto then
+      -- (no more room could be had: ENOMEM)
+      why := 12
       more := false
     else
-      got := got + r
-  close fd
+      let r ← syscall 0 fd (Unsafe.addr buf + 24 + got) (upto - got) 0 0 0
+      if isErr r then
+        if errno r != 4 then
+          why := errno r
+          more := false
+      else if r == 0 then
+        more := false
+      else
+        got := got + r
   if why != 0 then
     return (why, ByteArray.empty)
   return (0, ← setSize buf got)
 
-/-- Reads a whole (small) file, at most `max` bytes of it, into room for what it holds (`roomFor`).
-Returns an empty array if it cannot be opened. -/
+/-- Reads a whole (small) file that should be there, telling apart why it could not be: `(0, bytes)`
+when read to its end (of a file longer than `max` bytes, the first `max`), `(2, empty)` when there is no
+such file (ENOENT), and `(errno, empty)` when there is one that cannot be opened or read (a directory,
+EISDIR, among them). A read may give fewer bytes than asked for without the file having ended (a pipe, a
+file in /proc, a signal): it reads again until one gives none, or `max` bytes are in; one cut short by a
+signal (EINTR) is tried again. The bytes are read into room for what the file holds (`roomFor`), made
+larger, up to `max`, if it turns out to hold more (`readAllFrom`). -/
+def readFileOrWhy (path : String) (max : Nat) : IO (UInt64 × ByteArray) := do
+  let cpath := path.toUTF8.push 0
+  let fd ← syscall 2 (Unsafe.addr cpath + 24) 0 0 0 0 0
+  if isErr fd then
+    return (errno fd, ByteArray.empty)
+  let result ← readAllFrom fd (← roomFor fd max) max
+  close fd
+  return result
+
+/-- `readFile` on a file already open, starting with room for `room` bytes (`roomFor`): one read into it;
+if that fills it, the file holds more than it said, and one more read takes the rest that `max` allows. -/
+def readFrom (fd : UInt64) (room max : Nat) : IO ByteArray := do
+  let data ← read fd room
+  if data.size < room || room >= max then
+    return data
+  let rest ← read fd (max - room)
+  return data ++ rest
+
+/-- Reads a whole (small) file, at most `max` bytes of it, into room for what it holds (`roomFor`,
+`readFrom`). Returns an empty array if it cannot be opened. -/
 def readFile (path : String) (max : Nat) : IO ByteArray := do
   let cpath := path.toUTF8.push 0
   let p := Unsafe.addr cpath
   let fd ← syscall 2 (p + 24) 0 0 0 0 0
   if isErr fd then
     return ByteArray.empty
-  let room ← roomFor fd max
-  let data ← read fd room
-  -- (it filled the room, so it holds more than it said: the rest that `max` allows)
-  if data.size < room || room >= max then
-    close fd
-    return data
-  let rest ← read fd (max - room)
+  let data ← readFrom fd (← roomFor fd max) max
   close fd
-  return data ++ rest
+  return data
 
 /-- Puts `data` at `path` only if nothing is there, never replacing what is: the bytes go to a new
 `path.tmp` (opened with O_EXCL and O_NOFOLLOW, so with `mode` and not through a link; one left over
