@@ -78,6 +78,45 @@ def fileSlot (name : String) : Option UInt64 := Id.run do
       return none
   return some slot
 
+/-- The slot and hash in an archive's name, `snapshot-<slot>-<hash>.tar.zst`; slot 0 and "" if it is not named so. -/
+def nameParts (name : String) : UInt64 × String := Id.run do
+  let b := name.toUTF8
+  let front := "snapshot-".toUTF8
+  if b.size < 20 || !(Wire.eqAt b 0 front 0 9) then
+    return (0, "")
+  let mut o := 9
+  let mut slot : UInt64 := 0
+  for h : k in [9:b.size] do
+    let c := b[k]'h.upper
+    if c < 48 || c > 57 then
+      break
+    slot := slot * 10 + (c - 48).toUInt64
+    o := k + 1
+  if h : o ≠ 9 ∧ o < b.size then
+    if b[o]'h.right == 45 then
+      let mut stop := o + 1
+      for h : k in [o + 1:b.size] do
+        if b[k]'h.upper == 46 then
+          break
+        stop := k + 1
+      return (slot, String.fromUTF8! (b.extract (o + 1) stop))
+  return (0, "")
+
+/-- The slots and hash in an incremental snapshot's name, `incremental-snapshot-<base>-<slot>-<hash>.tar.zst`
+(Agave's `INCREMENTAL_SNAPSHOT_ARCHIVE_FILENAME_REGEX`): the slot of the full snapshot it is built on, its own
+slot, and its hash; zeros and "" if it is not named so. -/
+def incrementalParts (name : String) : UInt64 × UInt64 × String := Id.run do
+  let b := name.toUTF8
+  let front := "incremental-".toUTF8
+  if b.size < 12 || !(Wire.eqAt b 0 front 0 12) then
+    return (0, 0, "")
+  -- what follows is named as a full snapshot is, with the base slot before the slot
+  let (base, rest) := nameParts (String.fromUTF8! (b.extract 12 b.size))
+  let (slot, hash) := nameParts s!"snapshot-{rest}.tar.zst"
+  if base == 0 || slot == 0 || hash == "" then
+    return (0, 0, "")
+  return (base, slot, hash)
+
 -- ---------------------------------------------------------------- manifest
 
 /-- A validator's vote account as an epoch's stakes record it. -/

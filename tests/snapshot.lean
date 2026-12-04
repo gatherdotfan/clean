@@ -189,4 +189,11 @@ def main : IO Unit := do
     if a.ok && a.next <= tar.size + 8 && i >= 0 then
       whole := whole + 1
   IO.println s!"2000 records read at arbitrary offsets: {whole} looked whole, none read past the end"
+  let (fullSlot, fullHash) := Snapshot.nameParts "snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst"
+  let (otherSlot, otherHash) := Snapshot.nameParts "incremental-snapshot-100-200-Hash.tar.zst"
+  IO.println s!"archive names: {fullSlot} {fullHash}, {otherSlot} \"{otherHash}\""
+  for name in #["incremental-snapshot-100-200-AvFf9oS8A8U78HdjT9YG2sTTThLHJZmhaMn2g8vkWYnr.tar.zst", "snapshot-100-Hash.tar.zst",
+      "incremental-snapshot-100-Hash.tar.zst", "incremental-snapshot-x-200-Hash.tar.zst", "incremental-snapshot-100-200-.tar.zst"] do
+    let (base, slot, hash) := Snapshot.incrementalParts name
+    IO.println s!"  {name}: {base} {slot} \"{hash}\""
   IO.println s!"file names: {(Snapshot.fileSlot "accounts/123.45").isSome} {(Snapshot.fileSlot "accounts/123").isSome} {(Snapshot.fileSlot "accounts/12a.4").isSome} {(Snapshot.fileSlot "snapshots/1/1").isSome} {(Snapshot.fileSlot "accounts/.5").isSome}"
