@@ -47,6 +47,8 @@ jobs:
         run: tests/snapshot_replace.sh
       - name: a restart many epochs past its snapshot has the validators of its epoch and the next, or refuses to start
         run: tests/resume_epochs.sh
+      - name: account --data fails when it cannot write the file
+        run: tests/account_data.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
       - name: leansol tx names each transaction format and shows every balance change, address tables included

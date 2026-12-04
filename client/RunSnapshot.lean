@@ -1293,7 +1293,8 @@ def account : IO Unit := do
   IO.println s!"rent epoch   {Accounts.recRentEpoch r}"
   IO.println s!"data         {Fmt.thousands dataLen.toUInt64} bytes{if dataLen != 0 then s!" · sha256 {Hex.encode (Sha256.hash data)}" else ""}"
   if dataFile != "" then
-    let _ ← Sys.writeFileAtomic dataFile data
+    if !(← Sys.writeFileAtomic dataFile data) then
+      fail s!"cannot write the data to {dataFile}"
   IO.println s!"last written slot {Accounts.recSlot r} (store of slot {RunBlock.jsonField state "slot" 0})"
 
 end RunSnapshot
