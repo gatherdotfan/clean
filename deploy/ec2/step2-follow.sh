@@ -60,9 +60,9 @@ start_node() {  # start_node EXTRA_ARGS...: the node, in the background, its log
 }
 
 stop_one() {  # stop_one NAME: SIGTERM, then wait up to two minutes, then SIGKILL
-  # (not SIGINT: a script's background jobs start with SIGINT ignored, and leansol does not handle
-  # it, so it would never arrive. leansol handles no signal: SIGTERM ends it as ctrl-c would, and the
-  # executor's state is the one it last saved, which it does every few minutes.)
+  # (not SIGINT: a script's background jobs start with SIGINT ignored, so it would never arrive.
+  # SIGTERM ends the node as ctrl-c would; the executor, `replay --live`, stops between blocks and
+  # saves its state as of the last final block first, which can take a few seconds.)
   alive "$1" || return 0
   local pid _
   pid=$(cat "$RUN/$1.pid")
