@@ -283,10 +283,11 @@ cmd_snapshot() {
   say "snapshot: done; the store is at slot $(grep -oE '"slot": [0-9]+' "$STATE/state.json" | grep -oE '[0-9]+')"
 }
 
-# The full snapshot is ~20,000 slots old once loaded (validators make one every 25,000 slots, ~1.5 h at
-# mainnet's pace, and it takes ~50 minutes to load); an incremental snapshot on it brings the store to
-# within minutes of the tip. But by then the validators have likely made a newer full snapshot: their RPC
-# then sends incrementals on that one, and of those on ours each keeps only its last (Agave's
+# The full snapshot is ~20,000 slots old once loaded (on the first EC2 run it was ~50 minutes old when
+# found and took ~50 minutes to load); an incremental snapshot on it brings the store to within minutes
+# of the tip. But the validators may make a newer full snapshot meanwhile (Agave 4.3.2 makes one every
+# 100,000 slots by default, ~6 h at mainnet's pace; some are set to make them more often): their RPC then
+# sends incrementals on that one, and of those on ours each keeps only its last (Agave's
 # purge_old_snapshot_archives), under a name gossip no longer announces. So while the full snapshot
 # loads, a copy of the newest incremental on it is kept, refreshed every $INCR_COPY_EVERY seconds.
 
