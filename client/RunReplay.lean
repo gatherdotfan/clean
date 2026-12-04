@@ -879,18 +879,21 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
     fail s!"cannot save the state in {dir}"
   else
     let log := saved.overlays[0]'(by omega)
-    Sys.sync log.fd
+    -- (each file on the disk, under its name, before the next: bank.bin last, which makes the others count;
+    -- the disk refusing any of it stops the save before bank.bin is written)
+    if !(← Sys.sync log.fd) then
+      fail s!"cannot save the state in {dir}: the log of changes is not on the disk (fsync failed)"
     -- (stake-keys.bin is read back with every bank.bin: one not written stops the save before bank.bin is)
-    if !(← Sys.writeFileAtomic s!"{dir}/stake-keys.bin" saved.stakeKeys) then
+    if !(← Sys.writeFileDurable s!"{dir}/stake-keys.bin" dir saved.stakeKeys) then
       fail s!"cannot save the state in {dir}"
     -- (the status cache of the last 151 blocks, which a run that goes on from here starts with: named by the
     -- slot, so a stop before `bank.bin` is written never pairs one with a `bank.bin` of another slot)
-    if !(← Sys.writeFileAtomic s!"{dir}/processed-{c.slot}.bin" (StatusCache.save c.processed)) then
+    if !(← Sys.writeFileDurable s!"{dir}/processed-{c.slot}.bin" dir (StatusCache.save c.processed)) then
       fail s!"cannot save the state in {dir}"
     let bank := Resume.bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ u64 c.lamportsPerSignature ++ u64 c.signatures ++ c.recent
-    if log.failed || !(← Sys.writeFileAtomic s!"{dir}/bank.bin" bank) then
+    if log.failed || !(← Sys.writeFileDurable s!"{dir}/bank.bin" dir bank) then
       fail s!"cannot save the state in {dir}"
-    -- (the status cache saved with the state before is not needed now)
+    -- (the status cache saved with the state before is not needed now: bank.bin is on the disk)
     if from_ != c.slot then
       Sys.unlink s!"{dir}/processed-{from_}.bin"
   let mut s := from_ + 1
@@ -3443,7 +3446,8 @@ def main : IO Unit := do
         let mut shares := u64 final.owingFrom.size.toUInt64
         for from_ in final.owingFrom do
           shares := shares ++ u64 from_
-        if !(← Sys.writeFileAtomic s!"{dir}/stakes-{nextStakes.epoch}.bin" (Snapshot.EpochStakes.toBytes nextStakes)) || !(← Sys.writeFileAtomic s!"{dir}/rewards.bin" (shares ++ final.owing)) then
+        -- (on the disk before any bank.bin that counts on them is)
+        if !(← Sys.writeFileDurable s!"{dir}/stakes-{nextStakes.epoch}.bin" dir (Snapshot.EpochStakes.toBytes nextStakes)) || !(← Sys.writeFileDurable s!"{dir}/rewards.bin" dir (shares ++ final.owing)) then
           fail s!"cannot write to {dir}"
         if votes != 0 then
           announce sock votes stateDir final.manifest nextStakes.epoch

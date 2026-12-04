@@ -800,10 +800,10 @@ def unlink (path : String) : IO Unit := do
   let _ ← syscall 87 (p + 24) 0 0 0 0 0
   pure ()
 
-/-- Waits until what was written to a file is on the disk. -/
-def sync (fd : UInt64) : IO Unit := do
-  let _ ← syscall 74 fd 0 0 0 0 0
-  pure ()
+/-- Waits until what was written to a file is on the disk. False if the kernel says it may not be (an error
+of the disk's): what was written then cannot be counted on, even if it reads back now. -/
+def sync (fd : UInt64) : IO Bool := do
+  return !(isErr (← syscall 74 fd 0 0 0 0 0))
 
 /-- Cuts a file to `length` bytes. -/
 def truncate (fd length : UInt64) : IO Unit := do

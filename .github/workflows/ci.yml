@@ -39,6 +39,10 @@ jobs:
         run: tests/quic_clock.sh
       - name: --peek fails, and says why, on an archive it cannot read the manifest of
         run: tests/snapshot_peek.sh
+      - name: a checkpoint is on the disk before it counts, and one the disk refuses stops the run
+        run: |
+          command -v strace > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace > /dev/null; }
+          tests/checkpoint_durable.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
       - name: the outputs are static and freestanding
