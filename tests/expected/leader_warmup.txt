@@ -1,0 +1,13 @@
+from the snapshot: slots 224 to 479
+extended: slots 224 to 8159, then to 24543
+epoch 3: slots 224 to 479 (256); the table names epoch 3 at its first slot and 3 at its last
+epoch 4: slots 480 to 991 (512); the table names epoch 4 at its first slot and 4 at its last
+epoch 5: slots 992 to 2015 (1024); the table names epoch 5 at its first slot and 5 at its last
+epoch 6: slots 2016 to 4063 (2048); the table names epoch 6 at its first slot and 6 at its last
+epoch 7: slots 4064 to 8159 (4096); the table names epoch 7 at its first slot and 7 at its last
+epoch 8: slots 8160 to 16351 (8192); the table names epoch 8 at its first slot and 8 at its last
+epoch 9: slots 16352 to 24543 (8192); the table names epoch 9 at its first slot and 9 at its last
+slots 224 to 24543: 0 with another leader than the whole table, 0 with none
+slots 736 to 991 by epoch 5's schedule laid out from 736: 172 of 256 with another leader than epoch 4's
+a table of epoch 4 over slots 480 to 735: ends at 735: the leader schedule's epoch 4 (slots 480 to 735) is not where the epoch schedule puts it (slots 480 to 991)
+mainnet: slots 388800000 to 389663999

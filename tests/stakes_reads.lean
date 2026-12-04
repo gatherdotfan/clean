@@ -48,8 +48,11 @@ def say (what : String) (r : String × Option Snapshot.EpochStakes) : IO Unit :=
     | some s => s!"epoch {s.epoch}, {s.voters.size} validators, total {s.total}"
     | none => "none (the epoch has not turned)"}"
 
+/-- Epochs of 100 slots from slot 0, so that epoch 6 is slots 600 to 699. -/
+def hundred : EpochSchedule.Schedule := ⟨100, 0, 0⟩
+
 def extended (what : String) (t : ByteArray) (files : Array (UInt64 × ByteArray)) : IO Unit := do
-  let (out, wrong) := LeaderSchedule.extendWith t 0 files
+  let (out, wrong) := LeaderSchedule.extendWith hundred t 0 files
   let (low, high) := LeaderSchedule.covers out
   IO.println s!"{what}: slots {low} to {high - 1}{if wrong != "" then s!", then not known: {wrong}" else ""}"
 
@@ -79,5 +82,5 @@ def main : IO Unit := do
   let wrongly := t ++ LeaderSchedule.entry (Snapshot.EpochStakes.ofBytes cut) 700 100 0
   let (other, _) := differ wrongly right 700 100
   IO.println s!"epoch 7 read in part from the cut file, as before: {other} of its 100 slots with another leader than the whole file gives"
-  let (other, unknown) := differ (LeaderSchedule.extendWith t 0 #[(0, cut)]).1 right 700 100
+  let (other, unknown) := differ (LeaderSchedule.extendWith hundred t 0 #[(0, cut)]).1 right 700 100
   IO.println s!"epoch 7 with the cut file now: {other} of its 100 slots with another leader, {unknown} with none known"

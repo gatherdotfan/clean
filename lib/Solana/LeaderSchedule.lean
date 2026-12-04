@@ -176,9 +176,12 @@ def tableOf (schedule : EpochSchedule.Schedule) (stakes : Array Snapshot.EpochSt
       t := t ++ entry e (schedule.firstSlot e.epoch) (schedule.length e.epoch) what
   return t
 
+/-- The cluster's epoch schedule, as the manifest's bank records it. -/
+def epochsOf (m : Snapshot.Manifest) : EpochSchedule.Schedule := ⟨m.slotsPerEpoch, m.firstNormalEpoch, m.firstNormalSlot⟩
+
 /-- The schedules of every epoch whose stakes the manifest records (`tableOf`). -/
 def table (m : Snapshot.Manifest) (what : Nat) : ByteArray :=
-  tableOf ⟨m.slotsPerEpoch, m.firstNormalEpoch, m.firstNormalSlot⟩ m.epochStakes what
+  tableOf (epochsOf m) m.epochStakes what
 
 /-- The identity that leads `slot` according to the table, or nothing if the table does not cover the slot. -/
 def leaderAt (t : ByteArray) (slot : UInt64) : ByteArray := Id.run do
@@ -275,20 +278,28 @@ def readTreeStakes (known : Array Snapshot.EpochStakes) (dir : String) (epoch : 
   | none => readStakes dir epoch
 
 /-- `t` with the schedules of the epochs after its newest added, from `files`: `stakes-EPOCH.bin` of each of the
-epochs after it in turn, as `Sys.readFileOrWhy` read it (why it could not be, and its bytes). It stops at the
-first that is not there, and at the first that is not whole (`stakesFile`) or gives no schedule, and then says
-what is wrong ("" if nothing): the schedule is then not known past it, rather than worked out wrong. -/
-def extendWith (t : ByteArray) (what : Nat) (files : Array (UInt64 × ByteArray)) : ByteArray × String := Id.run do
+epochs after it in turn, as `Sys.readFileOrWhy` read it (why it could not be, and its bytes). Each epoch is laid
+out as the cluster's epoch `schedule` has it (the bank's, from the snapshot's manifest): from its own first slot,
+over its own number of slots (Agave's `leader_schedule`, over `get_slots_in_epoch`), so a warm-up epoch is twice
+as long as the one before it, not as long. It stops at the first file that is not there, and at the first that is
+not whole (`stakesFile`) or gives no schedule, and then says what is wrong ("" if nothing): the schedule is then
+not known past it, rather than worked out wrong. It stops too, and says so, if the table's newest epoch is not
+where `schedule` puts it: the two would then not be the same cluster's. -/
+def extendWith (schedule : EpochSchedule.Schedule) (t : ByteArray) (what : Nat) (files : Array (UInt64 × ByteArray)) : ByteArray × String := Id.run do
   let mut out := t
+  if schedule.slotsPerEpoch == 0 then
+    return (out, "")
   for f in files do
     let (epoch, first, slots) := last out
     if slots == 0 then
       return (out, "")
+    if first != schedule.firstSlot epoch || slots != schedule.length epoch then
+      return (out, s!"the leader schedule's epoch {epoch} (slots {first} to {first + slots - 1}) is not where the epoch schedule puts it (slots {schedule.firstSlot epoch} to {schedule.firstSlot epoch + schedule.length epoch - 1})")
     let (wrong, got) := stakesFile (epoch + 1) f.1 f.2
     match got with
     | none => return (out, wrong)
     | some stakes =>
-      let e := entry stakes (first + slots) slots what
+      let e := entry stakes (schedule.firstSlot (epoch + 1)) (schedule.length (epoch + 1)) what
       if e.size == 0 then
         return (out, s!"stakes-{epoch + 1}.bin gives no leader schedule ({stakes.voters.size} validators)")
       out := out ++ e
@@ -296,9 +307,10 @@ def extendWith (t : ByteArray) (what : Nat) (files : Array (UInt64 × ByteArray)
 
 /-- The table with the schedules of the epochs after its newest whose stakes are in `dir`, as the executor
 leaves them at each epoch's turn (`stakes-EPOCH.bin`): a node that runs for days goes on knowing who leads.
-With what is wrong with the first file that stops it ("" if none: there is none further yet), as
-`extendWith` says; the caller reports it, as the schedule is then not known past it. -/
-def extend (t : ByteArray) (dir : String) (what : Nat) : IO (ByteArray × String) := do
+Each laid out as the epoch `schedule` has it (`extendWith`). With what is wrong with the first file that stops
+it ("" if none: there is none further yet), as `extendWith` says; the caller reports it, as the schedule is then
+not known past it. -/
+def extend (schedule : EpochSchedule.Schedule) (t : ByteArray) (dir : String) (what : Nat) : IO (ByteArray × String) := do
   let (epoch, _, slots) := last t
   if slots == 0 then
     return (t, "")
@@ -308,6 +320,6 @@ def extend (t : ByteArray) (dir : String) (what : Nat) : IO (ByteArray × String
     files := files.push (why, file)
     if why != 0 then
       break
-  return extendWith t what files
+  return extendWith schedule t what files
 
 end LeaderSchedule
