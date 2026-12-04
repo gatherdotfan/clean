@@ -866,7 +866,9 @@ def main : IO Unit := do
     unpacker := pid
   -- ---- the stream: bytes → Zstandard → tar → accounts
   let tty ← Sys.isTty 2
-  let started ← Sys.nowMs
+  -- (on the clock that only moves forward: the wall clock, set back during a load, made the time it took
+  -- come out below zero, printed as 18446744073709551.5 s)
+  let started ← Sys.monoMs
   let mut lastShown := started
   let mut d := Zstd.Decoder.create
   let mut buf := ByteArray.empty
@@ -1018,7 +1020,7 @@ def main : IO Unit := do
         else
           waiting := true
     -- how it is going
-    let now ← Sys.nowMs
+    let now ← Sys.monoMs
     if now - lastShown >= 2000 && error == "" then
       lastShown := now
       let mut failed := pipeBroken
@@ -1105,7 +1107,7 @@ def main : IO Unit := do
     for k in [0:256] do
       part := part.push (← Mem.load64 (p + 2048 + 8 * k.toUInt64))
     sum := LtHash.combine sum part false
-  let finishedAt ← Sys.nowMs
+  let finishedAt ← Sys.monoMs
   if incremental then
     -- what changed, added to what the store held
     IO.println s!"accounts     {Fmt.thousands received} in {Fmt.thousands files} files · {Fmt.thousands replaced} replaced a version held before · {Fmt.thousands late} were older than one held and were dropped"
