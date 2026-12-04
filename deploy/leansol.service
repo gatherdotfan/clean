@@ -3,8 +3,12 @@
 #   sudo cp deploy/leansol.service /etc/systemd/system/
 #   sudo systemctl enable --now leansol
 #
-# Adjust User and the paths. The node needs no privileges; the only thing it
-# writes is its identity file.
+# Adjust User and the paths. The node needs no privileges. It needs a store
+# loaded by `leansol snapshot` in /var/lib/leansol/state (its stakes give the
+# leader schedule), and writes its identity file and every block it verifies,
+# into /var/lib/leansol/spool, which the executor (leansol-replay.service)
+# runs. --vote-port 8004 tells validators, in gossip, to send their votes where
+# the vote service (leansol-vote.service) takes them: open UDP 8001 and 8004.
 [Unit]
 Description=lean-solana-client: Solana gossip node written in Lean
 Documentation=https://github.com/MidTermDev/lean-Solana-client
@@ -14,7 +18,8 @@ Wants=network-online.target
 [Service]
 User=leansol
 WorkingDirectory=/var/lib/leansol
-ExecStart=/usr/local/bin/leansol --plain --identity /var/lib/leansol/identity.key --port 8001 --tvu-port 8001 --tiles 4 --fanout 3 --metrics 127.0.0.1:9184
+ExecStartPre=/bin/mkdir -p /var/lib/leansol/spool
+ExecStart=/usr/local/bin/leansol --plain --identity /var/lib/leansol/identity.key --port 8001 --tvu-port 8001 --vote-port 8004 --state /var/lib/leansol/state --spool /var/lib/leansol/spool --tiles 4 --fanout 3 --metrics 127.0.0.1:9184
 # The per-second status lines are dropped (the same numbers are served over
 # HTTP); start-up messages and errors go to the journal.
 StandardOutput=null
