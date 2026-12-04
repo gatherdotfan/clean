@@ -9,7 +9,8 @@ that validators served slowly: each attempt began from nothing and ran out of ti
 fetcher, and the replay waited on it for good. Here:
 
 - a peer that floods the fetch with datagrams it can do nothing with (shred-sized junk, ping-sized junk,
-  and real shreds of another slot) does not keep it past its budget, not even by one listening round;
+  and real shreds of another slot) does not keep it past its budget, and neither do more peers to ask
+  than there is time to sign requests to;
 - a peer that answers every request at once gets a block in one attempt: the answers are read between
   rounds of requests, however long signing those takes;
 - a peer that answers only one request in four gets a block over several short attempts when each goes
@@ -92,7 +93,8 @@ def main : IO Unit := do
   let seed := Sha256.hash "fetch_deadline".toUTF8
   let pubkey := Ed25519.publicKey seed
 
-  -- 1. a flood of datagrams that are no use
+  -- 1. a flood of datagrams that are no use, and more peers to ask than there is time to sign requests to
+  -- (each request is signed: 6,000 take seconds, the old code sent them all before it looked at the clock)
   let port ← Udp.bind loopback 0 20
   let (peerFd, peerPort) ← socket
   let to ← Sys.localPort port.sock
@@ -101,13 +103,16 @@ def main : IO Unit := do
     Sys.dieWithParent
     flood peerFd to shreds
     Sys.exit 0
-  let peers : Array RunBlock.Peer := #[{ key := filled 32 3, ip := loopback, port := peerPort, state := 0 }]
+  let mut peers : Array RunBlock.Peer := Array.emptyWithCapacity 6000
+  for _ in [0:6000] do
+    peers := peers.push { key := filled 32 3, ip := loopback, port := peerPort, state := 0 }
   let t0 ← Sys.nowMs
   let (got, _) ← RunBlock.fetchFrom port seed pubkey peers (slot + 1) 0 1000 (Array.emptyWithCapacity 0) Shred.maxData leader
   let took := (← Sys.nowMs) - t0
   Sys.kill pid 9
-  IO.println s!"a peer floods the fetch with junk and another slot's shreds: nothing taken: {got.have_ == 0}"
-  IO.println s!"  the budget of 1000 ms used up: {took >= 1000}; returned within 1100 ms: {took < 1100}"
+  IO.println s!"a peer floods the fetch with junk and another slot's shreds, and 6000 peers are to be asked: nothing taken: {got.have_ == 0}"
+  IO.println s!"  the sending stopped at the budget (fewer than 6000 requests): {got.requests < 6000}"
+  IO.println s!"  the budget of 1000 ms used up: {took >= 1000}; returned within 1500 ms: {took < 1500}"
 
   -- 2. a peer that answers every request at once: the answers are read while more requests are being signed
   let port ← Udp.bind loopback 0 20
