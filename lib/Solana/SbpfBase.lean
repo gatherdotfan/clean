@@ -1,3 +1,4 @@
+import Double
 import Crypto.Sha256
 import Crypto.Ed25519
 import Crypto.Keccak
@@ -1457,6 +1458,9 @@ structure Sysvars where
   /-- a vector of (epoch, effective, activating, deactivating) stake -/
   stakeHistory : ByteArray
   lastRestartSlot : UInt64
+  /-- sysvars there are none of (`sysvarBit`): never on a chain, which has them all, but a program can be run
+  where some are not given (the shared conformance fixtures), and then asking for one fails -/
+  missing : UInt64
   deriving Inhabited
 
 /-- One instruction that has been processed, or is being processed: how deep
@@ -1492,6 +1496,9 @@ structure Machine where
   stakes : ByteArray
   /-- the features on that are not on everywhere (`Solana.Features`: bit i for the i-th of `Features.ids`) -/
   features : UInt64
+  /-- features mainnet has on, run as if they were off (`Features.withheldCollector`): never when following a
+  chain; for running a program as the shared conformance fixtures, made without them, do -/
+  withheld : UInt64
   deriving Inhabited
 
 /-- Everything an instruction can change. `status` is `finished` (0) while
@@ -1555,18 +1562,22 @@ slots per epoch after a warmup that ends at epoch 14, slot 524,256. -/
 def Sysvars.standard : Sysvars :=
   let rent := (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 17) 6960) 0x3FF0000000000000).push 50
   let schedule := Wire.putU64 (Wire.putU64 ((Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 33) 432000) 432000).push 1) 14) 524256
-  ⟨rent, schedule, zeros ByteArray.empty 81, zeros ByteArray.empty 8, zeros ByteArray.empty 8, 0⟩
+  ⟨rent, schedule, zeros ByteArray.empty 81, zeros ByteArray.empty 8, zeros ByteArray.empty 8, 0, 0⟩
 
 def Machine.create (clock : Clock) (budget : UInt64) : Machine :=
   ⟨Array.emptyWithCapacity 4, Array.emptyWithCapacity 4, clock, budget, Sysvars.standard, 32768, ByteArray.empty, 5000, 0,
-    Array.replicate 64 0, false, ByteArray.empty, 0⟩
+    Array.replicate 64 0, false, ByteArray.empty, 0, 0⟩
 
 /-- The smallest balance at which an account with `size` bytes of data is
 exempt from rent: (128 + size) bytes at the rate in the Rent sysvar. -/
 def Machine.rentMinimum (m : Machine) (size : Nat) : UInt64 :=
-  -- lamports per byte, times the threshold (a double: 1.0 today, 2.0 in the older form)
-  let factor : UInt64 := if Wire.u64 m.sysvars.rent 8 == 0x4000000000000000 then 2 else 1
-  (128 + size).toUInt64 * Wire.u64 m.sysvars.rent 0 * factor
+  -- lamports per byte, times the threshold (a double: 1.0 today, 2.0 in the older form, and in general a
+  -- product of doubles cut to an integer, as Agave's `minimum_balance_unchecked`)
+  let base := (128 + size).toUInt64 * Wire.u64 m.sysvars.rent 0
+  let threshold := Wire.u64 m.sysvars.rent 8
+  if threshold == 0x3FF0000000000000 then base
+  else if threshold == 0x4000000000000000 then 2 * base
+  else Double.toU64 (Double.mul (Double.ofU64 base) threshold)
 
 /-- Registers a program under an address. -/
 def Machine.add (m : Machine) (id : ByteArray) (p : Program) : Machine := Id.run do

@@ -111,6 +111,15 @@ def sysvarBytes (m : Machine) (name : ByteArray) : ByteArray :=
   else if name == lastRestartSlotSysvar then Wire.putU64 (ByteArray.emptyWithCapacity 8) m.sysvars.lastRestartSlot
   else ByteArray.empty
 
+/-- A sysvar's place in `Sysvars.missing`: the number of its own system call, or (for the two that have none) 50 and 51. -/
+def sysvarBit (name : ByteArray) : UInt64 :=
+  if name == clockSysvar then sysClock else if name == rentSysvar then sysRent
+  else if name == epochScheduleSysvar then sysEpochSchedule else if name == epochRewardsSysvar then sysEpochRewards
+  else if name == lastRestartSlotSysvar then sysLastRestart else if name == slotHashesSysvar then 50
+  else if name == stakeHistorySysvar then 51 else 63
+
+def Machine.lacks (m : Machine) (bit : UInt64) : Bool := (m.sysvars.missing >>> bit) &&& 1 == 1
+
 /-- A sysvar as a Rust program holds it in memory, which is what the
 dedicated system calls copy out. It differs from the serialized form only by
 alignment padding. -/
@@ -882,13 +891,15 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
               status := unsupportedSyscall
               detail := s!"operation {a1} of sol_alt_bn128_group_op is not provided"
           else if id == sysBn128Convert then
-            -- points of alt_bn128 to half their size and back: a1 = which conversion, a2, a3 the input, r4 the result
-            if a1 > 3 then
+            -- points of alt_bn128 to half their size and back: a1 = which conversion (with 0x80, numbers least
+            -- significant byte first), a2, a3 the input, r4 the result
+            let op := a1 &&& 0x7F
+            if op > 3 || (a1 > 3 && a1 < 0x80) || a1 > 0x83 then
               status := unsupportedSyscall
               detail := s!"conversion {a1} of sol_alt_bn128_compression is not provided"
             else
-              units := units + 100 + (if a1 == 0 then 30 else if a1 == 1 then 398 else if a1 == 2 then 86 else 13610)
-              let outSize : UInt64 := if a1 == 0 then 32 else if a1 == 3 then 128 else 64
+              units := units + 100 + (if op == 0 then 30 else if op == 1 then 398 else if op == 2 then 86 else 13610)
+              let outSize : UInt64 := if op == 0 then 32 else if op == 3 then 128 else 64
               let dest := writable p input a4 outSize
               stackHigh := max stackHigh (stackReach dest (outSize).toNat)
               match readBytes p mem input a2 a3 with
@@ -899,7 +910,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
                 else if units > budget then
                   pure ()
                 else
-                  let converted := Bn254.convert a1.toNat raw
+                  let converted := if a1 >= 0x80 then Bn254.convertLittle op.toNat raw else Bn254.convert op.toNat raw
                   if converted.size == 0 then
                     result := 1
                   else
@@ -993,12 +1004,21 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             units := units + 100 + bytes.size.toUInt64
             let dest := writable p input a1 bytes.size.toUInt64
             stackHigh := max stackHigh (stackReach dest (bytes.size.toUInt64).toNat)
-            if !(Wire.ok dest) then
-              status := accessViolation
-            else if !(p.aligned a1 (if id == sysEpochRewards then 16 else 8)) then
-              -- aligned as the type is on the validator: 8, and 16 for the epoch rewards (they hold a u128)
+            -- In the order of Agave's `get_sysvar`, once paid for: a program of the first loader (its memory is
+            -- not aligned) and an address in the accounts' memory are refused; then the address must be mapped,
+            -- then aligned as the type is on the validator (8, and 16 for the epoch rewards, which hold a u128);
+            -- last, a sysvar the machine does not have fails.
+            if units <= budget && (p.packed || a1 >= inputStart) then
               status := runtimeError
               detail := "ProgramFailedToComplete"
+            else if !(Wire.ok dest) then
+              status := accessViolation
+            else if !(p.aligned a1 (if id == sysEpochRewards then 16 else 8)) then
+              status := runtimeError
+              detail := "ProgramFailedToComplete"
+            else if m.lacks id then
+              status := runtimeError
+              detail := "UnsupportedSysvar"
             else
               mem := bytes.copySlice 0 mem dest bytes.size
           else if id == sysGetSysvar then
@@ -1007,18 +1027,23 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
             units := units + 100 + (if length / 250 > 10 then length / 250 else 10)
             let dest := writable p input a2 length
             stackHigh := max stackHigh (stackReach dest (length).toNat)
-            match readBytes p mem input a1 32 with
-            | none => status := accessViolation
-            | some name =>
-              let whole := sysvarBytes m name
-              if !(Wire.ok dest) || a3 + length < a3 then
-                status := accessViolation
-              else if whole.size == 0 then
-                result := 2
-              else if a3 + length > whole.size.toUInt64 then
-                result := 1
-              else
-                mem := (whole.extract a3.toNat (a3 + length).toNat).copySlice 0 mem dest length.toNat
+            if units <= budget && (p.packed || a2 >= inputStart) then
+              -- (paid for, then refused, as the other sysvar calls)
+              status := runtimeError
+              detail := "ProgramFailedToComplete"
+            else
+              match readBytes p mem input a1 32 with
+              | none => status := accessViolation
+              | some name =>
+                let whole := if m.lacks (sysvarBit name) then ByteArray.empty else sysvarBytes m name
+                if !(Wire.ok dest) || a3 + length < a3 then
+                  status := accessViolation
+                else if whole.size == 0 then
+                  result := 2
+                else if a3 + length > whole.size.toUInt64 then
+                  result := 1
+                else
+                  mem := (whole.extract a3.toNat (a3 + length).toNat).copySlice 0 mem dest length.toNat
           else if id == sysEpochStake then
             -- the stake active in this epoch: the whole cluster's (a1 = 0), or what is delegated to one vote account
             if a1 == 0 then

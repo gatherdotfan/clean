@@ -935,6 +935,23 @@ That test is 46 transactions across the system program, config, lookup tables (i
 - **The reference** for whole transactions is LiteSVM, a test harness built from Agave's own crates that reimplements a thin layer of the validator around them; programs, system calls and compute units below that layer are Agave's code itself. Where LiteSVM and a validator differ (it lets a program be called in the slot it was deployed), this follows the validator.
 - Execution is local: nothing is deployed or sent.
 
+### Checked against the shared conformance fixtures
+
+Agave and Firedancer test their runtimes against one set of fixtures ([firedancer-io/test-vectors](https://github.com/firedancer-io/test-vectors)): an instruction, the accounts it sees and its budget, and what Agave did with them. [`conformance/Conformance.lean`](conformance/Conformance.lean) runs every instruction fixture through `Sbpf.execute`, the same code that replays mainnet, and compares the outcome, every account changed (lamports, owner, executable, data) and the compute units left. **All 47,071 agree** (test-vectors at 1c5e39d): the system program, compute budget, precompiles, ZK proofs, every loader, the vote program, and 3,399 sBPF programs of every version.
+
+The fixtures are generated without sixteen features mainnet has turned on; fourteen cannot change what one instruction does (slot times, Alpenglow, version-1 transactions, block limits, fee and rent rates the fixture's own sysvars give), and the vote program's custom commission collector can be withheld (`Machine.withheld`) as they were made. Where a fixture leaves out a sysvar a chain always has, the program is run without it (`Sysvars.missing`).
+
+Found and fixed through them:
+- the loader finds relocations and symbols through the dynamic table (`DT_REL`, `DT_SYMTAB`), as Agave's does, not by section name;
+- deploying, upgrading and extending a program checks what Agave's deployment loader checks: no system call it does not know or the features do not offer, no `sol_alloc_free_`, and only version 3 once that feature is on;
+- the sysvar system calls refuse the first loader's programs, an address in the accounts' memory, and an address not aligned for the sysvar;
+- a vote account's authorised voters are kept in order of epoch, as Agave holds them;
+- a balance passing 64 bits fails; the rent-exempt minimum follows Agave's formula for any threshold; `sol_alt_bn128_compression` takes its little-endian forms.
+
+```
+make conformance VECTORS=path/to/test-vectors FEATURES=features.txt   # every feature Agave knows, one address a line
+```
+
 ### Compile your own Lean
 
 `leanc` is a general compiler for its [subset of Lean](#the-lean-you-can-write), not a one-program trick:
