@@ -30,12 +30,15 @@ structure Entry where
 
 /-- Parses a batch of entries: a count, then each entry (hash count, hash, a
 count of transactions, the transactions), possibly followed by zero padding.
-Returns `none` if it is malformed. -/
-def parseBatch (b : ByteArray) : Option (Array Entry) := Id.run do
+Returns `none` if it is malformed. Finding where each entry ends means parsing its
+transactions; with `keep` they come back too, every entry's in order (`Block.contents`
+takes them from here instead of parsing them a second time), and without it none do. -/
+def parseBatchKeeping (b : ByteArray) (keep : Bool) : Option (Array Entry × Array Tx.Transaction) := Id.run do
   let n := Wire.u64 b 0
   if b.size < 8 || n > b.size.toUInt64 then
     return none
   let mut out : Array Entry := Array.emptyWithCapacity n.toNat
+  let mut txs : Array Tx.Transaction := Array.emptyWithCapacity (if keep then 64 else 0)
   let mut o := 8
   for _ in [0:n.toNat] do
     if b.size < 48 || o > b.size - 48 then
@@ -49,6 +52,8 @@ def parseBatch (b : ByteArray) : Option (Array Entry) := Id.run do
       let (tx, next) := Tx.parseAt b q
       if tx.error != "" || !(Wire.ok next) then
         return none
+      if keep then
+        txs := txs.push tx
       q := next
     out := out.push ⟨Wire.u64 b o, b.extract (o + 8) (o + 40), start, q, count.toNat⟩
     o := q
@@ -56,7 +61,13 @@ def parseBatch (b : ByteArray) : Option (Array Entry) := Id.run do
   for h : i in [o:b.size] do
     if b[i] != 0 then
       return none
-  return some out
+  return some (out, txs)
+
+/-- `parseBatchKeeping` without the transactions. -/
+def parseBatch (b : ByteArray) : Option (Array Entry) :=
+  match parseBatchKeeping b false with
+  | none => none
+  | some (out, _) => some out
 
 /-- `sha256` applied `n` times. -/
 def iterate (h : ByteArray) (n : UInt64) : ByteArray := Id.run do

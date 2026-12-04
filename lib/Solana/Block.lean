@@ -389,16 +389,14 @@ def contents (shreds : Array ByteArray) : Contents := Id.run do
         if 55 + n <= 13 + length then
           certificates := batch.extract (55 + n) (13 + length)
     else
-      match Entry.parseBatch batch with
+      -- the batch's transactions as parsing it found them, rather than parsed again from each entry's start
+      match Entry.parseBatchKeeping batch true with
       | none => return ⟨"the entries do not parse", transactions, blockhash, bankHash, 0, certificates, parentId⟩
-      | some parsed =>
-        for e in parsed do
-          let mut o := e.start
-          for _ in [0:e.count] do
-            let (tx, next) := Tx.parseAt batch o
-            o := next
-            transactions := transactions.push tx
-          blockhash := e.hash
+      | some (parsed, txs) =>
+        for tx in txs do
+          transactions := transactions.push tx
+        if h : parsed.size ≠ 0 then
+          blockhash := parsed[parsed.size - 1].hash
   return ⟨"", transactions, blockhash, bankHash, producedAt, certificates, parentId⟩
 
 /-- The Merkle root of the set a shred belongs to. -/
