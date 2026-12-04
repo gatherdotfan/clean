@@ -1,0 +1,11 @@
+recorded: zeros 0, the blockhash 32, a short value 0
+as saved: slot 474319150, valid, 203 signatures, linked to its parent: true
+parent not recorded: slot 474319150, valid, 203 signatures, linked to its parent: false
+parent root not recorded: slot 474319150, valid, 203 signatures, linked to its parent: true
+parent blockhash not recorded: slot 474319150, valid, 203 signatures, linked to its parent: false
+wrong parent root: slot 474319150, INVALID: the block's first set does not follow the last set of its parent block
+wrong parent root, blockhash not recorded: slot 474319150, INVALID: the block's first set does not follow the last set of its parent block
+wrong parent blockhash: slot 474319150, INVALID: proof of history breaks at entry 0
+wrong parent blockhash, root not recorded: slot 474319150, INVALID: proof of history breaks at entry 0
+wrong leader: slot 474319150, INVALID: the set starting at shred 0 is not signed by any known node
+too short: slot 0, INVALID: not a saved block
