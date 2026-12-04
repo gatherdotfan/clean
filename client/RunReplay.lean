@@ -1548,15 +1548,19 @@ def Aside.poll (a : Aside) (pool : Array Parallel.Worker) : IO Aside := do
     | some m => return a.took m.data
   return a
 
-/-- Waits for every answer. -/
-def Aside.drain (a0 : Aside) (pool : Array Parallel.Worker) : IO Aside := do
+/-- Waits for every answer (a worker that has ended stops the executor, in the block of `slot`:
+`Parallel.timedOut`). -/
+def Aside.drain (a0 : Aside) (pool : Array Parallel.Worker) (stopFile : String) (slot : UInt64) : IO Aside := do
   let mut a := a0
   if h : 0 < pool.size then
     let hear := pool[pool.size - 1].hear
     while a.next < a.sentIdx.size do
       let mut got ← Parallel.spinPop hear 20000
+      let mut since : UInt64 := 0
       while got.isNone do
         got ← hear.recv 1000
+        if got.isNone then
+          since ← Parallel.timedOut pool since stopFile slot
       a := a.took (match got with | some x => x.data | none => ByteArray.empty)
   return a
 
@@ -1588,7 +1592,7 @@ def writesLast (last : Array UInt64) (uses : Array (Array (ByteArray × Bool))) 
 hash before if that is on record): each account's present state hashed (by the workers of `pool`), unless it
 is still exactly as it was hashed while the block went (`aside`); each account's new hash noted in the world. -/
 def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array UInt64) (touched : Array Sbpf.Account)
-    (touchedHashes : Array ByteArray) (aside : Aside) : IO (World × Array UInt64) := do
+    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) : IO (World × Array UInt64) := do
   let doneIdx := aside.doneIdx
   let doneAcc := aside.doneAcc
   let doneHash := aside.doneHash
@@ -1620,7 +1624,7 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     let was := touched[k]'(by omega)
     if (touchedHashes[k]'(by omega)).size != 2048 && was.lamports != 0 then
       inputs := inputs.push (LtHash.accountInput was.lamports was.data was.executable was.owner was.key)
-  let outs ← Parallel.hashAll pool inputs
+  let outs ← Parallel.hashAll pool inputs stopFile slot
   let mut beforeAt : UInt64 := afters.toUInt64
   let mut hashed : UInt64 := 0
   let mut sumFile := LtHash.toFile sum0
@@ -1898,6 +1902,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let mut answered := ByteArray.empty
     let mut here := false
     if parallel then
+      -- (the sleeps with no answer, and when the wait was first looked at: `Parallel.timedOut`)
+      let mut naps : UInt64 := 0
+      let mut since : UInt64 := 0
       repeat
         if hl : 0 < tooLarge.size then
           t := tooLarge[0]
@@ -2019,6 +2026,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 quiet := false
             if quiet then
               waiter.commit seq 5
+              -- (no answer for about a second: whether one can still come)
+              naps := naps + 1
+              if naps % 200 == 0 then
+                since ← Parallel.timedOut pool since o.stopFile slot
             else
               waiter.cancel
         us ← Phase.lap us Phase.wait
@@ -2049,12 +2060,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       -- (what the workers still have in hand is waited for, so that the next block starts with nothing left)
       let mut drained : Array Parallel.Worker := Array.emptyWithCapacity pool.size
       if hashing then
-        aside ← aside.drain pool
+        aside ← aside.drain pool o.stopFile slot
       for x in pool do
         for _ in x.queue do
           let mut got : Option Ipc.Msg := none
+          let mut since : UInt64 := 0
           while got.isNone do
             got ← x.hear.recv 1000
+            if got.isNone then
+              since ← Parallel.timedOut pool since o.stopFile slot
         drained := drained.push { x with queue := Array.emptyWithCapacity 4 }
       return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us⟩
     -- (the machine as it is now: programs were registered while others were sent out)
@@ -2250,7 +2264,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       chained := Parallel.offer chained freed deps onWorker writesTable
   -- (the hashes still to come back)
   if hashing then
-    aside ← aside.drain pool
+    aside ← aside.drain pool o.stopFile slot
   us ← Phase.lap us Phase.drain
   -- (a block received over the limits is dead to Agave, and is not voted on)
   if over != "" then
@@ -2409,7 +2423,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   processed := processed.push cached
   us ← Phase.lap us Phase.footer
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
-  let (moved, sum) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside
+  let (moved, sum) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot
   world := moved
   if o.lines then
     for was in touched do
@@ -2812,7 +2826,7 @@ def main : IO Unit := do
         fail "cannot start a process to run transactions"
       workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
-        Array.emptyWithCapacity 4, false⟩
+        Array.emptyWithCapacity 4, false, pid⟩
   let mut signaturesChecked : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state
