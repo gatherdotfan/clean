@@ -1,6 +1,7 @@
 import Sys
 import Crypto.ChaCha
 import Solana.Snapshot
+import Solana.Resume
 
 /-!
 # The leader schedule
@@ -223,17 +224,59 @@ def last (t : ByteArray) : UInt64 × UInt64 × UInt64 := Id.run do
     o := Wire.skipN t (Wire.skipN t (o + 32) (Wire.u64 t (o + 24)) 32) (slots / run.toUInt64) 2
   return found
 
-/-- The table with the schedules of the epochs after its newest whose stakes are in `dir`, as the executor
-leaves them at each epoch's turn (`stakes-EPOCH.bin`): a node that runs for days goes on knowing who leads. -/
-def extend (t : ByteArray) (dir : String) (what : Nat) : IO ByteArray := do
+/-- The largest `stakes-EPOCH.bin` read (16 MiB, some 100,000 validators). -/
+def stakesMost : Nat := 0x1000000
+
+/-- An epoch's stakes from `stakes-{epoch}.bin` as `Sys.readFileOrWhy` read it (asked for one byte more than
+`stakesMost`), judged as replay judges it when it goes on (`Resume.stakesOf`): the stakes, if the file is whole
+and holds `epoch`'s; none, and nothing wrong, if there is no such file (the epoch has not turned yet); none, and
+what is wrong, if it cannot be read, is cut short or damaged, or holds another epoch's stakes. Never the stakes
+of part of a file, or of another epoch: those would give a wrong leader schedule, or a wrong turbine tree. -/
+def stakesFile (epoch why : UInt64) (file : ByteArray) : String × Option Snapshot.EpochStakes :=
+  let (wrong, there) := Resume.stakesOf epoch why file stakesMost
+  if wrong != "" then (wrong, none)
+  else if !there then ("", none)
+  else ("", some (Snapshot.EpochStakes.ofBytes file))
+
+/-- The stakes of `epoch` the executor left in `dir` (`stakesFile`). -/
+def readStakes (dir : String) (epoch : UInt64) : IO (String × Option Snapshot.EpochStakes) := do
+  let (why, file) ← Sys.readFileOrWhy s!"{dir}/stakes-{epoch}.bin" (stakesMost + 1)
+  return stakesFile epoch why file
+
+/-- `t` with the schedules of the epochs after its newest added, from `files`: `stakes-EPOCH.bin` of each of the
+epochs after it in turn, as `Sys.readFileOrWhy` read it (why it could not be, and its bytes). It stops at the
+first that is not there, and at the first that is not whole (`stakesFile`) or gives no schedule, and then says
+what is wrong ("" if nothing): the schedule is then not known past it, rather than worked out wrong. -/
+def extendWith (t : ByteArray) (what : Nat) (files : Array (UInt64 × ByteArray)) : ByteArray × String := Id.run do
   let mut out := t
-  for _ in [0:4] do
+  for f in files do
     let (epoch, first, slots) := last out
-    let b ← if slots == 0 then pure ByteArray.empty else Sys.readFile s!"{dir}/stakes-{epoch + 1}.bin" 0x1000000
-    let stakes := Snapshot.EpochStakes.ofBytes b
-    if b.size < 16 || stakes.epoch != epoch + 1 then
+    if slots == 0 then
+      return (out, "")
+    let (wrong, got) := stakesFile (epoch + 1) f.1 f.2
+    match got with
+    | none => return (out, wrong)
+    | some stakes =>
+      let e := entry stakes (first + slots) slots what
+      if e.size == 0 then
+        return (out, s!"stakes-{epoch + 1}.bin gives no leader schedule ({stakes.voters.size} validators)")
+      out := out ++ e
+  return (out, "")
+
+/-- The table with the schedules of the epochs after its newest whose stakes are in `dir`, as the executor
+leaves them at each epoch's turn (`stakes-EPOCH.bin`): a node that runs for days goes on knowing who leads.
+With what is wrong with the first file that stops it ("" if none: there is none further yet), as
+`extendWith` says; the caller reports it, as the schedule is then not known past it. -/
+def extend (t : ByteArray) (dir : String) (what : Nat) : IO (ByteArray × String) := do
+  let (epoch, _, slots) := last t
+  if slots == 0 then
+    return (t, "")
+  let mut files : Array (UInt64 × ByteArray) := Array.emptyWithCapacity 4
+  for k in [0:4] do
+    let (why, file) ← Sys.readFileOrWhy s!"{dir}/stakes-{epoch + 1 + k.toUInt64}.bin" (stakesMost + 1)
+    files := files.push (why, file)
+    if why != 0 then
       break
-    out := out ++ entry stakes (first + slots) slots what
-  return out
+  return extendWith t what files
 
 end LeaderSchedule

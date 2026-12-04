@@ -72,10 +72,19 @@ def stakeKeysOf (why : UInt64) (file : ByteArray) (most : Nat) : String × ByteA
   else if file.size % 32 != 0 then (s!"stake-keys.bin is not whole addresses ({file.size} bytes)", ByteArray.empty)
   else ("", file)
 
+/-- The stakes of the validators in an epoch's stakes as a file (`Snapshot.EpochStakes.toBytes`: each 160 bytes
+from the 16th, its stake at 64), added up as the epoch's turn adds them up for the total it writes beside them. -/
+def stakeSum (file : ByteArray) : UInt64 := Id.run do
+  let mut sum : UInt64 := 0
+  for k in [0:(file.size - 16) / 160] do
+    sum := sum + Wire.u64 file (16 + 160 * k + 64)
+  return sum
+
 /-- Whether `stakes-{epoch}.bin`, as `Sys.readFileOrWhy` read it (asked for one byte more than `most`), holds the
 stakes of `epoch`. No file is an epoch whose turn has not come yet: ("", false). Otherwise it must be read whole
 and be what an epoch's turn writes (`Snapshot.EpochStakes.toBytes`): the epoch, which must be `epoch`, the
-total, and 160 bytes for each validator. Returns what is wrong ("" if nothing) and whether it is there. -/
+total, and 160 bytes for each validator, whose stakes add up to the total (a file cut short where one validator
+ends and the next begins is whole in its length, but not in that). Returns what is wrong ("" if nothing) and whether it is there. -/
 def stakesOf (epoch : UInt64) (why : UInt64) (file : ByteArray) (most : Nat) : String × Bool :=
   if why == 2 then ("", false)
   else if why != 0 then (s!"stakes-{epoch}.bin cannot be read (errno {why})", false)
@@ -84,7 +93,11 @@ def stakesOf (epoch : UInt64) (why : UInt64) (file : ByteArray) (most : Nat) : S
     (s!"stakes-{epoch}.bin is not an epoch's stakes ({file.size} bytes)", false)
   else if Wire.u64 file 0 != epoch then
     (s!"stakes-{epoch}.bin holds the stakes of epoch {Wire.u64 file 0}", false)
-  else ("", true)
+  else
+    let sum := stakeSum file
+    if sum != Wire.u64 file 8 then
+      (s!"stakes-{epoch}.bin is damaged or cut short: its validators' stakes add up to {sum}, not to the total it gives, {Wire.u64 file 8}", false)
+    else ("", true)
 
 /-- The stake rewards still being paid, from `rewards.bin` as `Sys.readFileOrWhy` read it (asked for one byte
 more than `most`): read only when the EpochRewards sysvar says they are being paid, so it must be there (the

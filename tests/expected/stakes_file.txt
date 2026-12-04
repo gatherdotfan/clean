@@ -1,0 +1,12 @@
+no stakes-7.bin: none (the epoch has not turned)
+the schedule, with none: slots 600 to 699
+stakes-7.bin as the turn writes it: epoch 7, 4 validators, total 11000000
+the schedule, with it: slots 600 to 799
+the schedule, with stakes-8.bin too: slots 600 to 899
+stakes-7.bin cut where a validator ends: REFUSED: stakes-7.bin is damaged or cut short: its validators' stakes add up to 10000000, not to the total it gives, 11000000
+the schedule, with it: slots 600 to 699, then not known: stakes-7.bin is damaged or cut short: its validators' stakes add up to 10000000, not to the total it gives, 11000000
+stakes-7.bin cut inside a validator: REFUSED: stakes-7.bin is not an epoch's stakes (333 bytes)
+stakes-7.bin holding epoch 6's stakes: REFUSED: stakes-7.bin holds the stakes of epoch 6
+stakes-7.bin empty: REFUSED: stakes-7.bin is not an epoch's stakes (0 bytes)
+a directory where stakes-7.bin goes: REFUSED: stakes-7.bin cannot be read (errno 21)
+the schedule, with it: slots 600 to 699, then not known: stakes-7.bin cannot be read (errno 21)

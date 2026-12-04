@@ -16,8 +16,10 @@ def bank (tag : ByteArray) (fields recent : Nat) : ByteArray := tag ++ bytes (fi
 def say (what : String) (r : String × Bool) : IO Unit :=
   IO.println s!"{what}: {if r.1 != "" then s!"STOPS: {r.1}" else if r.2 then "goes on from bank.bin" else "starts from the snapshot"}"
 
+/-- An epoch's stakes as its turn writes them: `voters` validators (each of stake 0x0303030303030303, the bytes
+being 3), and their total. -/
 def stakes (epoch : UInt64) (voters : Nat) : ByteArray :=
-  Wire.putU64 (Wire.putU64 ByteArray.empty epoch) 1000 ++ bytes (160 * voters) 3
+  Wire.putU64 (Wire.putU64 ByteArray.empty epoch) (voters.toUInt64 * 0x0303030303030303) ++ bytes (160 * voters) 3
 
 /-- A rewards.bin saying it has `count` shares, with `shares` starts written, then `rows` rewards and `extra` bytes. -/
 def rewards (count : UInt64) (shares rows extra : Nat) : ByteArray := Id.run do
@@ -74,6 +76,8 @@ def main : IO Unit := do
   stakesSay "missing: the epoch has not turned" 2 ByteArray.empty
   stakesSay "a directory" 21 ByteArray.empty
   stakesSay "cut inside a validator" 0 ((stakes 12 3).extract 0 400)
+  stakesSay "cut where a validator ends" 0 ((stakes 12 3).extract 0 (16 + 160 * 2))
+  stakesSay "with a total not its validators'" 0 (Wire.putU64 (Wire.putU64 ByteArray.empty 12) 1000 ++ (stakes 12 3).extract 16 (16 + 160 * 3))
   stakesSay "shorter than its header" 0 (bytes 9 0)
   stakesSay "of another epoch" 0 (stakes 11 3)
   stakesSay "longer than it may be" 0 (stakes 12 7)

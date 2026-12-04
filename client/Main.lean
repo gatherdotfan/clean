@@ -388,7 +388,10 @@ def main : IO Unit := do
     let manifest := Snapshot.parse bytes
     if manifest.error != "" then
       die s!"{stateDir}/manifest.bin: {manifest.error}"
-    schedule ← LeaderSchedule.extend (LeaderSchedule.table manifest 0) s!"{stateDir}/live" 0
+    let (extended, wrong) ← LeaderSchedule.extend (LeaderSchedule.table manifest 0) s!"{stateDir}/live" 0
+    schedule := extended
+    if wrong != "" then
+      IO.eprintln s!"leansol: {stateDir}/live {wrong}: the leader schedule is not known past the epoch before it"
     -- (and the validators with stake in those epochs, for the gossip tile)
     for e in manifest.epochStakes do
       stakedNext := max stakedNext (e.epoch + 1)
