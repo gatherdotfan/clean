@@ -256,7 +256,9 @@ def isTty (fd : UInt64) : IO Bool := do
 
 -- ------------------------------------------------------------------- clocks
 
-/-- Wall-clock time in milliseconds since the Unix epoch. -/
+/-- Wall-clock time in milliseconds since the Unix epoch. The wall clock can be set back (NTP stepping it,
+a virtual machine's agent setting it to its host's every few seconds), so how long something took is
+measured with `monoMs`, not as the difference of two of these. -/
 def nowMs : IO UInt64 := do
   let ts := scratch 16
   let p := Unsafe.addr ts
@@ -313,6 +315,10 @@ def majorFaultsOf (pid : UInt64) : IO UInt64 := do
         value := value * 10 + (x - 48).toUInt64
     k := k + 1
   return 0
+
+/-- Milliseconds on a clock that only moves forward (for measuring how long something took). -/
+def monoMs : IO UInt64 := do
+  return (← nowUs) / 1000
 
 -- ---------------------------------------------------------------- processes
 

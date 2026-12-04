@@ -26,6 +26,8 @@ jobs:
         run: tests/snapshot_load.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
+      - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
+        run: tests/snapshot_clock.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
       - name: the outputs are static and freestanding
