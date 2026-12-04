@@ -354,6 +354,233 @@ theorem voter_arm (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair) {
     simp only [UInt64.toNat_one]
     rw [Nat.mod_eq_of_lt (by omega)]
 
+/-- **A root at or past a slot, read in the timed model** (`RootPast`): the root is the start block's, or a
+block final here whose slot was voted in. -/
+theorem root_past {n : N} (hids : (R n).Ids) (hs : Slots X (R n)) (hv : X.votes n = votesOf (R n) (τ n))
+    (hg : X.slotOf X.genesis = (R n).r0.slot.toNat) {i : Nat} {x : UInt64} (hle : x ≤ ((R n).st i).root)
+    {t : Nat} (ht : τ n i ≤ t) : (tliveOf X R τ obs leader sent blk).RootPast n t x.toNat := by
+  have hxle := UInt64.le_iff_toNat_le.mp hle
+  rcases root_voted hids i with e | ⟨v, hv1, hvs, hvk⟩
+  · left; rw [hg, ← e]; exact hxle
+  · rcases (Run.inv hids i).root with e | e
+    · left
+      have : ((R n).st i).root = (R n).r0.slot := congrArg Block.slot e
+      rw [hg, ← this]; exact hxle
+    · right
+      obtain ⟨hf, eb⟩ := fin_of (τ := τ) (obs := obs) hs e
+      have ho : ∃ w, Paper.ofAct v = some w ∧ w.initial = true := by
+        rcases hvk with k1 | k3
+        · exact ⟨_, ofAct_one k1, rfl⟩
+        · exact ⟨.skip v.slot.toNat, by simp [Paper.ofAct, k3], rfl⟩
+      obtain ⟨w, hw, hwi⟩ := ho
+      refine ⟨((R n).st i).rootId, τ n i, ht, by rw [eb]; exact hxle, hf, w, τ n i, vote_of hv hv1 hw, ht, hwi, ?_⟩
+      rw [(Paper.ofAct_eq hw).1, hvs, eb]
+
+/-- **`tryFinal` at once** (`THonest.final`): holding a notarization certificate for the block it voted for,
+with no skip or fallback vote of its own in the slot, a node has voted to finalize the slot, or its root has
+passed the slot. -/
+theorem voter_tryFinal {n : N} (hids : (R n).Ids) (hs : Slots X (R n))
+    (hv : X.votes n = votesOf (R n) (τ n)) (hg : X.slotOf X.genesis = (R n).r0.slot.toNat) :
+    ∀ k h t, (tliveOf X R τ obs leader sent blk).held n t (.notar k h) →
+      (∃ u, u ≤ t ∧ (Vote.notar k h, u) ∈ X.votes n) →
+      (∀ x u, (x, u) ∈ X.votes n → u ≤ t → x.slot = k → x.bad = false) →
+      (∃ u, (Vote.final k, u) ∈ X.votes n) ∨ (tliveOf X R τ obs leader sent blk).RootPast n t k := by
+  intro k h t ⟨i1, hi1, x, hc, hx⟩ ⟨u, hu, hm⟩ hbad
+  have hm' := hm
+  rw [hv] at hm'
+  obtain ⟨i2, a, ha, ho, hi2⟩ := hm'
+  obtain ⟨k1, ks, kid⟩ := ofAct_notar ho
+  have hax : a = ⟨1, x, h⟩ := by
+    obtain ⟨ak, as, aid⟩ := a
+    simp only at k1 ks kid
+    have : as = x := UInt64.toNat_inj.mp (ks.trans hx.symm)
+    rw [k1, this, kid]
+  subst hax
+  have htm : τ n (max i1 i2) ≤ t := by
+    rcases Nat.le_total i1 i2 with e | e
+    · rw [Nat.max_eq_right e]; omega
+    · rw [Nat.max_eq_left e]; exact hi1
+  have hc' := Run.certs_mono (R n) (Nat.le_max_left i1 i2) _ hc
+  have ha' := (Run.stp hids (Nat.le_max_right i1 i2)).2.2.2.1 _ ha
+  rcases final_fire hids hc' ha' with hle | ⟨v, hv1, hvs, hvk⟩ | h2
+  · right; rw [← hx]; exact root_past hids hs hv hg hle htm
+  · exfalso
+    have ho' : ∃ w, Paper.ofAct v = some w := by
+      unfold Paper.ofAct; rcases hvk with k | k | k <;> simp [k]
+    obtain ⟨w, hw⟩ := ho'
+    obtain ⟨e1, _, e3, _⟩ := Paper.ofAct_eq hw
+    have := hbad w _ (vote_of hv hv1 hw) htm (by rw [e1, hvs, hx])
+    rw [e3.mpr hvk] at this; cases this
+  · left; exact ⟨τ n (max i1 i2), by rw [← hx]; exact vote_of hv h2 (by simp [Paper.ofAct])⟩
+
+/-! ## The skip rule -/
+
+/-- The clock, for deadlines (`THonest.skip`'s timeout case): a deadline that a tick finds passed was among
+the timers at a boundary `i` up to the tick at least `Δt + (k - k0 + 1) · Δb` (the model's fire time) before
+the boundary after the tick. Half of it is `Voter`'s code: a deadline of slot `k`, its window found ready at
+`k0`, is set for `now + delay + (k - k0 + 1) · slotTime` with `delay ≥ 400` ms (`deadline_exact`). The other
+half is the environment's: the `now` an event tells is the model's time, `400 ≥ Δt` and `slotTime ≥ Δb`. -/
+def Fires (R : Run) (τ : Nat → Nat) (Δt Δb : Nat) : Prop :=
+  ∀ j now, R.ev j = .tick now → ∀ tm ∈ (R.st j).timers.toList, tm.at_ ≤ now →
+    ∃ i, i ≤ j ∧ tm ∈ (R.st i).timers.toList ∧ τ i + Δt + (tm.slot.toNat - tm.ready.toNat + 1) * Δb ≤ τ (j + 1)
+
+/-- The vote service's reports are true of the Pool (the converse of `RepSkip` and `RepNotar`): once a
+report for a slot is weighed, the Pool shows the stake it reports, to skip the slot (`SafeToSkip`) or for a
+block (`SafeToNotar`). -/
+def RepTrue (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat) (obs : N → Nat → N → Vote ByteArray → Prop)
+    (n : N) : Prop :=
+  ∀ j x notar skip total, (R n).ev j = .weigh x notar skip total →
+    (skipStake ⟨x, notar.toList, skip, total⟩ → ∀ h0, (liveOf X R τ obs).Seen n (τ n (j + 1)) 2
+      (fun v => v = .skip x.toNat ∨ ∃ h, h ≠ h0 ∧ v = .notar x.toNat h)) ∧
+    (∀ h, notarStake ⟨x, notar.toList, skip, total⟩ h →
+      (liveOf X R τ obs).Seen n (τ n (j + 1)) 2 (· = .notar x.toNat h) ∨
+        ((liveOf X R τ obs).Seen n (τ n (j + 1)) 3 (fun v => v = .notar x.toNat h ∨ v = .skip x.toNat) ∧
+          (liveOf X R τ obs).Seen n (τ n (j + 1)) 1 (· = .notar x.toNat h)))
+
+/-- What the timed rules ask of a node's surroundings, besides `Env`. -/
+structure TEnv (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat)
+    (obs : N → Nat → N → Vote ByteArray → Prop) (n : N) (Δt Δb : Nat) : Prop where
+  fires : Fires (R n) (τ n) Δt Δb
+  rep : RepTrue X R τ obs n
+
+/-- A reason, by `u`, to skip slot `k`'s window (`THonest.skip`). -/
+def SkipWhy {X : Net N ByteArray} (V : TLive X) (Δt Δb : Nat) (n : N) (u k : Nat) : Prop :=
+  ∃ k', X.wstart k' = X.wstart k ∧
+    ((∃ T, V.TO Δt Δb n k' T ∧ T ≤ u ∧ ¬ Live.VotedBy (X := X) n k' T) ∨ V.SkipEv n u k' ∨ ∃ h, V.NotarEv n u k' h)
+
+theorem SkipWhy.mono {X : Net N ByteArray} {V : TLive X} (hF : V.toLive.Fair) {Δt Δb : Nat} {n : N} {u u' k : Nat}
+    (hu : u ≤ u') (h : SkipWhy V Δt Δb n u k) : SkipWhy V Δt Δb n u' k := by
+  obtain ⟨k', hw, h⟩ := h
+  refine ⟨k', hw, ?_⟩
+  rcases h with ⟨T, hT, hTu, hn⟩ | hs | ⟨h, ⟨h', u'', hne, hm, hle⟩, hst⟩
+  · exact Or.inl ⟨T, hT, Nat.le_trans hTu hu, hn⟩
+  · exact Or.inr (Or.inl fun h0 => Live.Seen.mono hF (hs h0) hu)
+  · refine Or.inr (Or.inr ⟨h, ⟨h', u'', hne, hm, Nat.le_trans hle hu⟩, ?_⟩)
+    rcases hst with h2 | ⟨h3, h1⟩
+    · exact Or.inl (Live.Seen.mono hF h2 hu)
+    · exact Or.inr ⟨Live.Seen.mono hF h3 hu, Live.Seen.mono hF h1 hu⟩
+
+theorem four_of_first {a s : UInt64} (ha : 4 ≤ a.toNat) (hs : first s = first a) : 4 ≤ s.toNat := by
+  have e := congrArg UInt64.toNat hs
+  rw [Dl.first_toNat, Dl.first_toNat] at e
+  have := Nat.mod_lt a.toNat (show 4 > 0 by decide)
+  omega
+
+/-- A skip first cast in event `j`, after the acts `pre`, had a reason by the boundary after the event. A
+skip whose reason is `SafeToNotar` after a skip in that slot takes the earlier skip's reason (by induction
+on how many acts came before). -/
+theorem skip_why {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1))
+    (e : Env X R τ obs n) {Δt Δb : Nat} (te : TEnv X R τ obs n Δt Δb) :
+    ∀ m i a pre j, pre.length = m → a.kind = 3 → pre ++ [a] <+: ((R n).st i).acts.toList → a ∉ pre → j < i →
+      ((R n).st j).acts.toList <+: pre → pre ++ [a] <+: ((R n).st (j + 1)).acts.toList →
+      VoteOk (R n).r0 ((R n).sn (j + 1)) (((R n).ev j).ctx ((R n).st j)) pre a →
+      SkipWhy (tliveOf X R τ obs leader sent blk) Δt Δb n (τ n (j + 1)) a.slot.toNat := by
+  intro m
+  induction m using Nat.strongRecOn with
+  | ind m ih =>
+  intro i a pre j hm hk hpi hn hj hpj hpj1 hok
+  obtain ⟨_, hwhy⟩ := hok.skip hk
+  have hai : a ∈ ((R n).st i).acts.toList := hpi.subset (by simp)
+  have ha4 : 4 ≤ a.slot.toNat := by
+    have := Run.skip_above e.ids (by have := e.three; omega) hai hk
+    have := e.three; omega
+  rcases hwhy with ⟨now, hc, tm, _, hfs, hdue, hnv, htm, hr0⟩ | ⟨s, hs, ⟨b, hbs, hsn⟩ | hss⟩
+  · -- a deadline passed
+    have hev : (R n).ev j = .tick now := by
+      cases hej : (R n).ev j with
+      | tick now' => rw [hej] at hc; simp [Event.ctx] at hc; rw [hc]
+      | block => rw [hej] at hc; simp [Event.ctx] at hc
+      | certificate => rw [hej] at hc; simp [Event.ctx] at hc
+      | weigh => rw [hej] at hc; simp [Event.ctx] at hc
+      | stall => rw [hej] at hc; simp [Event.ctx] at hc
+    have htm' : tm ∈ ((R n).st j).timers.toList := htm
+    have hr0' : ((R n).st j).root < tm.slot := hr0
+    have hnv' : ¬ Voted tm.slot ((R n).st j).acts.toList := hnv
+    obtain ⟨i', _, htmi, hT⟩ := te.fires j now hev tm htm' hdue
+    have hg : (R n).r0.slot < tm.slot := UInt64.lt_of_le_of_lt (Run.r0_le e.ids j) hr0'
+    have h4 : 4 ≤ tm.slot.toNat := by have := UInt64.lt_iff_toNat_lt.mp hg; have := e.three; omega
+    refine ⟨tm.slot.toNat, by rw [wstart_toNat hfirst h4, wstart_toNat hfirst ha4, hfs],
+      Or.inl ⟨_, ⟨tm.ready.toNat, τ n i', ⟨i', tm, htmi, rfl, rfl, hg, Nat.le_refl _⟩, rfl⟩, hT, ?_⟩⟩
+    rintro ⟨x, u, hx, hu, hxi, hxs⟩
+    rw [e.votes] at hx
+    obtain ⟨i2, a2, ha2, ho2, hi2⟩ := hx
+    have hi2j : i2 ≤ j := by
+      refine Nat.le_of_not_lt (fun hlt => ?_)
+      have := e.mono (j + 1) i2 (by omega); omega
+    have ha2' := (Run.acts_prefix e.ids hi2j).subset ha2
+    obtain ⟨e1, e2, _⟩ := Paper.ofAct_eq ho2
+    exact hnv' ⟨a2, ha2', UInt64.toNat_inj.mp (e1.symm.trans hxs), e2.mp hxi⟩
+  · -- `SafeToNotar` of block `b`
+    obtain ⟨⟨rep, hrep, hrs, hns⟩, ⟨v, hvp, hvs, hvk⟩, hnot⟩ := hsn
+    have h4s : 4 ≤ s.toNat := four_of_first ha4 hs
+    have hw : X.wstart s.toNat = X.wstart a.slot.toNat := by
+      rw [wstart_toNat hfirst h4s, wstart_toNat hfirst ha4, hs]
+    rcases hvk with hv1 | hv3
+    · -- its vote in the slot was for another block
+      obtain ⟨j', hj', x, notar, skip, total, hev', rfl⟩ := Run.rep_src (R n) hrep
+      have hxs : x = s := hrs.trans hbs
+      refine ⟨s.toNat, hw, Or.inr (Or.inr ⟨b.id, ⟨v.id, τ n (j + 1), ?_, ?_, Nat.le_refl _⟩, ?_⟩)⟩
+      · intro ei
+        apply hnot
+        have : v = ⟨1, b.slot, b.id⟩ := by
+          obtain ⟨vk, vs, vi⟩ := v
+          simp only at hv1 hvs ei
+          rw [hv1, hvs, ei]
+        rw [← this]; exact hvp
+      · have hv' : v ∈ ((R n).st (j + 1)).acts.toList := hpj1.subset (List.mem_append_left _ hvp)
+        have := vote_of e.votes hv' (ofAct_one hv1)
+        rw [hvs, hbs] at this; exact this
+      · have hr := (te.rep j' x notar skip total hev').2 b.id hns
+        have hle : τ n (j' + 1) ≤ τ n (j + 1) := e.mono _ _ (by omega)
+        rw [hxs] at hr
+        rcases hr with h2 | ⟨h3, h1⟩
+        · exact Or.inl (Live.Seen.mono hF h2 hle)
+        · exact Or.inr ⟨Live.Seen.mono hF h3 hle, Live.Seen.mono hF h1 hle⟩
+    · -- its vote in the slot was a skip: that skip's reason
+      have hvi : v ∈ ((R n).st i).acts.toList :=
+        hpi.subset (List.mem_append_left _ hvp)
+      obtain ⟨pv, hpv, hnv', hsrc⟩ := Run.act_src e.ids hvi
+      rcases hsrc with h0 | ⟨jv, hjv, hv1', hv2', hok'⟩
+      · exact absurd (skip_start h0 hv3) id
+      have hpre : pre <+: ((R n).st i).acts.toList := (List.prefix_append pre [a]).trans hpi
+      have hpvi : pv <+: ((R n).st i).acts.toList := (List.prefix_append pv [v]).trans hpv
+      have hlen : pv.length < pre.length := by
+        refine Nat.lt_of_not_le (fun hle => ?_)
+        exact hnv' ((List.prefix_of_prefix_length_le hpre hpvi hle).subset hvp)
+      have hjvj : jv ≤ j := by
+        refine Nat.le_of_not_lt (fun hlt => ?_)
+        have h1 : v ∈ ((R n).st (j + 1)).acts.toList := hpj1.subset (List.mem_append_left _ hvp)
+        exact hnv' (hv1'.subset ((Run.acts_prefix e.ids (by omega : j + 1 ≤ jv)).subset h1))
+      have hr := ih pv.length (hm ▸ hlen) i v pv jv rfl hv3 hpv hnv' hjv hv1' hv2' hok'
+      obtain ⟨k', hk', hr⟩ := SkipWhy.mono hF (e.mono _ _ (by omega : jv + 1 ≤ j + 1)) hr
+      refine ⟨k', ?_, hr⟩
+      rw [hk', hvs, hbs]; exact hw
+  · -- `SafeToSkip`
+    obtain ⟨⟨rep, hrep, hrs, hst⟩, _⟩ := hss
+    obtain ⟨j', hj', x, notar, skip, total, hev', rfl⟩ := Run.rep_src (R n) hrep
+    have hxs : x = s := hrs
+    have h4s : 4 ≤ s.toNat := four_of_first ha4 hs
+    refine ⟨s.toNat, by rw [wstart_toNat hfirst h4s, wstart_toNat hfirst ha4, hs], Or.inr (Or.inl fun h0 => ?_)⟩
+    have hr := (te.rep j' x notar skip total hev').1 hst h0
+    rw [hxs] at hr
+    exact Live.Seen.mono hF hr (e.mono _ _ (by omega))
+
+/-- **A skip has a reason** (`THonest.skip`): a deadline of the window passed before the node voted in its
+slot, or `SafeToSkip` or `SafeToNotar` of a slot of the window, by the time of the skip. -/
+theorem voter_skip {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1))
+    (e : Env X R τ obs n) {Δt Δb : Nat} (te : TEnv X R τ obs n Δt Δb) :
+    ∀ k u, (Vote.skip k, u) ∈ X.votes n → SkipWhy (tliveOf X R τ obs leader sent blk) Δt Δb n u k := by
+  intro k u hm
+  have hm' := hm
+  rw [e.votes] at hm'
+  obtain ⟨i, a, ha, ho, hiu⟩ := hm'
+  rcases ofAct_cases ho with ⟨_, e'⟩ | ⟨_, e'⟩ | ⟨k3, e'⟩ | ⟨_, e'⟩ | ⟨_, e'⟩ <;> cases e'
+  obtain ⟨pre, hp, hn, hsrc⟩ := Run.act_src e.ids ha
+  rcases hsrc with h0 | ⟨j, hj, h1, h2, hok⟩
+  · exact absurd (skip_start h0 k3) id
+  · exact SkipWhy.mono hF (Nat.le_trans (e.mono _ _ (by omega)) hiu)
+      (skip_why hF hfirst e te pre.length i a pre j rfl k3 hp hn hj h1 h2 hok)
+
 /-- **The rules of `THonest` that `Voter`'s code keeps**, for a correct node in surroundings as `Env` says:
 where its deadlines come from (`arm`), and its votes to notarize (`held`) and notar-fallback votes (`nf`). -/
 theorem voter_timed (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
