@@ -292,13 +292,16 @@ cmd_snapshot() {
 # loads, a copy of the newest incremental on it is kept, refreshed every $INCR_COPY_EVERY seconds.
 
 watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding the newest incremental on BASE
+  # It is not a watcher in the sense of `run`/`watch`: it writes no watch.pid, so `run`, `watch` and
+  # `stop` never take it for one. It ends when `snapshot` kills it, or by itself once `snapshot` has
+  # gone (ctrl-c or a kill does not reach it: a script's background jobs ignore SIGINT).
   local base=$1 iurl last="" copied=0 name
   mkdir -p "$RUN/incremental"
-  while sleep 60; do
+  while sleep 60 && kill -0 "$$" 2>/dev/null; do
     "$BIN" snapshot --find --base "$base" --nodes "$METRICS" > "$RUN/find-base.tmp" 2>&1 || continue
     iurl=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4; exit}' "$RUN/find-base.tmp")
-    [ -n "$iurl" ] && [ "$iurl" != "$last" ] || continue
-    [ $(( $(date +%s) - copied )) -ge "$INCR_COPY_EVERY" ] || continue
+    if [ -z "$iurl" ] || [ "$iurl" = "$last" ]; then continue; fi
+    if [ $(( $(date +%s) - copied )) -lt "$INCR_COPY_EVERY" ]; then continue; fi
     name=$(basename "$iurl")
     if curl -fsS --max-time 1800 -o "$RUN/incremental/.partial" "$iurl"; then
       mv "$RUN/incremental/.partial" "$RUN/incremental/$name"
@@ -318,17 +321,22 @@ incremental() {  # incremental BASE: applies the newest incremental on BASE that
   [ "${PIPESTATUS[0]}" = 0 ] && return 0
   # 2. from any validator gossip says serves one on it
   "$BIN" snapshot --find --base "$base" --nodes "$METRICS" | tee "$RUN/snapshot-find-incremental.txt"
-  for iurl in $(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4}' "$RUN/snapshot-find-incremental.txt"); do
+  while IFS= read -r iurl; do
     say "snapshot: trying $iurl"
-    "$BIN" snapshot --incremental-url "$iurl" --accounts "$STATE" --nodes "$METRICS" 2>&1 | tee -a "$RUN/snapshot-incremental.txt"
+    "$BIN" snapshot --incremental-url "$iurl" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
+      | tee -a "$RUN/snapshot-incremental.txt"
     [ "${PIPESTATUS[0]}" = 0 ] && return 0
-  done
-  # 3. the copy kept while the full snapshot loaded, the newest first
-  for f in $(ls -t "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst 2>/dev/null); do
+  done < <(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4}' "$RUN/snapshot-find-incremental.txt")
+  # 3. the copies kept while the full snapshot loaded, the newest first (by the slot in the name:
+  # incremental-snapshot-BASE-SLOT-HASH.tar.zst)
+  while IFS= read -r f; do
     say "snapshot: applying the copy $f"
-    "$BIN" snapshot --incremental-file "$f" --accounts "$STATE" --nodes "$METRICS" 2>&1 | tee -a "$RUN/snapshot-incremental.txt"
+    "$BIN" snapshot --incremental-file "$f" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
+      | tee -a "$RUN/snapshot-incremental.txt"
     [ "${PIPESTATUS[0]}" = 0 ] && return 0
-  done
+  done < <(for f in "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst; do
+             [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" | cut -d- -f4)" "$f"
+           done | sort -k1,1nr | cut -d' ' -f2-)
   say "snapshot: no incremental snapshot on slot $base could be applied: the store stays at that full snapshot (it is good, only older)"
 }
 
