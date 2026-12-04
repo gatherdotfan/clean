@@ -845,6 +845,7 @@ def main : IO Unit := do
     -- (what was queued to send this round goes now)
     udp.flush
     -- ------------------------------------------------ a word now and then, and every ten seconds STATE/vote.json for the node's summary
+    -- (with the wall-clock time it was written, `at`: the summary leaves out a record the service stopped renewing)
     if now - lastStatus >= 10000 then
       lastStatus := now
       let mut outward : UInt64 := 0
@@ -855,7 +856,7 @@ def main : IO Unit := do
             outward := outward + 1
           else if l.node.size == 32 then
             inward := inward + 1
-      let _ ← Sys.writeFileAtomic s!"{stateDir}/vote.json" (s!"\{\"root\": {side.st.root}, \"sending\": {side.sending}, \"shadow\": {shadow}, \"peers\": {peers.size}, \"connected\": {outward}, \"inward\": {inward}, \"cast\": {side.cast}, \"heard\": {side.heard}, \"agreed\": {side.agreed}, \"other\": {side.other}, \"skipped\": {side.missed}, \"forMs\": {now - begun}}".toUTF8)
+      let _ ← Sys.writeFileAtomic s!"{stateDir}/vote.json" (s!"\{\"root\": {side.st.root}, \"sending\": {side.sending}, \"shadow\": {shadow}, \"peers\": {peers.size}, \"connected\": {outward}, \"inward\": {inward}, \"cast\": {side.cast}, \"heard\": {side.heard}, \"agreed\": {side.agreed}, \"other\": {side.other}, \"skipped\": {side.missed}, \"forMs\": {now - begun}, \"at\": {← Sys.nowMs}}".toUTF8)
       if now - lastSaid >= 60000 then
         lastSaid := now
         IO.println s!"root {side.st.root}: connected to {outward} of {peers.size} validators, {inward} connected here; votes: {side.cast} cast, {side.heard} heard; certificates: {side.made} made here, {side.received} received, {side.bad} did not hold; {side.outbox.dropped} messages over the budget, not sent; {side.refused} refused by the guard; of the slots logged, final the block voted for {side.agreed}, another {side.other}, one voted to be skipped {side.missed}"

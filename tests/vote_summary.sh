@@ -36,18 +36,32 @@ while True:
 EOF
 ECHO=$!
 sleep 1
-$B --state $W/state --duration 3 --json --entrypoint 127.0.0.1:$PORT > $W/summary.json 2> $W/node.err
-code=$?
-kill $ECHO 2>/dev/null
-if [ $code -ne 0 ]; then
-  echo "FAIL  the node did not run (exit $code)"; tail -3 $W/node.err; exit 1
-fi
+# summary FILE: the node's summary, after 3 seconds
+summary() {
+  $B --state $W/state --duration 3 --json --entrypoint 127.0.0.1:$PORT > $1 2> $W/node.err
+  code=$?
+  if [ $code -ne 0 ]; then
+    kill $ECHO 2>/dev/null
+    echo "FAIL  the node did not run (exit $code)"; tail -3 $W/node.err; exit 1
+  fi
+}
+summary $W/summary.json
 vote=$(grep '"vote":' $W/summary.json)
 if [ -z "$vote" ] || echo "$vote" | grep -qE '"(at|atMs|writtenMs|timestampMs|heartbeatMs|ageMs|age|stale)"'; then
   pass=$((pass + 1))
 else
   echo "FAIL  a vote record three days old is in the summary with nothing to say how old it is:"
   echo "      $vote"
+  fail=$((fail + 1))
+fi
+# and one the service has just written (with the wall-clock time, in milliseconds) is passed on
+printf '%s' '{"root": 455, "sending": true, "shadow": false, "peers": 1000, "connected": 900, "inward": 50, "cast": 10, "heard": 100, "agreed": 8, "other": 1, "skipped": 1, "forMs": 600000, "at": '"$(date +%s%3N)"'}' > $W/state/vote.json
+summary $W/summary-fresh.json
+kill $ECHO 2>/dev/null
+if grep -q '"vote": {"root": 455, "sending": true' $W/summary-fresh.json; then
+  pass=$((pass + 1))
+else
+  echo "FAIL  a vote record written just now is not in the summary"
   fail=$((fail + 1))
 fi
 

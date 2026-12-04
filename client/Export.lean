@@ -5,6 +5,7 @@ import Net.Ip
 import Solana.Crds
 import Encoding.Json
 import Encoding.Base58
+import RunBlock
 
 /-!
 # Export: the node's view of the cluster, for machines
@@ -69,9 +70,12 @@ def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
   let replay ← if cfg.spool != "" then Sys.readFile s!"{cfg.spool}/replay.json" 4096 else pure ByteArray.empty
   if replay.size != 0 then
     s := s ++ s!"  \"replay\": {String.fromUTF8! replay},\n"
-  -- and how `leansol vote` is voting, if it is
+  -- and how `leansol vote` is voting, if it is: it writes the file every 10 seconds, with the wall-clock time
+  -- (`at`), and leaves it behind when it stops, so a record not renewed for 30 seconds (or without a time) is
+  -- left out (a wall clock set back makes a record look newer, never older)
   let vote ← if cfg.stateDir != "" then Sys.readFile s!"{cfg.stateDir}/vote.json" 4096 else pure ByteArray.empty
-  if vote.size != 0 then
+  let at_ := RunBlock.number (RunBlock.jsonField vote "at" 0)
+  if vote.size != 0 && at_ != 0 && at_ + 30000 >= (← Sys.nowMs) then
     s := s ++ s!"  \"vote\": {String.fromUTF8! vote},\n"
   -- blocks fetched from validators and checked by the block tile
   let mut leader := ByteArray.emptyWithCapacity 32

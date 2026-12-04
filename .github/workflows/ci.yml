@@ -39,6 +39,8 @@ jobs:
         run: tests/quic_clock.sh
       - name: --peek fails, and says why, on an archive it cannot read the manifest of
         run: tests/snapshot_peek.sh
+      - name: the summary passes on the vote service's record only while the service keeps renewing it
+        run: tests/vote_summary.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
       - name: the outputs are static and freestanding
