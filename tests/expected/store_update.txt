@@ -1,0 +1,11 @@
+filled: failed false, 6000 accounts in a table of 16384
+opened to update: failed false, 6000 accounts in a table of 16384, log of 1289143 bytes (on disk 1289143)
+updated: failed false, 15000 accounts in a table of 32768
+the old index is untouched: true
+the log grew: true
+put back: failed false; 6000 of 6000 found as they were, 9000 of 9000 new ones absent
+updated again and moved into place (true): failed false, table of 32768
+found 6000 of 6000 in their newest version, 9000 of 9000 new ones
+never filed: 2000 of 2000 not found
+a shard that is not there: failed true
+an index of 3 bytes: failed true

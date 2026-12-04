@@ -314,14 +314,50 @@ def point (s : Shard) (entry : UInt64) (fresh : Bool) (key loc : UInt64) : IO Sh
     return ← next.grow
   return next
 
-/-- Finishes filling: writes the rest of the log, and the index. -/
-def close (s : Shard) (pending : ByteArray) (dir : String) (id : Nat) : IO Shard := do
+/-- Finishes filling: writes the rest of the log, and the index to `indexPath`. -/
+def closeTo (s : Shard) (pending : ByteArray) (indexPath : String) : IO Shard := do
   let done ← s.flush pending
   Sys.close done.fd
-  let fd ← Sys.openFile (path dir "index" id) 0x241
+  let fd ← Sys.openFile indexPath 0x241
   let ok ← Sys.writeFrom fd s.table (16 <<< s.bits.toUInt64)
   Sys.close fd
   return { done with failed := done.failed || Sys.isErr fd || !ok }
+
+/-- Finishes filling: writes the rest of the log, and the index. -/
+def close (s : Shard) (pending : ByteArray) (dir : String) (id : Nat) : IO Shard :=
+  s.closeTo pending (path dir "index" id)
+
+/-- Opens a filled shard to be filled further: new records go after the log's end, and the index, its
+table read from `index-NN.bin` into memory, is written out by `closeTo` (to another file, so that the old
+index stays as it was until the new one is known to be good). Nothing on disk changes but the log, which
+only grows: cut back to its old length, the shard is again what it was. -/
+def openUpdate (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
+  -- (read, and written at its end)
+  let fd ← Sys.openFile (path dir "accounts" id) 0x402
+  let ifd ← Sys.openFile (path dir "index" id) 0
+  if Sys.isErr fd || Sys.isErr ifd then
+    if !(Sys.isErr ifd) then
+      Sys.close ifd
+    return ⟨0, 0, 0, seed, fd, 0, true⟩
+  let size ← Sys.fileSize ifd
+  let mut bits := 0
+  while bits < 48 && (16 : UInt64) <<< bits.toUInt64 < size do
+    bits := bits + 1
+  -- (a private copy of the file: the table grows and changes in memory alone)
+  let table : UInt64 ← if size == 0 then pure 0 else Sys.mapPrivate ifd size
+  Sys.close ifd
+  let length ← Sys.fileSize fd
+  if table == 0 || (16 : UInt64) <<< bits.toUInt64 != size then
+    return ⟨table, bits, 0, seed, fd, length, true⟩
+  -- how full the table is, for when it has to grow
+  -- (counted in 64 bits, as `point` counts)
+  let mut used : UInt64 := 0
+  let mut entry := table
+  while entry < table + size do
+    if (← Mem.load64 entry) != 0 then
+      used := used + 1
+    entry := entry + 16
+  return ⟨table, bits, used.toNat, seed, fd, length, false⟩
 
 /-- Opens a log that an earlier run was filling: its first `length` bytes are indexed again. With
 `filling`, to go on filling it: what lies after them (a write that was never finished) is cut off. -/
