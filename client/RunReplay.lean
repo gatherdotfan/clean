@@ -515,7 +515,7 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
     let path := s!"{blocksDir}/{slot}.block"
     if (← Sys.readFile path 8).size == 0 then
       -- whom to ask: a new sample of the validators every ten minutes
-      let now ← Sys.nowMs
+      let now ← Sys.monoMs
       if now - learned > 600000 || peers.size == 0 then
         let (_, keys, sample, _) ← RunBlock.learn node 24
         candidates := keys
@@ -950,7 +950,7 @@ def rewardsFor (path : String) (slot version : UInt64) (s : Alpenglow.Signers) (
         let c := Alpenglow.parse certs
         return if c.error == "" && c.rewardSlot + 8 == slot && Alpenglow.rewardsProven c s version then certs else ByteArray.empty
       o := o + 12 + len
-    if (← Sys.nowMs) >= till then
+    if (← Sys.monoMs) >= till then
       break
     IO.sleep 5
   return ByteArray.empty
@@ -1043,7 +1043,7 @@ def Stream.take (s : Stream) (till : UInt64) : IO (Array ByteArray) := do
   let mut got : Array ByteArray := Array.emptyWithCapacity 64
   let mut stop := till
   repeat
-    let now ← Sys.nowMs
+    let now ← Sys.monoMs
     if now >= stop || got.size >= 4096 then
       break
     match ← s.intake.recv (stop - now) with
@@ -1699,7 +1699,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (the signature checkers start on the block at once, each reading it for itself)
   for fd in askChecker do
     let _ ← Sys.writeFully fd (u64 slot)
-  let started ← Sys.nowMs
+  let started ← Sys.monoMs
   us ← Phase.lap us Phase.cache
   -- every account this block changes, as it was before the block (its table grows as it fills: a block
   -- may change more accounts than it first has room for)
@@ -1876,7 +1876,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       -- (a leader: what was chosen goes out, and more is waited for, until the slot's time is up; those that
       -- come are tried most fee for the block first)
       stream ← stream.flush
-      let now ← Sys.nowMs
+      let now ← Sys.monoMs
       if now >= stream.deadline || stream.intake.base == 0 then
         break
       let got ← stream.take (min (now + 50) stream.deadline)
@@ -1886,7 +1886,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         let p := (Tx.parseAt b 0).1
         parsed := parsed.push p
         keys := keys.push (Leader.priority p)
-      let came ← Sys.nowMs
+      let came ← Sys.monoMs
       for k in Leader.order keys do
         if h : k < parsed.size ∧ k < got.size then
           candidates := candidates.push (parsed[k]'h.1)
@@ -2259,7 +2259,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     return ⟨c, over, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
   -- ---- the block's end
   -- (a leader's block: its blockhash is that of the entries sent, and it is made now, within the bounds)
-  let nowUs ← Sys.nowUs
+  -- (by the wall clock: a time of day, as the cluster's other validators keep it)
+  let nowUs ← Sys.wallUs
   let time := if block.producedAt != 0 then block.producedAt else max stream.low (min (nowUs * 1000) stream.high)
   -- (and its footer rewards those who voted eight slots before, as the vote service found them by now)
   let found ← if streaming && stream.rewards != "" then rewardsFor stream.rewards slot stream.version stream.signers stream.deadline
@@ -2430,7 +2431,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   us ← Phase.lap us Phase.checks
   if o.timing && hearChecker.size != 0 then
     IO.println s!"timing: waited {Phase.at_ us Phase.checks / 1000} ms for the signature checks"
-  let took := (← Sys.nowMs) - started
+  let took := (← Sys.monoMs) - started
   if !o.live || (block.bankHash.size == 32 && bankHash != block.bankHash) then
     IO.println s!"slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
     if o.lines then
@@ -2978,7 +2979,7 @@ def main : IO Unit := do
       if e.epoch >= epochOf manifest slot then
         announce sock votes stateDir manifest e.epoch
         announced := announced.push e.epoch
-  let mut announcedAt ← Sys.nowMs
+  let mut announcedAt ← Sys.monoMs
   let usageSince ← Sys.nowMs
   let mut usageWritten := usageSince
   let (nodeIp, nodePort) := RunBlock.parseAddr node
@@ -2995,8 +2996,8 @@ def main : IO Unit := do
   let mut looked : UInt64 := 0
   -- the slot whose state is saved, and when it was
   let mut savedSlot := slot
-  let mut savedAt ← Sys.nowMs
-  let mut reported ← Sys.nowMs
+  let mut savedAt ← Sys.monoMs
+  let mut reported ← Sys.monoMs
   let mut reportedAt : UInt64 := 0
   let mut waiting : Array Waiting := Array.emptyWithCapacity 256
   -- blocks made final; of them, those executed before they were known to be; blocks found not to be valid
@@ -3071,7 +3072,7 @@ def main : IO Unit := do
         IO.println s!"stopping     {if sig == 15 then "SIGTERM" else "SIGINT"}: saving the state of slot {final.slot}, the last block final"
         break
     if intake.base != 0 then
-      let now ← Sys.nowMs
+      let now ← Sys.monoMs
       repeat
         match ← intake.pop with
         | none => break
@@ -3093,8 +3094,8 @@ def main : IO Unit := do
           poolAt := pa
     -- ---- a window of this node's that the vote service found ready to be built on (Agave leads from that,
     -- on its least parent, if that block was executed here)
-    if leading && leadNext == 0 && (← Sys.nowMs) - readyAt >= 10 then
-      readyAt ← Sys.nowMs
+    if leading && leadNext == 0 && (← Sys.monoMs) - readyAt >= 10 then
+      readyAt ← Sys.monoMs
       let rb ← Sys.readFile s!"{stateDir}/replay/ready.bin" 48
       let s := if rb.size == 48 then Wire.u64 rb 0 else 0
       if s > readySeen && s > led && s > final.slot && LeaderSchedule.leaderAt leaders s == leadKey then
@@ -3114,9 +3115,9 @@ def main : IO Unit := do
       if s > readySeen && s + 4 <= final.slot then
         readySeen := s
     -- ---- a block to make as the slot's leader (or as if this node were)
-    if leadNext != 0 && (← Sys.nowMs) >= leadAt && (!leadReal || leadNext > led) then
+    if leadNext != 0 && (← Sys.monoMs) >= leadAt && (!leadReal || leadNext > led) then
       phases ← Phase.lap phases Phase.loop
-      let started ← Sys.nowMs
+      let started ← Sys.monoMs
       let target := leadNext
       leadNext := 0
       let epoch := epochOf final.manifest target
@@ -3158,7 +3159,7 @@ def main : IO Unit := do
       let data := r.stream.data
       let check := Block.verify data leadKey 0 leadChain.latest leadRoot
       let ok := r.error == "" && check.error == ""
-      let took := (← Sys.nowMs) - started
+      let took := (← Sys.monoMs) - started
       if leadReal && ok then
         -- kept like a block received: saved, held as executed, built on, and told of
         let _ ← Sys.writeFileMode s!"{blocksDir}/{target}.block" (RunBlock.pack { Block.failed "" with leader := leadKey } leadChain.latest leadRoot data) 0x1a4
@@ -3197,8 +3198,8 @@ def main : IO Unit := do
     if (count != 0 && n == count) || (until_ != 0 && final.slot >= until_) then
       break
     -- (the vote service is told again every ten seconds, in case it started since)
-    if votes != 0 && (← Sys.nowMs) - announcedAt >= 10000 then
-      announcedAt ← Sys.nowMs
+    if votes != 0 && (← Sys.monoMs) - announcedAt >= 10000 then
+      announcedAt ← Sys.monoMs
       for e in announced do
         if e >= epochOf final.manifest final.slot then
           tell sock votes (signersEvent e)
@@ -3223,7 +3224,7 @@ def main : IO Unit := do
             -- (found: when it was asked for, if it was, for the `fetch` line)
             let wasAsked := askSlot[sl.toNat % 4096]'(by omega) == sl
             let first := askFirst[sl.toNat % 4096]'(by omega)
-            let at_ ← Sys.nowMs
+            let at_ ← Sys.monoMs
             fetch := fetch.found wasAsked (if at_ >= first then at_ - first else 0)
             if wasAsked then
               askSlot := askSlot.set (sl.toNat % 4096) 0 (by omega)
@@ -3262,7 +3263,7 @@ def main : IO Unit := do
       phases ← Phase.lap phases Phase.certs
       -- blocks that are not here are asked for: those the chain is known to need, and those old enough
       -- that the node should have delivered them by now
-      let now ← Sys.nowMs
+      let now ← Sys.monoMs
       if now - looked >= 500 then
         looked := now
         tip := RunBlock.number (RunBlock.jsonField (← RunBlock.httpGet nodeIp nodePort "/summary.json") "tipSlot" 0)
@@ -3357,7 +3358,7 @@ def main : IO Unit := do
             offered := offered.push tx.serialize
             earlier := earlier.insert (Leader.key tx)
           let start := Stream.start leadSeed leadKey w.slot final.slot w.version offered (Array.emptyWithCapacity 0)
-          let (lw, lr) ← lead world final o { start with intake := intake, deadline := (← Sys.nowMs) + 200 }
+          let (lw, lr) ← lead world final o { start with intake := intake, deadline := (← Sys.monoMs) + 200 }
             (Sbpf.zeros ByteArray.empty 32) w.block.producedAt w.block.certificates
           let mut again_ : UInt64 := 0
           for tx in lw.block.transactions do
@@ -3421,13 +3422,13 @@ def main : IO Unit := do
           announced := announced.push nextStakes.epoch
       phases ← Phase.lap phases Phase.settle
       -- ---- with enough held, or after ten minutes, the changes go to the log
-      let now ← Sys.nowMs
+      let now ← Sys.monoMs
       if live && (world.full || now - savedAt > 600000) then
         let held := world.held.accounts.size
         world ← checkpoint world dir blocksDir savedSlot final
         savedSlot := final.slot
         savedAt := now
-        IO.println s!"state        saved at slot {final.slot}: {held} accounts were held, the log is {Fmt.thousands world.logged} bytes · {(← Sys.nowMs) - now} ms"
+        IO.println s!"state        saved at slot {final.slot}: {held} accounts were held, the log is {Fmt.thousands world.logged} bytes · {(← Sys.monoMs) - now} ms"
       else if world.full then
         world ← world.save final.slot
       phases ← Phase.lap phases Phase.save
@@ -3504,7 +3505,7 @@ def main : IO Unit := do
     -- (with --live, while no block is made final, where the time goes and what asking comes to are still said
     -- every 5 s, as when blocks are: a stall shows in them)
     if live then
-      let now ← Sys.nowMs
+      let now ← Sys.monoMs
       if now - reported >= 5000 then
         let wf ← faultsOf workerPids
         let workerFaults := if wf >= workerFaultsAt then wf - workerFaultsAt else 0
@@ -3529,7 +3530,7 @@ def main : IO Unit := do
     let wf ← faultsOf workerPids
     IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) (if wf >= workerFaultsAt then wf - workerFaultsAt else 0))
     if live then
-      IO.println (fetch.line (Fetch.sample askSlot askFirst tries final.slot (← Sys.nowMs) askFetcher.size.toUInt64 waiting).1)
+      IO.println (fetch.line (Fetch.sample askSlot askFirst tries final.slot (← Sys.monoMs) askFetcher.size.toUInt64 waiting).1)
   if live then
     let _ ← checkpoint world dir blocksDir savedSlot final
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"

@@ -256,9 +256,10 @@ def isTty (fd : UInt64) : IO Bool := do
 
 -- ------------------------------------------------------------------- clocks
 
-/-- Wall-clock time in milliseconds since the Unix epoch. The wall clock can be set back (NTP stepping it,
-a virtual machine's agent setting it to its host's every few seconds), so how long something took is
-measured with `monoMs`, not as the difference of two of these. -/
+/-- Wall-clock time in milliseconds since the Unix epoch: for a time another machine compares with its own
+clock (gossip's wallclock, a repair request's timestamp) or one printed as a date. The wall clock can be set
+back (NTP stepping it, a virtual machine's agent setting it to its host's every few seconds), so how long
+something took, a timeout or an interval is measured with `monoMs`, not with these. -/
 def nowMs : IO UInt64 := do
   let ts := scratch 16
   let p := Unsafe.addr ts
@@ -316,9 +317,22 @@ def majorFaultsOf (pid : UInt64) : IO UInt64 := do
     k := k + 1
   return 0
 
-/-- Milliseconds on a clock that only moves forward (for measuring how long something took). -/
+/-- Milliseconds on a clock that only moves forward (`CLOCK_MONOTONIC`): for how long something took, a
+timeout, an interval, or when something last happened, as this process compares it with its own later
+readings. It starts at 2^32 ms (about 49 days), not at the machine's boot, so that `now - window` never
+wraps below zero, also on a machine booted minutes ago, and a time of 0 is never a reading. A time that
+another machine compares with its own clock, or that is printed as a date, is `nowMs` (or `wallUs`). -/
 def monoMs : IO UInt64 := do
-  return (← nowUs) / 1000
+  return (← nowUs) / 1000 + 0x100000000
+
+/-- Wall-clock time in microseconds since the Unix epoch (see `nowMs`): when a block is produced. -/
+def wallUs : IO UInt64 := do
+  let ts := scratch 16
+  let p := Unsafe.addr ts
+  let _ ← syscall 228 0 (p + 24) 0 0 0 0
+  let sec ← Mem.load64 (p + 24)
+  let nsec ← Mem.load64 (p + 32)
+  return sec * 1000000 + nsec / 1000
 
 -- ---------------------------------------------------------------- processes
 

@@ -57,7 +57,7 @@ def tpuTile (sh : Shared) (cfg : Config) : IO Unit := do
   let retrySecret ← IO.getRandomBytes 32
   repeat
     let got ← Sys.recvFrom sock 2048
-    let now ← Sys.nowMs
+    let now ← Sys.monoMs
     if now - lastTick >= 20 then
       lastTick := now
       -- acknowledgements saved up go out; quiet or closed connections are dropped
