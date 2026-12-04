@@ -120,6 +120,14 @@ theorem wstart_between {s w : Nat} (h1 : X.wstart s ≤ w) (h2 : w ≤ s) : X.ws
   rw [wstart_idem] at b
   omega
 
+/-- A window start past slot 0 opens a window. -/
+theorem wstart_isFirst : ∀ k, 0 < X.wstart k → X.first (X.wstart k) = true
+  | 0, h => by simp [wstart] at h
+  | k + 1, h => by
+    cases hf : X.first (k + 1)
+    · rw [wstart_succ hf] at h ⊢; exact wstart_isFirst k h
+    · rw [wstart_first hf]; exact hf
+
 theorem lt_of_wstart_lt {a b : Nat} (h : X.wstart a < X.wstart b) : a < b :=
   Nat.lt_of_not_le (fun hle => absurd (wstart_mono (X := X) a hle) (Nat.not_le.mpr h))
 
@@ -413,6 +421,23 @@ theorem all_held (hA : X.A1) (hF : V.Fair) {c : Cert H} (hq : c.q = 3)
     ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.held w t c := fun w hw cw => by
   obtain ⟨t, ht⟩ := all_seen hA hF h hw cw
   exact ⟨t, hF.form w hw cw t c (by rw [hq]; exact ht)⟩
+
+/-- The correct nodes hold more than four fifths of the stake, so when each votes as a certificate counts,
+every correct node's Pool holds it some time, whatever fifths it needs: a fast-finalization certificate too. -/
+theorem all_held_any (hA : X.A1) (hF : V.Fair) {c : Cert H}
+    (h : ∀ n ∈ X.nodes, X.correct n = true → ∃ x u, (x, u) ∈ X.votes n ∧ c.ok x) :
+    ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.held w t c := fun w hw cw => by
+  obtain ⟨t, ht⟩ := Net.eventually_all (fun n t => X.correct n = true → ∃ x, V.obs w t n x ∧ c.ok x)
+    (fun n t t' h1 h2 c => by obtain ⟨x, ho, hx⟩ := h1 c; exact ⟨x, hF.mono _ _ _ _ _ ho h2, hx⟩) X.nodes
+    (fun n hn => by
+      by_cases cn : X.correct n = true
+      · obtain ⟨x, u, hx, hok⟩ := h n hn cn
+        obtain ⟨t, ho⟩ := hF.deliver w hw cw n hn cn x u hx
+        exact ⟨t, fun _ => ⟨x, ho, hok⟩⟩
+      · exact ⟨0, fun c' => absurd c' cn⟩)
+  have h4 := Net.st_correct hA
+  have hq : c.q * X.total ≤ 4 * X.total := Nat.mul_le_mul_right X.total (by cases c <;> simp [Cert.q])
+  exact ⟨t, hF.form w hw cw t c ⟨X.correct, by omega, fun n hn cn => ht n hn cn⟩⟩
 
 /-- Some correct nodes' votes, from a set `U`, are all in `v`'s Pool, some time. -/
 theorem some_seen (hF : V.Fair) {U : N → Bool} {ok : Vote H → Prop}

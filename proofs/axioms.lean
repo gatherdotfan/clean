@@ -98,6 +98,7 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Stream.Witness.voter_reaches
 -- Theorem 2: a correct leader's blocks are finalized after GST, and the hypotheses hold together
 #print axioms Alpenglow.Safety.TLive.theorem2
+#print axioms Alpenglow.Safety.TLive.window_desc
 #print axioms Alpenglow.Safety.TWitness.timed_hypotheses_hold
 #print axioms Alpenglow.Safety.TWitness.timed_reaches
 #print axioms Voter.Events.deadline_TO
@@ -105,9 +106,13 @@ taken from the compiler's evaluation (which shows as `Lean.ofReduceBool`). -/
 #print axioms Voter.Stream.voter_timed
 #print axioms Voter.Stream.voter_arm
 #print axioms Voter.Stream.voter_held
+#print axioms Voter.Stream.voter_chain
 #print axioms Voter.Stream.voter_nf
 #print axioms Voter.Stream.voter_tryFinal
 #print axioms Voter.Stream.voter_skip
+#print axioms Voter.Stream.voter_notar
+#print axioms Voter.Stream.notI_tryWaiting
+#print axioms Voter.Stream.Run.notI
 #print axioms Voter.Stream.final_fire
 #print axioms Voter.Stream.root_past
 #print axioms Voter.Stream.voter_thonest

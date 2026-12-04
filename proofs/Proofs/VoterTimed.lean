@@ -1,6 +1,7 @@
 import Proofs.AlpenglowTimed
 import Proofs.VoterNetLive
 import Proofs.VoterLiveFinal
+import Proofs.VoterLiveNotar
 
 /-!
 # `Voter` in the timed model: the rules of `THonest` its code keeps
@@ -19,6 +20,8 @@ Proven of `Voter`'s code here:
   (`add_missing_parent_ready`). So the model's rule is this one, not one that allows only the window's
   first slot;
 * `held` (`voter_held`): a vote to notarize is for a block the node was given;
+* `chain` (`voter_chain`): a vote to notarize past a window's first slot follows, no later, the node's
+  own vote for the block's parent in the slot before (`tryNotarize`'s guard);
 * `nf` (`voter_nf`): a notar-fallback vote follows the node's own vote in the slot, not for that block;
 * `final` (`voter_tryFinal`): holding a notarization certificate for the block it voted for, with no skip or
   fallback vote in the slot, it has voted to finalize the slot, or its root has passed the slot (`RootPast`,
@@ -28,14 +31,20 @@ Proven of `Voter`'s code here:
   `RepTrue`: the report weighed is true of the Pool then). A `SafeToNotar` that follows a skip in the slot
   takes that skip's reason instead (`skip_why`, by induction on the acts before).
 
-`voter_thonest` puts them together: `THonest` holds of a correct node running `Voter`, given `notar`, `one`
-and `produce`. `voter_theorem2` is then Theorem 2 for a network of `Voter`s.
+* `notar` (`voter_notar`): holding a block whose parent is ready (a window's first slot, Definition 15) or
+  voted for in the slot before (a later slot), it has voted in the slot by then, or its root has passed the
+  slot. Every function keeps `NotI` (`Proofs.VoterLiveNotar`): past the root, a held block whose parent
+  `tryNotarize` would accept has its slot voted in; `tryWaiting` goes through the records in order of slot,
+  so a vote in one slot reaches the next slot's blocks in the same pass. A ready parent is among the slot's
+  `ready` (`CloC`, now for that parent itself): it is the root's block or certified after the root, since a
+  certified parent at or below the root but not its block would sit beside a final block, or before one in a
+  slot certified skipped (`fin_nf`, `fin_skip`). A parent voted for is the record's vote in its slot (`Marks`;
+  at the root's slot, by the node's single vote to notarize there).
 
-Not proven here (see the README):
-* `notar` (`tryNotar` at once). It needs a parent found ready by Definition 15 to be among the slot's `ready`
-  (that parent, not only some parent, as `CloC` gives), and held blocks with their parent ready or voted
-  for to have had their slot voted in (through the `tryWaiting` cascade, records kept in order of slot);
-* `one` and `produce`: the leader's, not `Voter`'s.
+`voter_thonest` puts them together: `THonest` holds of a correct node running `Voter`, given `one` and
+`produce`. `voter_theorem2` is then Theorem 2 for a network of `Voter`s.
+
+Not proven here: `one` and `produce`, the leader's, not `Voter`'s.
 
 What `TEnv` takes as given, and whether it could be proven of our code:
 * `Fires`: half is `Voter`'s code (`deadline_exact` gives each deadline as its set time plus a wait of at
@@ -293,6 +302,45 @@ theorem voter_nf {n : N} (hids : (R n).Ids) (hv : X.votes n = votesOf (R n) (τ 
   · refine ⟨.skip w.slot.toNat, τ n i, vote_of hv hwa ?_, hiu, rfl, hsl, by simp⟩
     simp [Paper.ofAct, k3]
 
+/-- **A vote to notarize past a window's first slot follows the node's own vote for the parent, in the slot
+before, no later** (`THonest.chain`: Lemma 30's step, with time). -/
+theorem voter_chain {n : N} (hids : (R n).Ids) (hv : X.votes n = votesOf (R n) (τ n)) (hblk : Blocks X (R n))
+    (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1)) :
+    ∀ k h u, (Vote.notar k h, u) ∈ X.votes n → X.first k = false →
+      ∃ u', u' ≤ u ∧ (Vote.notar (k - 1) (X.parent h), u') ∈ X.votes n := by
+  intro k h u hm hf
+  have hm' := hm
+  rw [hv] at hm'
+  obtain ⟨i, a, ha, ho, hiu⟩ := hm'
+  obtain ⟨k1, ks, kid⟩ := ofAct_notar ho
+  obtain ⟨_, _, pre, hpre, _, hok⟩ := (R n).act_ok hids ha
+  obtain ⟨_, p, hp, hcase⟩ := hok.notar k1
+  have hno : ¬ opens a.slot := by
+    rw [opens_iff]
+    intro ho'
+    have := hfirst k
+    rw [hf, ← ks] at this
+    simp [ho'] at this
+  rcases hcase with ⟨ho', _⟩ | ⟨_, hps, hpv⟩
+  · exact (hno ho').elim
+  obtain ⟨j, now, _, hev⟩ := (R n).held_event _ hp
+  have hpar : X.parent a.id = p.id := (hblk j _ _ _ hev).2.1
+  have e1 : a.slot.toNat = (p.slot.toNat + 1) % 2 ^ 64 := by rw [← hps, UInt64.toNat_add]; rfl
+  have e2 : a.slot.toNat = p.slot.toNat + 1 := by
+    rcases Nat.lt_or_ge (p.slot.toNat + 1) (2 ^ 64) with hlt | hge
+    · rw [e1, Nat.mod_eq_of_lt hlt]
+    · exfalso
+      apply hno
+      rw [opens_iff]
+      left
+      have hp' := UInt64.toNat_lt p.slot
+      have : p.slot.toNat + 1 = 2 ^ 64 := by omega
+      rw [e1, this]
+  have hvp := vote_of hv (hpre _ hpv) (ofAct_one (a := ⟨1, p.slot, p.id⟩) rfl)
+  refine ⟨τ n i, hiu, ?_⟩
+  rw [← kid, hpar, ← ks, e2]
+  simpa using hvp
+
 /-- **A deadline is set only for a window found ready** (`THonest.arm`): at its first slot by Definition 15,
 at the slot of a block final at the node, or just after the block the node started from. -/
 theorem voter_arm (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair) {n : N} (hn : n ∈ X.nodes)
@@ -427,6 +475,253 @@ theorem voter_tryFinal {n : N} (hids : (R n).Ids) (hs : Slots X (R n))
     have := hbad w _ (vote_of hv hv1 hw) htm (by rw [e1, hvs, hx])
     rw [e3.mpr hvk] at this; cases this
   · left; exact ⟨τ n (max i1 i2), by rw [← hx]; exact vote_of hv h2 (by simp [Paper.ofAct])⟩
+
+/-! ## `tryNotar` at once -/
+
+theorem Run.held_mono (R : Run) {i j : Nat} (h : i ≤ j) : ∀ c ∈ (R.sn i).held, c ∈ (R.sn j).held := by
+  induction j with
+  | zero => have : i = 0 := by omega
+            subst this; exact fun _ hc => hc
+  | succ j ih =>
+    rcases Nat.eq_or_lt_of_le h with e | e
+    · rw [e]; exact fun _ hc => hc
+    · intro c hc
+      have := ih (by omega) c hc
+      simp only [Run.sn, Run.pre_succ, seenOf, List.foldl_append, List.foldl_cons, List.foldl_nil] at this ⊢
+      cases e : R.ev j <;> simp only [Seen.add] <;> first | exact List.mem_cons_of_mem _ this | exact this
+
+theorem Run.holds_mono (R : Run) {i j : Nat} (h : i ≤ j) (c : Cert ByteArray) (hc : holds (R.sn i) c) :
+    holds (R.sn j) c := by
+  cases c with
+  | notar s h' => obtain ⟨x, hm, e⟩ := hc; exact ⟨x, R.certs_mono h _ hm, e⟩
+  | nf s h' => obtain ⟨x, hm, e⟩ := hc; exact ⟨x, R.certs_mono h _ hm, e⟩
+  | fast s h' => obtain ⟨x, hm, e⟩ := hc; exact ⟨x, R.certs_mono h _ hm, e⟩
+  | final s => obtain ⟨x, id, hm, e⟩ := hc; exact ⟨x, id, R.certs_mono h _ hm, e⟩
+  | skip s => obtain ⟨x, id, hm, e⟩ := hc; exact ⟨x, id, R.certs_mono h _ hm, e⟩
+
+/-- Finitely many facts, each true from some boundary by `t` on: all true at one boundary by `t`. -/
+theorem common_index {τ : Nat → Nat} (P : Nat → Nat → Prop) (hP : ∀ y i i', i ≤ i' → P y i → P y i') {t a : Nat} :
+    ∀ c i0, τ i0 ≤ t → (∀ y, a ≤ y → y < c → ∃ i, τ i ≤ t ∧ P y i) →
+      ∃ I, i0 ≤ I ∧ τ I ≤ t ∧ ∀ y, a ≤ y → y < c → P y I := by
+  intro c
+  induction c with
+  | zero => intro i0 h0 _; exact ⟨i0, Nat.le_refl _, h0, fun y _ hy => absurd hy (Nat.not_lt_zero _)⟩
+  | succ c ih =>
+    intro i0 h0 hall
+    obtain ⟨I, hI, hIt, hIP⟩ := ih i0 h0 (fun y ha hy => hall y ha (by omega))
+    by_cases hac : a ≤ c
+    · obtain ⟨i, hit, hiP⟩ := hall c hac (Nat.lt_succ_self _)
+      refine ⟨max I i, Nat.le_trans hI (Nat.le_max_left _ _), ?_, fun y ha hy => ?_⟩
+      · rcases Nat.le_total I i with h' | h'
+        · rw [Nat.max_eq_right h']; exact hit
+        · rw [Nat.max_eq_left h']; exact hIt
+      · rcases Nat.lt_or_ge y c with hy' | hy'
+        · exact hP y I _ (Nat.le_max_left _ _) (hIP y ha hy')
+        · have : y = c := by omega
+          subst this; exact hP y i _ (Nat.le_max_right _ _) hiP
+    · exact ⟨I, hI, hIt, fun y ha hy => hIP y ha (by omega)⟩
+
+/-- A certificate a correct node's Pool holds that a block may be built on: behind it, the network's. -/
+theorem nfh_cert {X : Net N ByteArray} {V : Live X} (hF : V.Fair) {v : N} (hv : v ∈ X.nodes)
+    (cv : X.correct v = true) {t s : Nat} {h : ByteArray} (hn : V.NfH v t s h) : X.nfCert t s h := by
+  rcases hn with hn | hn | hn
+  · exact Net.notar_nf (hF.sure v hv cv t _ hn)
+  · exact hF.sure v hv cv t _ hn
+  · exact Net.notar_nf (Net.fin_notar (Or.inl (hF.sure v hv cv t _ hn)))
+
+/-- **`tryNotar` at once** (`THonest.notar`): a node that holds a block whose parent is ready (a window's first
+slot, by Definition 15) or that it voted for in the slot before (a later slot) has voted in the block's slot by
+then, or its root has passed the slot.
+
+`Voter` holds the block, with its parent, in the slot's record (`Comp5.held`), and the record's block was given
+with this very parent (`Blocks`). A ready parent is among the slot's `ready` (`CloC`): it is the root's block, or
+certified after the root; a parent at or below the root that is not the root's block would be a certified block
+beside a final one, or before a final one in a slot certified skipped, which the network rules out. A parent
+voted for is the record's vote in its slot (`Marks`; at the root's slot, the node's only vote to notarize
+there). Then `NotI` (`Run.notI`) has the slot voted in. -/
+theorem voter_notar (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
+    (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1)) {n : N} (hn : n ∈ X.nodes) (cn : X.correct n = true)
+    (e : Env X R τ obs n) :
+    ∀ k t h, (tliveOf X R τ obs leader sent blk).block n k t h →
+      ((X.first k = true ∧ (liveOf X R τ obs).ReadyH n t k (X.parent h)) ∨
+        (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes n)) →
+      (∃ x u, (x, u) ∈ X.votes n ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k) ∨
+        (tliveOf X R τ obs leader sent blk).RootPast n t k := by
+  intro k t h ⟨j, b, p, now, hev, hbid, hbk, hjt⟩ hcase
+  have hids := e.ids
+  have h3 := e.three
+  have hbl := b.slot.toNat_lt
+  -- a boundary by `t`, after the block came, at which the parent the block was given with passes `Elig`
+  suffices H : ∃ I, j + 1 ≤ I ∧ τ n I ≤ t ∧ (((R n).st I).root < b.slot →
+      ∀ q : Block, q.id = X.parent h → X.slotOf q.id = q.slot.toNat → Elig ((R n).st I) b.slot q) by
+    obtain ⟨I, hjI, hIt, hel⟩ := H
+    by_cases hle : b.slot ≤ ((R n).st I).root
+    · right; rw [← hbk]; exact root_past hids e.slots e.votes e.gslot hle hIt
+    have hlt : ((R n).st I).root < b.slot := UInt64.not_le.mp hle
+    have hmem : (⟨b, p⟩ : Held) ∈ ((R n).sn I).held :=
+      (R n).held_mono hjI _ (by rw [Run.sn_succ, hev]; simp [Seen.add])
+    obtain ⟨hh, hq, hb'⟩ := (Dl.holds_iff _ _).mp ((Run.post hids I).1.held _ hmem hlt)
+    have hq' := ((Run.inv hids I).about b.slot).held _ hq
+    obtain ⟨j', now', _, hev'⟩ := (R n).held_event I (b := hh.block) (p := hh.parent) hq'
+    obtain ⟨_, hpar, hqs⟩ := e.blocks j' _ _ _ hev'
+    have h1 : (1 : UInt64) ≤ (R n).r0.slot := UInt64.le_iff_toNat_le.mpr (by simp; omega)
+    have hany := Run.notI hids h1 I b.slot hlt hh hq (by rw [hb'])
+      (by rw [hb']; exact ((Run.inv hids I).ids _ hmem).1)
+      (hel hlt hh.parent (by rw [← hpar, hb', hbid]) hqs)
+    obtain ⟨a, ha, hsl, hkd⟩ := any_voted (Run.inv hids I) hany
+    have ho : ∃ x, Paper.ofAct a = some x := by
+      unfold Paper.ofAct; rcases hkd with k' | k' <;> simp [k']
+    obtain ⟨x, hx⟩ := ho
+    obtain ⟨e1, e2, _⟩ := Paper.ofAct_eq hx
+    exact Or.inl ⟨x, τ n I, vote_of e.votes ha hx, hIt, e2.mpr hkd, by rw [e1, hsl, hbk]⟩
+  rcases hcase with ⟨hf, hR⟩ | ⟨hf, u, hu, hm⟩
+  · -- a window's first slot: the parent ready
+    have hop : opens b.slot := by
+      rw [opens_iff, hbk]; have := hfirst k; rw [hf] at this; simpa using this
+    obtain ⟨hpg, hpk, hsk⟩ := hR
+    have hp3 : 3 ≤ X.slotOf (X.parent h) := by
+      rcases hpg with hg | hnf
+      · rw [hg, e.gslot]; exact h3
+      · have := Live.nf_above hA hC hF hn cn hnf; rw [e.gslot] at this; omega
+    -- the parent's certificate, at some boundary by `t`
+    obtain ⟨i0, hi0, hi0t, hc0⟩ : ∃ i0, j + 1 ≤ i0 ∧ τ n i0 ≤ t ∧ (X.parent h = X.genesis ∨
+        ∃ c x, (c = 8 ∨ c = 9 ∨ c = 10) ∧ (c, x, X.parent h) ∈ ((R n).sn i0).certs ∧
+          x.toNat = X.slotOf (X.parent h)) := by
+      rcases hpg with hg | hnf
+      · exact ⟨j + 1, Nat.le_refl _, hjt, Or.inl hg⟩
+      · have : ∃ i, τ n i ≤ t ∧ ∃ c x, (c = 8 ∨ c = 9 ∨ c = 10) ∧ (c, x, X.parent h) ∈ ((R n).sn i).certs ∧
+            x.toNat = X.slotOf (X.parent h) := by
+          rcases hnf with ⟨i, hi, x, hm, ex⟩ | ⟨i, hi, x, hm, ex⟩ | ⟨i, hi, x, hm, ex⟩
+          · exact ⟨i, hi, 9, x, Or.inr (Or.inl rfl), hm, ex⟩
+          · exact ⟨i, hi, 10, x, Or.inr (Or.inr rfl), hm, ex⟩
+          · exact ⟨i, hi, 8, x, Or.inl rfl, hm, ex⟩
+        obtain ⟨i, hi, rest⟩ := this
+        refine ⟨max (j + 1) i, Nat.le_max_left _ _, ?_, Or.inr ?_⟩
+        · rcases Nat.le_total (j + 1) i with h' | h'
+          · rw [Nat.max_eq_right h']; exact hi
+          · rw [Nat.max_eq_left h']; exact hjt
+        · obtain ⟨c, x, hc, hm, ex⟩ := rest
+          exact ⟨c, x, hc, (R n).certs_mono (Nat.le_max_right _ _) _ hm, ex⟩
+    -- the skips between, all at one boundary
+    obtain ⟨I, hI, hIt, hIs⟩ := common_index (τ := τ n) (fun y i => holds ((R n).sn i) (.skip y))
+      (fun y i i' hii' hy => (R n).holds_mono hii' _ hy) (a := X.slotOf (X.parent h) + 1) k i0 hi0t
+      (fun y hy1 hy2 => by
+        obtain ⟨i, hi, hy⟩ := hsk y (by omega) hy2
+        exact ⟨i, hi, hy⟩)
+    refine ⟨I, Nat.le_trans hi0 hI, hIt, fun hlt q hqid hqs => ⟨fun _ => ?_, fun hno => absurd hop hno⟩⟩
+    have hqsl : q.slot.toNat = X.slotOf (X.parent h) := by rw [← hqs, hqid]
+    have hrI := Run.inv hids I
+    -- the chain of skipped slots from the parent to the block's slot
+    have hch : Dl.Chain ((R n).sn I) q b.slot := by
+      refine ⟨UInt64.lt_iff_toNat_lt.mpr (by omega), fun y hy1 hy2 => ?_, by omega⟩
+      have hy1' := UInt64.lt_iff_toNat_lt.mp hy1
+      have hy2' := UInt64.lt_iff_toNat_lt.mp hy2
+      obtain ⟨x, id, hm, ex⟩ := hIs y.toNat (by omega) (by omega)
+      have : x = y := UInt64.toNat_inj.mp ex
+      exact ⟨id, this ▸ hm⟩
+    -- the parent: the root's block, or certified after the root
+    have hsrc : Dl.Src ((R n).sn I) ((R n).st I) q := by
+      have hrg := UInt64.le_iff_toNat_le.mp (Run.r0_le hids I)
+      by_cases hrq : ((R n).st I).root < q.slot
+      · right
+        refine ⟨?_, hrq⟩
+        have hrq' := UInt64.lt_iff_toNat_lt.mp hrq
+        rcases hc0 with hg | ⟨c, x, hc, hm, ex⟩
+        · exfalso; rw [hg, e.gslot] at hqsl; omega
+        · have hm' := (R n).certs_mono hI _ hm
+          have hx : x = q.slot := UInt64.toNat_inj.mp (by rw [ex, hqsl])
+          rw [hx, ← hqid] at hm'
+          rcases hc with rfl | rfl | rfl
+          · exact Or.inl hm'
+          · exact Or.inr (Or.inl hm')
+          · exact Or.inr (Or.inr hm')
+      · left
+        have hqr := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hrq)
+        have hlt' := UInt64.lt_iff_toNat_lt.mp hlt
+        rcases hrI.root with h0 | hfin
+        · have er : ((R n).st I).root = (R n).r0.slot := congrArg Block.slot h0
+          have ei : ((R n).st I).rootId = (R n).r0.id := congrArg Block.id h0
+          rcases hpg with hg | hnf
+          · rw [er, ei]
+            have hqs' : q.slot = (R n).r0.slot :=
+              UInt64.toNat_inj.mp (by rw [hqsl, hg, e.gslot])
+            exact block_eq hqs' (by rw [hqid, hg, e.genesis])
+          · exfalso
+            have := Live.nf_above hA hC hF hn cn hnf
+            rw [e.gslot, ← hqsl] at this
+            rw [er] at hqr; omega
+        · obtain ⟨hfh, eslot⟩ := fin_of (τ := τ) (obs := obs) e.slots hfin
+          have hfz := Live.FinH.sure hF hn cn hfh
+          by_cases hqe : q.slot = ((R n).st I).root
+          · rcases hpg with hg | hnf
+            · exfalso
+              have := Live.fin_above hA hC hF hn cn hfh
+              rw [eslot, ← hqe, hqsl, hg] at this; omega
+            · have hnc := nfh_cert hF hn cn hnf
+              rw [← hqsl, hqe, ← eslot] at hnc
+              have := Net.fin_nf hA hC hfz hnc
+              exact block_eq hqe (by rw [hqid, this])
+          · exfalso
+            have hqr' : q.slot.toNat < ((R n).st I).root.toNat := by
+              have : q.slot.toNat ≠ ((R n).st I).root.toNat := fun e' => hqe (UInt64.toNat_inj.mp e')
+              omega
+            have hsk' := hsk ((R n).st I).root.toNat (by omega) (by omega)
+            simp only at eslot
+            rw [← eslot] at hsk'
+            exact Net.fin_skip hA hC hfz (hF.sure n hn cn _ _ hsk')
+    exact (Run.post hids I).2.1 q hsrc b.slot hlt hch
+  · -- a later slot: the parent voted for in the slot before
+    have hno : ¬ opens b.slot := by
+      rw [opens_iff, hbk]; have := hfirst k; rw [hf] at this; simpa using this
+    have hm' := hm
+    rw [e.votes] at hm'
+    obtain ⟨i2, a, ha, ho, hi2⟩ := hm'
+    obtain ⟨k1, ks, kid⟩ := ofAct_notar ho
+    obtain ⟨i', _, _, _, _, hok⟩ := (R n).act_ok hids ha
+    obtain ⟨_, p0, hp0, _⟩ := hok.notar k1
+    obtain ⟨j0, now0, _, hev0⟩ := (R n).held_event i' hp0
+    have hsa : X.slotOf a.id = a.slot.toNat := (e.blocks j0 _ _ _ hev0).1
+    have hk1 : 1 ≤ k := by
+      rcases Nat.eq_zero_or_pos k with h0 | h0
+      · exfalso; apply hno; rw [opens_iff, hbk, h0]; simp
+      · exact h0
+    have hab := (hC n hn cn).above _ _ _ hm
+    rw [e.gslot] at hab
+    refine ⟨max (j + 1) i2, Nat.le_max_left _ _, ?_, fun hlt q hqid hqs => ⟨fun ho' => absurd ho' hno, fun _ => ?_⟩⟩
+    · rcases Nat.le_total (j + 1) i2 with h' | h'
+      · rw [Nat.max_eq_right h']; exact Nat.le_trans hi2 hu
+      · rw [Nat.max_eq_left h']; exact hjt
+    have hqa : q.slot = a.slot := UInt64.toNat_inj.mp (by rw [← hqs, ← hsa, hqid, kid])
+    have hqk : q.slot.toNat = k - 1 := by rw [hqa, ks]
+    have e3 : q.slot + 1 = b.slot := by
+      apply UInt64.toNat_inj.mp
+      rw [UInt64.toNat_add]; simp only [UInt64.toNat_one]
+      rw [hqk, hbk, Nat.mod_eq_of_lt (by omega)]; omega
+    refine ⟨e3, ?_⟩
+    have ha' := (Run.acts_prefix hids (Nat.le_max_right (j + 1) i2)).subset ha
+    by_cases hrq : ((R n).st (max (j + 1) i2)).root < q.slot
+    · have := ((Run.inv hids _).marks a ha' (by rw [← hqa]; exact hrq)).voted k1
+      rw [hqa, this.1, hqid, kid]
+    · have hre : ((R n).st (max (j + 1) i2)).root = q.slot :=
+        UInt64.le_antisymm (le_of_succ_eq e3 hlt) (UInt64.not_lt.mp hrq)
+      have hr := (Run.inv hids (max (j + 1) i2)).about q.slot
+      have hany : (((R n).st (max (j + 1) i2)).about q.slot).any = true := by
+        rcases (Run.finI (R n) (max (j + 1) i2)).2 with h0 | h0
+        · exfalso; rw [h0] at hre
+          have := congrArg UInt64.toNat hre; omega
+        · rw [← hre]; exact h0
+      unfold Slot.any at hany
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq] at hany
+      rcases hany with hv | hs
+      · have hva := vote_of e.votes (hr.voted hv) (ofAct_one (a := ⟨1, _, _⟩) rfl)
+        simp only [about_slot] at hva
+        rw [hqk] at hva
+        rw [Net.notar_notar (hC n hn cn) hva hm, hqid]
+      · exfalso
+        have hvs := vote_of (x := .skip (((R n).st (max (j + 1) i2)).about q.slot).slot.toNat) e.votes
+          (hr.skipped hs) (by simp [Paper.ofAct])
+        rw [about_slot, hqk] at hvs
+        exact Net.notar_skip (hC n hn cn) hm hvs
 
 /-! ## The skip rule -/
 
@@ -612,16 +907,10 @@ theorem voter_timed (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
     voter_held e.ids e.mono e.votes, voter_nf e.ids e.votes⟩
 
 /-- **`Voter` keeps `THonest`**: a correct node running `Voter`, in surroundings as `Env` and `TEnv` say, keeps
-every rule of `THonest` but three, which are taken here as given: `one` and `produce`, the block producer's,
-and `notar` (`tryNotar` at once), whose proof of `Voter` is still to come (see the README). -/
+every rule of `THonest` but two, the block producer's, taken here as given: `one` and `produce`. -/
 theorem voter_thonest (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
     (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1)) {n : N} (hn : n ∈ X.nodes) (cn : X.correct n = true)
     (e : Env X R τ obs n) {Δt Δb : Nat} (te : TEnv X R τ obs n Δt Δb)
-    (hnotar : ∀ k t h, (tliveOf X R τ obs leader sent blk).block n k t h →
-      ((X.first k = true ∧ (liveOf X R τ obs).ReadyH n t k (X.parent h)) ∨
-        (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes n)) →
-      (∃ x u, (x, u) ∈ X.votes n ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k) ∨
-        (tliveOf X R τ obs leader sent blk).RootPast n t k)
     (hone : ∀ k u h, leader k = n → sent k u h → h = blk k)
     (hprod : ∀ s r, X.first s = true → leader s = n → (tliveOf X R τ obs leader sent blk).FirstAt n r s →
       (liveOf X R τ obs).ReadyH n r s (X.parent (blk s)) ∧
@@ -629,7 +918,8 @@ theorem voter_thonest (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fai
         (∃ u, u ≤ r + (k - s + 1) * Δb ∧ sent k u (blk k)) ∧ ∀ u, sent k u (blk k) → r + (k - s) * Δb ≤ u) :
     (tliveOf X R τ obs leader sent blk).THonest Δt Δb n where
   arm := voter_arm hA hC hF hn cn e.ids e.slots e.gslot e.genesis hfirst e.three
-  notar := hnotar
+  notar := voter_notar hA hC hF hfirst hn cn e
+  chain := voter_chain e.ids e.votes e.blocks hfirst
   held := voter_held e.ids e.mono e.votes
   skip := voter_skip hF hfirst e te
   nf := voter_nf e.ids e.votes
@@ -638,18 +928,14 @@ theorem voter_thonest (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fai
   produce := hprod
 
 /-- **Theorem 2 for a network of `Voter`s.** Every correct node runs `Voter` (in surroundings as `Env` and
-`TEnv` say), keeps `tryNotar` at once, and as a leader makes and sends its blocks as `THonest` says; the rest
-is `theorem2`'s. Then every correct node holds every block the window's leader makes final. -/
+`TEnv` say), and as a leader makes and sends its blocks as `THonest` says; the rest
+is `theorem2`'s. Then every block the window's leader makes is final at every correct node: the node holds
+final it or a block descending from it. -/
 theorem voter_theorem2 (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
     (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1)) {Δ GST Δt Δb : Nat}
     (hT : (tliveOf X R τ obs leader sent blk).TFair Δ GST)
     (hE : ∀ n ∈ X.nodes, X.correct n = true → Env X R τ obs n)
     (hTE : ∀ n ∈ X.nodes, X.correct n = true → TEnv X R τ obs n Δt Δb)
-    (hnotar : ∀ n ∈ X.nodes, X.correct n = true → ∀ k t h, (tliveOf X R τ obs leader sent blk).block n k t h →
-      ((X.first k = true ∧ (liveOf X R τ obs).ReadyH n t k (X.parent h)) ∨
-        (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes n)) →
-      (∃ x u, (x, u) ∈ X.votes n ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k) ∨
-        (tliveOf X R τ obs leader sent blk).RootPast n t k)
     (hone : ∀ n ∈ X.nodes, X.correct n = true → ∀ k u h, leader k = n → sent k u h → h = blk k)
     (hprod : ∀ n ∈ X.nodes, X.correct n = true → ∀ s r, X.first s = true → leader s = n →
       (tliveOf X R τ obs leader sent blk).FirstAt n r s →
@@ -662,13 +948,12 @@ theorem voter_theorem2 (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fa
     (hgst : ∀ v ∈ X.nodes, X.correct v = true → ∀ k0 k r, X.wstart k = s →
       (tliveOf X R τ obs leader sent blk).armed v k0 k r → GST ≤ r)
     (hrotor : ∀ k, X.wstart k = s → (tliveOf X R τ obs leader sent blk).Rotor Δ GST k)
-    (hreach : ∃ v ∈ X.nodes, X.correct v = true ∧ ∃ t p, (liveOf X R τ obs).ReadyH v t s p)
-    (hroot : ∀ v ∈ X.nodes, X.correct v = true → ∀ k t, X.wstart k = s →
-      (tliveOf X R τ obs leader sent blk).RootPast v t k → ∃ u, u ≤ t ∧ (Vote.final k, u) ∈ X.votes v) :
-    ∀ k, X.wstart k = s → ∀ w ∈ X.nodes, X.correct w = true → ∃ t, (liveOf X R τ obs).FinH w t (blk k) :=
+    (hreach : ∃ v ∈ X.nodes, X.correct v = true ∧ ∃ t p, (liveOf X R τ obs).ReadyH v t s p) :
+    ∀ k, X.wstart k = s → ∀ w ∈ X.nodes, X.correct w = true →
+      ∃ t b, (liveOf X R τ obs).FinH w t b ∧ X.Desc (blk k) b :=
   TLive.theorem2 hA hC hF hT
-    (fun v hv cv => voter_thonest hA hC hF hfirst hv cv (hE v hv cv) (hTE v hv cv) (hnotar v hv cv)
-      (hone v hv cv) (hprod v hv cv)) hΔ hs hgen hℓ cℓ hlead hgst hrotor hreach hroot
+    (fun v hv cv => voter_thonest hA hC hF hfirst hv cv (hE v hv cv) (hTE v hv cv)
+      (hone v hv cv) (hprod v hv cv)) hΔ hs hgen hℓ cℓ hlead hgst hrotor hreach
 
 end
 
