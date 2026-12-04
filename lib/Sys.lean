@@ -222,9 +222,14 @@ def readFileStrict (path : String) (max : Nat) : IO (Bool × ByteArray) := do
 
 /-- Replaces the file at `path` with `data`, atomically: the bytes go to a
 temporary file next to it, which is then renamed over the target. Readers
-see either the old contents or the new, never a partial write. -/
+see either the old contents or the new, never a partial write. The temporary
+file is this process's own (`path.PID.tmp`), so processes that replace the same
+file at once (a follow tile and a fetcher of `replay`, saving one block in the
+spool) never write into each other's: the last to finish wins, with its whole
+file. It is removed if anything fails. -/
 def writeFileMode (path : String) (data : ByteArray) (mode : UInt64) : IO Bool := do
-  let tmp := (path ++ ".tmp").toUTF8.push 0
+  -- (getpid)
+  let tmp := s!"{path}.{← syscall 39 0 0 0 0 0 0}.tmp".toUTF8.push 0
   let tp := Unsafe.addr tmp
   -- O_WRONLY | O_CREAT | O_TRUNC
   let fd ← syscall 2 (tp + 24) 0x241 mode 0 0 0
@@ -237,13 +242,17 @@ def writeFileMode (path : String) (data : ByteArray) (mode : UInt64) : IO Bool :
     let r ← syscall 1 fd (p + 24 + off) (total - off) 0 0 0
     if isErr r || r == 0 then
       close fd
+      let _ ← syscall 87 (tp + 24) 0 0 0 0 0
       return false
     off := off + r
   close fd
   let dst := path.toUTF8.push 0
   let dp := Unsafe.addr dst
   let r ← syscall 82 (tp + 24) (dp + 24) 0 0 0 0
-  return !(isErr r)
+  if isErr r then
+    let _ ← syscall 87 (tp + 24) 0 0 0 0 0
+    return false
+  return true
 
 /-- `writeFileMode` with the usual permissions for a public file (0644). -/
 def writeFileAtomic (path : String) (data : ByteArray) : IO Bool := writeFileMode path data 0x1a4
