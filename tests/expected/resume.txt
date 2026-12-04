@@ -1,0 +1,42 @@
+neither --live nor --resume: starts from the snapshot
+--live, no bank.bin, no log: starts from the snapshot
+--live, no bank.bin, an empty log: starts from the snapshot
+--live, no bank.bin, a log with bytes: STOPS: has no bank.bin, but a log of changes of 13181 bytes: not emptying it to start from the snapshot (move accounts-00.bin away too to start afresh)
+--live, no bank.bin, a log that cannot be looked at: STOPS: has no bank.bin, and its log of changes cannot be looked at (errno 13)
+--resume, no bank.bin: STOPS: holds no saved state: there is no bank.bin
+--live, bank.bin as saved: goes on from bank.bin
+--resume, bank.bin as saved: goes on from bank.bin
+--live, bank.bin with no recent blockhashes: goes on from bank.bin
+--live, bank.bin of the version before: goes on from bank.bin
+--live, bank.bin a directory (EISDIR): STOPS: bank.bin cannot be read (errno 21)
+--live, bank.bin not readable (EACCES): STOPS: bank.bin cannot be read (errno 13)
+--live, bank.bin an I/O error (EIO): STOPS: bank.bin cannot be read (errno 5)
+--live, bank.bin empty: STOPS: bank.bin is not a saved state (0 bytes, without its tag)
+--live, bank.bin cut short: STOPS: bank.bin is cut short or damaged (2000 bytes)
+--live, bank.bin cut inside a blockhash: STOPS: bank.bin is cut short or damaged (6995 bytes)
+--live, bank.bin of the version before, cut short: STOPS: bank.bin is cut short or damaged (2151 bytes)
+--live, bank.bin with another tag: STOPS: bank.bin is not a saved state (7000 bytes, without its tag)
+--live, bank.bin of zeros: STOPS: bank.bin is not a saved state (7000 bytes, without its tag)
+--live, bank.bin longer than any: STOPS: bank.bin is longer than a saved state may be (16384 bytes)
+stake-keys.bin as saved: 3 addresses
+stake-keys.bin empty, as saved with none met: 0 addresses
+stake-keys.bin missing: STOPS: stake-keys.bin is missing, which a saved state always has beside its bank.bin
+stake-keys.bin a directory: STOPS: stake-keys.bin cannot be read (errno 21)
+stake-keys.bin not whole addresses: STOPS: stake-keys.bin is not whole addresses (95 bytes)
+stake-keys.bin longer than it may be: STOPS: stake-keys.bin is longer than it may be (128 bytes)
+stakes-12.bin as an epoch's turn writes it: taken
+stakes-12.bin with no validators: taken
+stakes-12.bin missing: the epoch has not turned: none further
+stakes-12.bin a directory: STOPS: stakes-12.bin cannot be read (errno 21)
+stakes-12.bin cut inside a validator: STOPS: stakes-12.bin is not an epoch's stakes (400 bytes)
+stakes-12.bin shorter than its header: STOPS: stakes-12.bin is not an epoch's stakes (9 bytes)
+stakes-12.bin of another epoch: STOPS: stakes-12.bin holds the stakes of epoch 11
+stakes-12.bin longer than it may be: STOPS: stakes-12.bin is longer than it may be (1000 bytes)
+rewards.bin as the turn writes it: taken
+rewards.bin missing: STOPS: the epoch's stake rewards are being paid, but rewards.bin, which records them, is missing
+rewards.bin not readable: STOPS: rewards.bin cannot be read (errno 13)
+rewards.bin empty: STOPS: rewards.bin is cut short (0 bytes)
+rewards.bin cut inside the shares: STOPS: rewards.bin is cut short: 4 shares, 20 bytes
+rewards.bin cut inside a reward: STOPS: rewards.bin is damaged: its rewards are not whole (1697 bytes)
+rewards.bin a count of shares past its end: STOPS: rewards.bin is cut short: 18374686479671623684 shares, 40 bytes
+rewards.bin longer than it may be: STOPS: rewards.bin is longer than it may be (4096 bytes)

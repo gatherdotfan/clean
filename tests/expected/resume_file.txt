@@ -1,0 +1,14 @@
+nothing saved, no log: starts from the snapshot, with a new log (the log: 0 bytes)
+nothing saved, the empty log a start left: starts from the snapshot, with a new log (the log: 0 bytes)
+no bank.bin beside a log with bytes: STOPS: has no bank.bin, but a log of changes of 13181 bytes: not emptying it to start from the snapshot (move accounts-00.bin away too to start afresh) (the log: 13181 bytes)
+a new log over it anyway: refused (the log: 13181 bytes)
+bank.bin as a checkpoint writes it: goes on from slot 1180 (the log: 13181 bytes)
+bank.bin cut short: STOPS: bank.bin is cut short or damaged (2000 bytes) (the log: 13181 bytes)
+bank.bin empty: STOPS: bank.bin is not a saved state (0 bytes, without its tag) (the log: 13181 bytes)
+a directory where bank.bin goes: STOPS: bank.bin cannot be read (errno 21) (the log: 13181 bytes)
+a path through a file (ENOTDIR): STOPS: bank.bin cannot be read (errno 20) (the log: 13181 bytes)
+stake-keys.bin missing: stake-keys.bin is missing, which a saved state always has beside its bank.bin
+stake-keys.bin as saved: 2 addresses
+stakes-12.bin missing: none further
+a directory where stakes-12.bin goes: STOPS: stakes-12.bin cannot be read (errno 21)
+rewards.bin missing while rewards are paid: STOPS: the epoch's stake rewards are being paid, but rewards.bin, which records them, is missing

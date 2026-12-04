@@ -6,6 +6,7 @@ import Encoding.Json
 import Solana.Bank
 import Solana.Block
 import Solana.Accounts
+import Solana.Resume
 import Solana.Snapshot
 import Solana.LtHash
 import Solana.LeaderSchedule
@@ -786,12 +787,6 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
     data := data.set 80 0 h.right
   return (writes.push { record with data := data }, created)
 
-/-- The tag of `bank.bin` as `checkpoint` writes it; and of the one before, without the lamports a
-signature and the signatures (read as 5,000 and 0: what that version assumed, and what gives 5,000 on
-mainnet next). -/
-def bankMagic : ByteArray := "LSBANK02".toUTF8
-def bankMagicOld : ByteArray := "LSBANK01".toUTF8
-
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
 not yet final can be dropped. Its accounts are those of the final world, under what each block since the
@@ -851,8 +846,10 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
   else
     let log := saved.overlays[0]'(by omega)
     Sys.sync log.fd
-    let _ ← Sys.writeFileAtomic s!"{dir}/stake-keys.bin" saved.stakeKeys
-    let bank := bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ u64 c.lamportsPerSignature ++ u64 c.signatures ++ c.recent
+    -- (stake-keys.bin is read back with every bank.bin: one not written stops the save before bank.bin is)
+    if !(← Sys.writeFileAtomic s!"{dir}/stake-keys.bin" saved.stakeKeys) then
+      fail s!"cannot save the state in {dir}"
+    let bank := Resume.bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ u64 c.lamportsPerSignature ++ u64 c.signatures ++ c.recent
     if log.failed || !(← Sys.writeFileAtomic s!"{dir}/bank.bin" bank) then
       fail s!"cannot save the state in {dir}"
   let mut s := from_ + 1
@@ -2449,20 +2446,28 @@ def main : IO Unit := do
         recent := recent ++ manifest.queue.extract (56 * k) (56 * k + 32)
   let dir := s!"{stateDir}/{if live then "live" else "replay"}"
   Sys.mkdir dir
-  let saved ← Sys.readFile s!"{stateDir}/live/bank.bin" 16384
-  let current := saved.size >= 2168 && saved.extract 0 8 == bankMagic
-  let resumed := (live || resume) && (current || (saved.size >= 2152 && saved.extract 0 8 == bankMagicOld))
-  if resume && !resumed then
-    fail s!"{stateDir}/live holds no saved state"
-  -- (the log of changes: the one --live keeps, or a new one, over that one if resuming)
-  let written ← if live && resumed then Accounts.Shard.reopen s!"{stateDir}/live" 0 seed (Wire.u64 saved 16) live
+  -- (what was saved is read failing closed, before anything is written: a bank.bin that is there but cannot be
+  -- read, or is damaged, is never taken for none, which would start from the snapshot over the log of changes;
+  -- see `Resume`)
+  let livePath := s!"{stateDir}/live"
+  let (bankWhy, saved) ← if live || resume then Sys.readFileOrWhy s!"{livePath}/bank.bin" (Resume.bankMost + 1) else pure (2, ByteArray.empty)
+  let (logWhy, logSize) ← if live || resume then Sys.sizeOrWhy (Accounts.Shard.path livePath "accounts" 0) else pure (2, 0)
+  let (wrong, resumed) := Resume.bankStart live resume bankWhy saved logWhy logSize
+  if wrong != "" then
+    fail s!"{livePath} {wrong}: not going on from it"
+    return
+  let current := resumed && saved.extract 0 8 == Resume.bankMagic
+  -- (the log of changes: the one --live keeps, or a new one, over that one if resuming; with --live and nothing
+  -- saved, a new one only where there is none, or an empty one)
+  let written ← if live && resumed then Accounts.Shard.reopen livePath 0 seed (Wire.u64 saved 16) live
+    else if live then Accounts.Shard.createEmpty dir 0 seed
     else Accounts.Shard.create dir 0 seed
   let mut logs : Array Accounts.Shard := #[written]
   if resumed && !live then
-    logs := logs.push (← Accounts.Shard.reopen s!"{stateDir}/live" 0 seed (Wire.u64 saved 16) live)
+    logs := logs.push (← Accounts.Shard.reopen livePath 0 seed (Wire.u64 saved 16) live)
   for log in logs do
     if log.failed then
-      fail s!"cannot open the log of changes in {dir}"
+      fail s!"cannot open the log of changes in {dir}{if resumed then s!" (bank.bin says it is {Wire.u64 saved 16} bytes long)" else ""}"
   if resumed then
     slot := Wire.u64 saved 8
     bankHash := saved.extract 24 56
@@ -2478,22 +2483,39 @@ def main : IO Unit := do
   let mut owing := ByteArray.empty
   let mut owingFrom : Array UInt64 := Array.emptyWithCapacity 0
   if resumed then
-    let keys ← Sys.readFile s!"{stateDir}/live/stake-keys.bin" 0x10000000
+    let (keysWhy, keysFile) ← Sys.readFileOrWhy s!"{livePath}/stake-keys.bin" (0x10000000 + 1)
+    let (keysWrong, keys) := Resume.stakeKeysOf keysWhy keysFile 0x10000000
+    if keysWrong != "" then
+      fail s!"{livePath} {keysWrong}: not going on from it"
+      return
     world := { world with stakeKeys := keys }
-    -- the stakes of epochs the snapshot did not know, and rewards still being paid
+    -- the stakes of epochs the snapshot did not know (none further is an epoch not turned yet), and rewards
+    -- still being paid
     let mut known := manifest.epochStakes
     let mut newest : UInt64 := 0
     for e in known do
       if e.epoch > newest then
         newest := e.epoch
+    let mut more := true
     for _ in [0:8] do
-      let more ← Sys.readFile s!"{stateDir}/live/stakes-{newest + 1}.bin" 0x1000000
-      if more.size >= 16 then
-        known := known.push (Snapshot.EpochStakes.ofBytes more)
-        newest := newest + 1
+      if more then
+        let (stakesWhy, stakesFile) ← Sys.readFileOrWhy s!"{livePath}/stakes-{newest + 1}.bin" (0x1000000 + 1)
+        let (stakesWrong, there) := Resume.stakesOf (newest + 1) stakesWhy stakesFile 0x1000000
+        if stakesWrong != "" then
+          fail s!"{livePath} {stakesWrong}: not going on from it"
+          return
+        if there then
+          known := known.push (Snapshot.EpochStakes.ofBytes stakesFile)
+          newest := newest + 1
+        else
+          more := false
     manifest := { manifest with epochStakes := known }
     if Wire.u8 (← world.get Sbpf.epochRewardsSysvar).data 80 == 1 then
-      let file ← Sys.readFile s!"{stateDir}/live/rewards.bin" 0x10000000
+      let (rewardsWhy, file) ← Sys.readFileOrWhy s!"{livePath}/rewards.bin" (0x10000000 + 1)
+      let rewardsWrong := Resume.rewardsOf rewardsWhy file 0x10000000
+      if rewardsWrong != "" then
+        fail s!"{livePath} {rewardsWrong}: not going on from it"
+        return
       let shares := (Wire.u64 file 0).toNat
       for k in [0:shares] do
         owingFrom := owingFrom.push (Wire.u64 file (8 + 8 * k))

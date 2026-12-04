@@ -1,0 +1,88 @@
+import Solana.Resume
+
+/-! What `leansol replay --live` (or `--resume`) does with the state it finds saved (`Resume`): only a file
+that is not there (ENOENT) may mean anything, and only where a run leaves none; anything else stops the run
+before the log of changes is touched. -/
+
+def bytes (n : Nat) (fill : UInt8) : ByteArray := Id.run do
+  let mut b := ByteArray.emptyWithCapacity n
+  for _ in [0:n] do
+    b := b.push fill
+  return b
+
+/-- A bank.bin as a checkpoint writes it, with `recent` blockhashes. -/
+def bank (tag : ByteArray) (fields recent : Nat) : ByteArray := tag ++ bytes (fields - 8) 7 ++ bytes (32 * recent) 9
+
+def say (what : String) (r : String × Bool) : IO Unit :=
+  IO.println s!"{what}: {if r.1 != "" then s!"STOPS: {r.1}" else if r.2 then "goes on from bank.bin" else "starts from the snapshot"}"
+
+def stakes (epoch : UInt64) (voters : Nat) : ByteArray :=
+  Wire.putU64 (Wire.putU64 ByteArray.empty epoch) 1000 ++ bytes (160 * voters) 3
+
+/-- A rewards.bin saying it has `count` shares, with `shares` starts written, then `rows` rewards and `extra` bytes. -/
+def rewards (count : UInt64) (shares rows extra : Nat) : ByteArray := Id.run do
+  let mut b := Wire.putU64 ByteArray.empty count
+  for k in [0:shares] do
+    b := Wire.putU64 b k.toUInt64
+  return b ++ bytes (56 * rows + extra) 5
+
+def keysSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
+  let (wrong, keys) := Resume.stakeKeysOf why file 128
+  IO.println s!"stake-keys.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else s!"{keys.size / 32} addresses"}"
+
+def stakesSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
+  let (wrong, there) := Resume.stakesOf 12 why file 1000
+  IO.println s!"stakes-12.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else if there then "taken" else "none further"}"
+
+def rewardsSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
+  let wrong := Resume.rewardsOf why file 4096
+  IO.println s!"rewards.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else "taken"}"
+
+def main : IO Unit := do
+  let good := bank Resume.bankMagic 2168 151
+  -- bank.bin
+  say "neither --live nor --resume" (Resume.bankStart false false 21 ByteArray.empty 0 0)
+  say "--live, no bank.bin, no log" (Resume.bankStart true false 2 ByteArray.empty 2 0)
+  say "--live, no bank.bin, an empty log" (Resume.bankStart true false 2 ByteArray.empty 0 0)
+  say "--live, no bank.bin, a log with bytes" (Resume.bankStart true false 2 ByteArray.empty 0 13181)
+  say "--live, no bank.bin, a log that cannot be looked at" (Resume.bankStart true false 2 ByteArray.empty 13 0)
+  say "--resume, no bank.bin" (Resume.bankStart false true 2 ByteArray.empty 0 13181)
+  say "--live, bank.bin as saved" (Resume.bankStart true false 0 good 0 13181)
+  say "--resume, bank.bin as saved" (Resume.bankStart false true 0 good 0 13181)
+  say "--live, bank.bin with no recent blockhashes" (Resume.bankStart true false 0 (bank Resume.bankMagic 2168 0) 0 13181)
+  say "--live, bank.bin of the version before" (Resume.bankStart true false 0 (bank Resume.bankMagicOld 2152 151) 0 13181)
+  say "--live, bank.bin a directory (EISDIR)" (Resume.bankStart true false 21 ByteArray.empty 0 13181)
+  say "--live, bank.bin not readable (EACCES)" (Resume.bankStart true false 13 ByteArray.empty 0 13181)
+  say "--live, bank.bin an I/O error (EIO)" (Resume.bankStart true false 5 ByteArray.empty 0 13181)
+  say "--live, bank.bin empty" (Resume.bankStart true false 0 ByteArray.empty 0 13181)
+  say "--live, bank.bin cut short" (Resume.bankStart true false 0 (good.extract 0 2000) 0 13181)
+  say "--live, bank.bin cut inside a blockhash" (Resume.bankStart true false 0 (good.extract 0 (good.size - 5)) 0 13181)
+  say "--live, bank.bin of the version before, cut short" (Resume.bankStart true false 0 (bank Resume.bankMagicOld 2152 0 |>.extract 0 2151) 0 13181)
+  say "--live, bank.bin with another tag" (Resume.bankStart true false 0 (bank "LSBANK03".toUTF8 2168 151) 0 13181)
+  say "--live, bank.bin of zeros" (Resume.bankStart true false 0 (bytes 7000 0) 0 13181)
+  say "--live, bank.bin longer than any" (Resume.bankStart true false 0 (bank Resume.bankMagic 2168 600) 0 13181)
+  -- stake-keys.bin
+  keysSay "as saved" 0 (bytes 96 1)
+  keysSay "empty, as saved with none met" 0 ByteArray.empty
+  keysSay "missing" 2 ByteArray.empty
+  keysSay "a directory" 21 ByteArray.empty
+  keysSay "not whole addresses" 0 (bytes 95 1)
+  keysSay "longer than it may be" 0 (bytes 160 1)
+  -- stakes-N.bin
+  stakesSay "as an epoch's turn writes it" 0 (stakes 12 3)
+  stakesSay "with no validators" 0 (stakes 12 0)
+  stakesSay "missing: the epoch has not turned" 2 ByteArray.empty
+  stakesSay "a directory" 21 ByteArray.empty
+  stakesSay "cut inside a validator" 0 ((stakes 12 3).extract 0 400)
+  stakesSay "shorter than its header" 0 (bytes 9 0)
+  stakesSay "of another epoch" 0 (stakes 11 3)
+  stakesSay "longer than it may be" 0 (stakes 12 7)
+  -- rewards.bin
+  rewardsSay "as the turn writes it" 0 (rewards 4 4 30 0)
+  rewardsSay "missing" 2 ByteArray.empty
+  rewardsSay "not readable" 13 ByteArray.empty
+  rewardsSay "empty" 0 ByteArray.empty
+  rewardsSay "cut inside the shares" 0 ((rewards 4 4 30 0).extract 0 20)
+  rewardsSay "cut inside a reward" 0 (rewards 4 4 30 17)
+  rewardsSay "a count of shares past its end" 0 (rewards 0xFF00000000000004 4 0 0)
+  rewardsSay "longer than it may be" 0 (rewards 4 4 100 0)
