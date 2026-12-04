@@ -1,0 +1,30 @@
+message hash of tx1: 7dec89a9dedea94277feca780dec04966bb25017d2e21ff829823c575be3dbd6
+snapshot (627 bytes): read
+12 keys under 2 blockhashes (slot 12 is not a root)
+tx1, processed in slot 10: processed before the snapshot
+tx1 signed again (the same message): processed before the snapshot
+tx2, failed in slot 10 (charged: kept): processed before the snapshot
+tx3, only in slot 12, not a root: not found
+tx4, under A at place 5 (A's place is 3): not found
+tx5, under B: processed before the snapshot
+tx6, under B, never processed: not found
+tx1's message under B (another message): processed before the snapshot
+tx1, with no snapshot cache: not found
+empty: is cut short (0 bytes)
+no slots: read, 0 keys under 0 blockhashes
+cut short by a byte: is cut short in a key, at byte 603
+a byte after it: has 1 bytes after its last slot
+a root flag of 2: has a slot whose root flag is 2, at byte 16
+a result of 2: has a transaction's result that is neither Ok nor Err (2), at byte 93
+an error of 39: has a transaction's error it cannot read, at byte 97
+an instruction error of 54: has a transaction's error it cannot read, at byte 97
+a BorshIoError longer than the file: has a transaction's error it cannot read, at byte 97
+a million slots: says it holds 1000000 slots, more than its 8 bytes can
+a slot of a million blockhashes: says a slot holds 1000000 blockhashes, more than its 25 bytes can
+a blockhash of a million keys: says a blockhash holds 1000000 keys, more than its 73 bytes can
+processed.bin (80 bytes): 3 blocks, as saved
+processed.bin cut short: has a block of 2 words at byte 56, which it cannot
+processed.bin with a byte after it: has 1 bytes after its last block
+processed.bin of 152 blocks: holds 152 blocks, more than the 151 it may
+processed.bin with an odd count of words: has a block of 3 words at byte 8, which it cannot
+processed.bin empty: is cut short (0 bytes)

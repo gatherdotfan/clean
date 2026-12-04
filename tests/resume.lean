@@ -40,6 +40,30 @@ def rewardsSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
   let wrong := Resume.rewardsOf why file 4096
   IO.println s!"rewards.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else "taken"}"
 
+def processedSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
+  let (wrong, kept) := Resume.processedOf 1096 why file 4096
+  let mut words := 0
+  for b in kept do
+    words := words + b.size
+  IO.println s!"processed-1096.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else s!"{kept.size} blocks, {words} words"}"
+
+def cacheSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
+  let (wrong, cache) := Resume.statusCacheOf why file 4096
+  let (keys, hashes) := StatusCache.size cache
+  IO.println s!"status_cache.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else s!"{keys} keys under {hashes} blockhashes"}"
+
+/-- A status_cache.bin as Agave writes it: one root slot, one blockhash at place 0, `keys` transactions that went
+through. -/
+def statusCache (keys : Nat) : ByteArray := Id.run do
+  let mut b := Wire.putU64 ByteArray.empty 1
+  b := (Wire.putU64 b 10).push 1
+  b := Wire.putU64 b 1
+  b := b ++ bytes 32 4
+  b := Wire.putU64 (Wire.putU64 b 0) keys.toUInt64
+  for k in [0:keys] do
+    b := Wire.putU32 (b ++ bytes 20 k.toUInt8) 0
+  return b
+
 def main : IO Unit := do
   let good := bank Resume.bankMagic 2168 151
   -- bank.bin
@@ -90,3 +114,22 @@ def main : IO Unit := do
   rewardsSay "cut inside a reward" 0 (rewards 4 4 30 17)
   rewardsSay "a count of shares past its end" 0 (rewards 0xFF00000000000004 4 0 0)
   rewardsSay "longer than it may be" 0 (rewards 4 4 100 0)
+  -- the status cache saved with the state (`processed-{slot}.bin`): it must be there beside a bank.bin
+  let own := StatusCache.save #[#[1, 2], #[], #[3, 4, 5, 6]]
+  processedSay "as a checkpoint writes it" 0 own
+  processedSay "missing" 2 ByteArray.empty
+  processedSay "a directory" 21 ByteArray.empty
+  processedSay "no permission" 13 ByteArray.empty
+  processedSay "cut short" 0 (own.extract 0 (own.size - 8))
+  processedSay "longer than it may be" 0 (bytes 4097 0)
+  processedSay "with a byte after it" 0 (own.push 0)
+  processedSay "empty" 0 ByteArray.empty
+  -- the snapshot's (`status_cache.bin`), for a run from the snapshot
+  cacheSay "as Agave writes it" 0 (statusCache 3)
+  cacheSay "of no slots" 0 (Wire.putU64 ByteArray.empty 0)
+  cacheSay "missing" 2 ByteArray.empty
+  cacheSay "a directory" 21 ByteArray.empty
+  cacheSay "an I/O error" 5 ByteArray.empty
+  cacheSay "longer than it may be" 0 (bytes 4097 0)
+  cacheSay "cut short" 0 ((statusCache 3).extract 0 70)
+  cacheSay "empty" 0 ByteArray.empty

@@ -17,6 +17,7 @@ import Solana.EpochSchedule
 import Solana.Turbine
 import Solana.Leader
 import Solana.Table
+import Solana.StatusCache
 import Ipc
 import Parallel
 import RunBlock
@@ -849,9 +850,16 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
     -- (stake-keys.bin is read back with every bank.bin: one not written stops the save before bank.bin is)
     if !(← Sys.writeFileAtomic s!"{dir}/stake-keys.bin" saved.stakeKeys) then
       fail s!"cannot save the state in {dir}"
+    -- (the status cache of the last 151 blocks, which a run that goes on from here starts with: named by the
+    -- slot, so a stop before `bank.bin` is written never pairs one with a `bank.bin` of another slot)
+    if !(← Sys.writeFileAtomic s!"{dir}/processed-{c.slot}.bin" (StatusCache.save c.processed)) then
+      fail s!"cannot save the state in {dir}"
     let bank := Resume.bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ u64 c.lamportsPerSignature ++ u64 c.signatures ++ c.recent
     if log.failed || !(← Sys.writeFileAtomic s!"{dir}/bank.bin" bank) then
       fail s!"cannot save the state in {dir}"
+    -- (the status cache saved with the state before is not needed now)
+    if from_ != c.slot then
+      Sys.unlink s!"{dir}/processed-{from_}.bin"
   let mut s := from_ + 1
   while s <= c.slot do
     Sys.unlink s!"{blocksDir}/{s}.block"
@@ -873,6 +881,9 @@ structure Options where
   choose : Bool
   /-- where a stop is said, with its reason (`stopAt`; "" for nowhere) -/
   stopFile : String
+  /-- the status cache of the slots before the snapshot (`StatusCache`): asked while the chain's own holds fewer
+  than 151 blocks (empty on a run that goes on from a saved state, whose own holds them) -/
+  snapshot : StatusCache.Cache
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -1361,6 +1372,14 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let again := Leader.repeated c.processed pairs
     if again != "" then
       return ⟨c, again, 0, 0, Array.emptyWithCapacity 0, noStream, pool⟩
+    -- (and, in the first 151 blocks after the snapshot, the slots before it: the snapshot's status cache, as
+    -- Agave looks it up, by its own hash of the message under the transaction's blockhash)
+    if c.processed.size < 151 && o.snapshot.buckets.size != 0 then
+      for h : t in [0:block.transactions.size] do
+        let tx := block.transactions[t]
+        if StatusCache.has o.snapshot tx.message.blockhash (StatusCache.messageHash tx.signed) then
+          return ⟨c, s!"transaction {t} was processed already, before the snapshot (AlreadyProcessed)", 0, 0,
+            Array.emptyWithCapacity 0, noStream, pool⟩
   -- (the signature checkers start on the block at once, each reading it for itself)
   for fd in askChecker do
     let _ ← Sys.writeFully fd (u64 slot)
@@ -2487,6 +2506,28 @@ def main : IO Unit := do
     lamportsPerSignature := if current then Wire.u64 saved 2152 else 5000
     signatures := if current then Wire.u64 saved 2160 else 0
     recent := saved.extract (if current then 2168 else 2152) saved.size
+  -- the status cache, so a received block with a transaction processed before is found dead from its first
+  -- block on (`StatusCache`): going on from a saved state, the chain's own of its last 151 blocks, saved with it;
+  -- from the snapshot, the snapshot's, of the slots before it (Agave's `StatusCache::append`)
+  let mut processed0 : Array (Array UInt64) := Array.emptyWithCapacity 151
+  let mut snapshotCache := StatusCache.empty
+  if resumed then
+    let (why, file) ← Sys.readFileOrWhy s!"{livePath}/processed-{slot}.bin" (0x8000000 + 1)
+    let (wrong, kept) := Resume.processedOf slot why file 0x8000000
+    if wrong != "" then
+      fail s!"{livePath} {wrong}: not going on from it"
+      return
+    processed0 := kept
+    IO.println s!"status cache {kept.size} blocks, from {livePath}/processed-{slot}.bin"
+  else
+    let (why, file) ← Sys.readFileOrWhy s!"{stateDir}/status_cache.bin" (0x10000000 + 1)
+    let (wrong, cache) := Resume.statusCacheOf why file 0x10000000
+    if wrong != "" then
+      fail s!"{stateDir} {wrong}: not going on without the transactions the snapshot's last slots processed"
+      return
+    snapshotCache := cache
+    let (keys, hashes) := StatusCache.size cache
+    IO.println s!"status cache {keys} keys under {hashes} blockhashes, from the snapshot"
   let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
   -- the stake rewards of the epoch that ended, while they are being paid (see `turn`)
   let mut owing := ByteArray.empty
@@ -2552,7 +2593,7 @@ def main : IO Unit := do
   -- the last block known to be final, and the blocks executed since that are not yet known to be
   let mut final : Chain := ⟨slot, ByteArray.empty, 0, ByteArray.empty, bankHash, sum, latest, recent, supply, height, machine, manifest,
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, owing, owingFrom, Array.emptyWithCapacity 0,
-    Array.emptyWithCapacity 151, lamportsPerSignature, signatures⟩
+    processed0, lamportsPerSignature, signatures⟩
   let mut tree : Array Chain := Array.emptyWithCapacity 16
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks
@@ -2612,7 +2653,7 @@ def main : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile⟩
+  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache⟩
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)

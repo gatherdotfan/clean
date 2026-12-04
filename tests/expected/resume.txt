@@ -42,3 +42,19 @@ rewards.bin cut inside the shares: STOPS: rewards.bin is cut short: 4 shares, 20
 rewards.bin cut inside a reward: STOPS: rewards.bin is damaged: its rewards are not whole (1697 bytes)
 rewards.bin a count of shares past its end: STOPS: rewards.bin is cut short: 18374686479671623684 shares, 40 bytes
 rewards.bin longer than it may be: STOPS: rewards.bin is longer than it may be (4096 bytes)
+processed-1096.bin as a checkpoint writes it: 3 blocks, 6 words
+processed-1096.bin missing: STOPS: has a bank.bin of slot 1096 but no processed-1096.bin, the transactions its last blocks processed (a state saved before they were kept: move it away to start from the snapshot)
+processed-1096.bin a directory: STOPS: processed-1096.bin cannot be read (errno 21)
+processed-1096.bin no permission: STOPS: processed-1096.bin cannot be read (errno 13)
+processed-1096.bin cut short: STOPS: processed-1096.bin has a block of 4 words at byte 40, which it cannot
+processed-1096.bin longer than it may be: STOPS: processed-1096.bin is longer than it may be (4096 bytes)
+processed-1096.bin with a byte after it: STOPS: processed-1096.bin has 1 bytes after its last block
+processed-1096.bin empty: STOPS: processed-1096.bin is cut short (0 bytes)
+status_cache.bin as Agave writes it: 3 keys under 1 blockhashes
+status_cache.bin of no slots: 0 keys under 0 blockhashes
+status_cache.bin missing: STOPS: status_cache.bin is missing, which every snapshot has (extract the snapshot again)
+status_cache.bin a directory: STOPS: status_cache.bin cannot be read (errno 21)
+status_cache.bin an I/O error: STOPS: status_cache.bin cannot be read (errno 5)
+status_cache.bin longer than it may be: STOPS: status_cache.bin is longer than this client reads (4096 bytes)
+status_cache.bin cut short: STOPS: status_cache.bin is cut short in a blockhash's entries, at byte 25
+status_cache.bin empty: STOPS: status_cache.bin is cut short (0 bytes)
