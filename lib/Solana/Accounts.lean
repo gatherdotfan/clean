@@ -379,10 +379,11 @@ def reopen (dir : String) (id : Nat) (seed length : UInt64) (filling : Bool) : I
       loc := loc + (headerSize + recRest head).toUInt64
   return s
 
-/-- Opens a filled shard for reading (there are no pending bytes then). -/
-def openRead (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
+/-- Opens shard `id` to be read, with the index at `indexPath` (an update writes its new one beside the old,
+until the update is known to be good). -/
+def openReadFrom (dir : String) (id : Nat) (seed : UInt64) (indexPath : String) : IO Shard := do
   let fd ← Sys.openFile (path dir "accounts" id) 0
-  let ifd ← Sys.openFile (path dir "index" id) 0
+  let ifd ← Sys.openFile indexPath 0
   if Sys.isErr fd || Sys.isErr ifd then
     return ⟨0, 0, 0, seed, 0, 0, true⟩
   let size ← Sys.fileSize ifd
@@ -393,6 +394,17 @@ def openRead (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
     bits := bits + 1
   let length ← Sys.fileSize fd
   return ⟨table, bits, 0, seed, fd, length, table == 0 || (16 : UInt64) <<< bits.toUInt64 != size⟩
+
+/-- Opens a filled shard for reading (there are no pending bytes then). -/
+def openRead (dir : String) (id : Nat) (seed : UInt64) : IO Shard :=
+  openReadFrom dir id seed (path dir "index" id)
+
+/-- Lets go of a shard opened to be read (`openRead`, `openReadFrom`): its index's mapping and its log's file. -/
+def release (s : Shard) : IO Unit := do
+  if s.table != 0 then
+    Sys.unmap s.table ((16 : UInt64) <<< s.bits.toUInt64)
+  if !(Sys.isErr s.fd) && s.fd != 0 then
+    Sys.close s.fd
 
 end Shard
 

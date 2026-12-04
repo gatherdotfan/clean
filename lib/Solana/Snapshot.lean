@@ -214,12 +214,16 @@ structure Manifest where
   governor : ByteArray
   /-- the slot inflation's years are counted from (`Epoch.inflationFrom`): 0 until the features are read -/
   inflationFrom : UInt64
+  /-- the hard forks the bank knows: 16 bytes each (the slot of the fork, and how many there were at it) -/
+  hardForks : ByteArray
+  /-- the blockhash queue's maximum age (`max_age`): how far behind the newest an entry may be kept -/
+  maxAge : UInt64
   deriving Inhabited
 
 def Manifest.failed (why : String) : Manifest :=
   ⟨why, 0, 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, ByteArray.empty,
     0, ByteArray.empty, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, ByteArray.empty,
-    0, 0, Array.emptyWithCapacity 0, ByteArray.empty, 0⟩
+    0, 0, Array.emptyWithCapacity 0, ByteArray.empty, 0, ByteArray.empty, 0⟩
 
 /-- Reads a map of vote accounts (address, stake, account). Returns the offset after it, and the voters
 with stake if `keep` is set. An account is: lamports, data (length-prefixed), owner, executable, rent epoch. -/
@@ -266,6 +270,7 @@ def parse (b : ByteArray) : Manifest := Id.run do
   let lastHashIndex := Wire.u64 b 0
   let queueAt := o + 8
   let queueEnd := Wire.skipVec b o 56
+  let maxAge := if Wire.ok (Wire.adv b queueEnd 8) then Wire.u64 b queueEnd else 0
   o := Wire.adv b queueEnd 8
   let queue := if Wire.ok o then b.extract queueAt queueEnd else ByteArray.empty
   -- ancestors
@@ -276,9 +281,11 @@ def parse (b : ByteArray) : Manifest := Id.run do
   let parentHash := b.extract (o + 32) (o + 64)
   let parentSlot := Wire.u64 b (o + 64)
   -- hard forks
-  o := Wire.skipVec b (o + 72) 16
+  let forksAt := o + 72
+  o := Wire.skipVec b forksAt 16
   if o > b.size || o + 41 > b.size then
     return Manifest.failed "manifest: hard forks do not parse"
+  let hardForks := b.extract (forksAt + 8) o
   let transactionCount := Wire.u64 b o
   let tickHeight := Wire.u64 b (o + 8)
   let signatureCount := Wire.u64 b (o + 16)
@@ -403,6 +410,6 @@ def parse (b : ByteArray) : Manifest := Id.run do
   return ⟨"", slot, parentSlot, hash, parentHash, blockhash, blockHeight, epoch, capitalization, accountsDataLen, transactionCount,
     signatureCount, tickHeight, ticksPerSlot, hashesPerTick, lamportsPerSignature, slotsPerEpoch, leaderScheduleOffset, warmup,
     firstNormalEpoch, firstNormalSlot, leader, blockhashes, queue, lastHashIndex, voteCount, delegations, epochStakes, ltHash, blockId, inflation, stakeKeys,
-    nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩], governor, 0⟩
+    nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩], governor, 0, hardForks, maxAge⟩
 
 end Snapshot

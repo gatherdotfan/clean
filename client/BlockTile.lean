@@ -56,7 +56,7 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
       for h : j in [0:known.size] do
         if j % stride == turn.toNat % stride && peers.size < 24 then
           peers := peers.push known[j]
-      let t0 ← Sys.nowMs
+      let t0 ← Sys.monoMs
       let (got, asked) ← RunBlock.fetch port cfg.seed cfg.pubkey peers slot 0 6000
       m.add M.blockRequests got.requests
       let shreds := got.block
@@ -68,9 +68,9 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
         let (tail, _) ← RunBlock.fetch port cfg.seed cfg.pubkey asked parent 64 3000
         m.add M.blockRequests tail.requests
         let (previous, previousRoot) := RunBlock.ending tail
-        let t1 ← Sys.nowMs
+        let t1 ← Sys.monoMs
         let r := Block.verify shreds (leaders ++ snap.keys) 0 previous previousRoot
-        let t2 ← Sys.nowMs
+        let t2 ← Sys.monoMs
         if r.error != "" then
           m.add M.blocksBad 1
         else
