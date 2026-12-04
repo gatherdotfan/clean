@@ -9,13 +9,17 @@ chosen to reach every part of the format: stored, repeated and compressed
 blocks; literals stored, repeated, Huffman-coded in one stream and in four,
 with tables sent as weights or FSE-coded, and reused; sequence tables
 default, single-symbol, sent and reused; windows from 1 KiB to 128 MiB;
-several frames in one file; a frame to be skipped.
+several frames in one file; a frame to be skipped. The three `periodic`
+files (zstd 1.5.7, from `tests/zstd/periodic.py`) hold runs of every short
+period and long runs of one byte, at levels 1 and 19 and with a 1 KiB
+window: copies that overlap what they write at every offset from 1 to 16,
+copies reaching back into earlier blocks, and blocks of one byte repeated.
 
 The hash of each original is written here, so a pass means this decoder
 gave back, byte for byte, what the reference compressor was given. -/
 
 def names : Array String := #["text-1", "text-19", "code-3", "code-22", "binary-9", "skewed-3", "skewed-long", "zeros",
-  "random", "empty", "one-byte", "fast", "no-checksum", "two-frames", "skippable"]
+  "random", "empty", "one-byte", "fast", "no-checksum", "two-frames", "skippable", "periodic-1", "periodic-w10", "periodic-19"]
 
 /-- SHA-256 of each original, from `sha256sum`. -/
 def originals : Array String := #[
@@ -33,7 +37,10 @@ def originals : Array String := #[
   "8cda048058eb1b5e1b68b2ea4b4a1950def975309e639ad7d3ed2f86eb2c4a62",
   "84479cc1b1fceecf7236d1cd55701fcb6cb0774332f6406e3738da69b5a46763",
   "8cda048058eb1b5e1b68b2ea4b4a1950def975309e639ad7d3ed2f86eb2c4a62",
-  "5afe9a3d030f170bc0f0538fbda261abd7711d5cc3f56d2d71d4ddb3c2d311b2"]
+  "5afe9a3d030f170bc0f0538fbda261abd7711d5cc3f56d2d71d4ddb3c2d311b2",
+  "6588aa507a039b137dd0b76df8b192d39569231b713eae601f671288ccb45ad2",
+  "6588aa507a039b137dd0b76df8b192d39569231b713eae601f671288ccb45ad2",
+  "6588aa507a039b137dd0b76df8b192d39569231b713eae601f671288ccb45ad2"]
 
 /-- Decompresses `b` fed `piece` bytes at a time. -/
 def inPieces (b : ByteArray) (piece : Nat) : ByteArray × Bool := Id.run do
