@@ -712,8 +712,10 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   -- the rewards about to be paid, on record: from which block on, over how many, and how much of the
   -- budget of the epoch that ended has gone out
   -- (2048 rewards to a block, in one block at least and in no more than a tenth of a normal epoch's; in one
-  -- block in a warm-up epoch: `Epoch.rewardBlocks`)
-  let partitions := (Epoch.rewardBlocks (scheduleOf manifest) epoch (rows.size / 56).toUInt64 2048).toNat
+  -- block in a warm-up epoch: `Epoch.rewardBlocks`. That is never more than the rewards need, plus one: the
+  -- `min` changes nothing, and only tells the prover how few blocks it is)
+  let blocks := (Epoch.rewardBlocks (scheduleOf manifest) epoch (rows.size / 56).toUInt64 2048).toNat
+  let partitions := min blocks ((rows.size / 56 + 2047) / 2048 + 1)
   let oldRewards ← world.get Sbpf.epochRewardsSysvar
   let oldBudget ← world.get voteRewardAccount
   let mut record := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 81) (height + 1)) partitions.toUInt64 ++ blockhash

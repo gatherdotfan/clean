@@ -28,7 +28,8 @@ def inflation : ByteArray :=
 
 def warm : EpochSchedule.Schedule := ⟨8192, 8, 8160⟩
 
-def epochName : Option UInt64 → String
+def epochName (e : Option UInt64) : String :=
+  match e with
   | some e => toString e
   | none => "-"
 
@@ -59,8 +60,7 @@ def main : IO Unit := do
   let mut stakes : Array Snapshot.EpochStakes := Array.emptyWithCapacity 10
   for e in [0:10] do
     stakes := stakes.push ⟨e.toUInt64, 600, voters⟩
-  let m : Snapshot.Manifest := { (default : Snapshot.Manifest) with slotsPerEpoch := 8192, firstNormalEpoch := 8, firstNormalSlot := 8160, epochStakes := stakes }
-  let table := LeaderSchedule.table m 0
+  let table := LeaderSchedule.tableOf warm stakes 0
   let mut line := ""
   for s in (#[0, 31, 32, 95, 96, 224, 479, 4063, 4064, 8159, 8160, 16351, 16352, 24543, 24544] : Array UInt64) do
     line := line ++ s!" {s}:{epochName (LeaderSchedule.epochAt table s)}"
