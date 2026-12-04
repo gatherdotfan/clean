@@ -1,6 +1,25 @@
 import Proofs.VotePool
 set_option linter.deprecated false
 
+/-!
+# The vote service's Pool counts as `Counts` says
+
+`VotePool` takes `Counts` as given: how `Pool.vote` keeps the votes of a slot. Here, of the code of
+`Pool.vote`, `Pool.prune` and `Pool.certificate` (`lib/Solana/VoteService.lean`), that every Pool they make from
+the empty Pool counts so (`pool_counts`), for the votes it counts (`cntOf`: a rank whose byte is 1 in a count
+of votes of the slot), when each vote of the slot is checked against the slot's epoch and that epoch's ranks
+are distinct nodes of the network with no more stake than they have in it.
+
+The invariant (`Inv`, `HI`): one tally a slot; in the slot's tally, counts of distinct messages, each count
+of votes to notarize or to skip with a byte for each rank, its votes' ranks distinct and counted, and its stake
+no more than theirs (`Good`); a rank counted in such a count has its mark (1 or 4) set; and a rank is counted
+in at most one of them. A vote the tally admits keeps it (`HI_vote`: `Tally.admits` refuses a vote to notarize
+or to skip after either); taking false signatures out keeps it (`cleanHeard_below`, through the splitting
+loop and the rebuilding of the count); and so do both of `Pool.vote`'s loops, which put counts with votes taken
+out in place of the counts they came from (`HI_put`), `Pool.prune` (`inv_prune`) and `Pool.certificate`
+(`inv_certificate`).
+-/
+
 namespace VoteService
 namespace Keeps
 
@@ -242,7 +261,7 @@ theorem putHeard_eq (hs : Array Heard) (x : Heard) :
       apply List.map_congr_left; intro y hy; simp only [putG, id]
       rw [if_neg]; exact fun e => h (List.any_eq_true.mpr ⟨y, hy, e⟩)
     simp only [Bool.false_or, h, Bool.not_false, ite_true, Array.toList_push, e1, hm]
-    simp [h]
+    simp
 
 theorem mem_put {hs : Array Heard} {x z : Heard} (h : z ∈ (putHeard hs x).toList) :
     z = x ∨ (z ∈ hs.toList ∧ key z ≠ key x) := by
@@ -737,7 +756,7 @@ structure Inv (e : Epoch) (got : Nat → UInt8 → ByteArray → Prop) (slot : U
   tally : ∀ t ∈ p.tallies.toList, t.slot = slot → HI e got t.marks t.heard
 
 theorem inv_empty (e : Epoch) (got : Nat → UInt8 → ByteArray → Prop) (slot : UInt64) : Inv e got slot Pool.empty :=
-  ⟨List.nodup_nil, fun t ht => absurd ht List.not_mem_nil⟩
+  ⟨List.nodup_nil, fun _ ht => absurd ht List.not_mem_nil⟩
 
 /-- Where `Pool.vote` finds the tally of a slot: one of that slot, or past the end if there is none. -/
 def AtP (ts : Array Tally) (sl : UInt64) (rest : List Nat) (a : Nat) : Prop :=
@@ -971,6 +990,142 @@ theorem vote_keeps {es : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {sl
           exact hjp2 () st.1 (putHeard heards st.1) st.2.1 st.2.2 (fun hc => HI_put (h0 hc) hmem0 (hst hc))
       · exact hjp2 () heard heards made0 known0 h0
     · exact hjp () heard heards made0 known0 h0
+
+/-- The Pools that calls to `Pool.vote`, `Pool.prune` and `Pool.certificate` make from the empty Pool, in which
+each vote of `slot` is checked against the slot's epoch `e` and, if it is to notarize or to skip, is one that
+`got` says its rank sent. -/
+inductive Reach (e : Epoch) (got : Nat → UInt8 → ByteArray → Prop) (slot : UInt64) : Pool → Prop where
+  | empty : Reach e got slot Pool.empty
+  | vote {p : Pool} (e' : Epoch) (rank : Nat) (m : Votes.Message) (version : UInt64) :
+      Reach e got slot p → (m.slot = slot → e' = e) →
+      (m.slot = slot → (m.kind = 1 ∨ m.kind = 3) → got rank m.kind m.block) →
+      Reach e got slot (p.vote e' rank m version).1
+  | prune {p : Pool} (root : UInt64) : Reach e got slot p → Reach e got slot (p.prune root)
+  | certificate {p : Pool} (schedule : EpochSchedule.Schedule) (epochs : Array Epoch) (m : Votes.Message)
+      (version : UInt64) : Reach e got slot p → Reach e got slot (p.certificate schedule epochs m version).1
+
+theorem reach_inv {e : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {slot : UInt64} {p : Pool}
+    (h : Reach e got slot p) : Inv e got slot p := by
+  induction h with
+  | empty => exact inv_empty e got slot
+  | vote e' rank m version _ he hg ih => exact vote_keeps ih e' rank m version he hg
+  | prune root _ ih => exact inv_prune ih root
+  | certificate schedule epochs m version _ ih => exact inv_certificate ih schedule epochs m version
+
+theorem mem_entries {slot : UInt64} {ts : List Tally} {x : Heard} :
+    x ∈ entries slot ts ↔ ∃ t ∈ ts, t.slot = slot ∧ x ∈ t.heard.toList := by
+  unfold entries
+  rw [List.mem_flatMap]
+  constructor
+  · rintro ⟨t, ht, hx⟩
+    by_cases hs : t.slot = slot
+    · rw [if_pos hs] at hx; exact ⟨t, ht, hs, hx⟩
+    · rw [if_neg hs] at hx; exact absurd hx List.not_mem_nil
+  · rintro ⟨t, ht, hs, hx⟩
+    exact ⟨t, ht, by rw [if_pos hs]; exact hx⟩
+
+theorem eq_of_nodup_map {α β : Type} (f : α → β) : ∀ {l : List α}, (l.map f).Nodup → ∀ {a b : α}, a ∈ l → b ∈ l →
+    f a = f b → a = b
+  | [], _, _, _, ha, _, _ => absurd ha List.not_mem_nil
+  | c :: l, h, a, b, ha, hb, e => by
+    rw [List.map_cons, List.nodup_cons] at h
+    rcases List.mem_cons.mp ha with ha2 | ha2 <;> rcases List.mem_cons.mp hb with hb2 | hb2
+    · rw [ha2, hb2]
+    · subst ha2; exact absurd (List.mem_map.mpr ⟨b, hb2, e.symm⟩) h.1
+    · subst hb2; exact absurd (List.mem_map.mpr ⟨a, ha2, e⟩) h.1
+    · exact eq_of_nodup_map f h.2 ha2 hb2 e
+
+section
+open Alpenglow.Safety
+variable {N : Type} (X : Net N ByteArray)
+
+theorem stake_le_sum (S : N → Bool) {n : N} (hS : S n = true) : ∀ {l : List N}, n ∈ l → X.stake n ≤ X.sum S l
+  | [], h => absurd h List.not_mem_nil
+  | c :: l, h => by
+    simp only [Net.sum]
+    rcases List.mem_cons.mp h with rfl | h
+    · rw [if_pos hS]; exact Nat.le_add_right _ _
+    · exact Nat.le_trans (stake_le_sum S hS h) (Nat.le_add_left _ _)
+
+/-- The votes the Pool counts in `slot`, of the epoch `e` whose rank `r` is node `nodeOf r`: node `n`'s vote of
+kind `k` for block `b` is counted if a count of votes of that message in the slot counts `n`'s rank. -/
+def cntOf (e : Epoch) (nodeOf : Nat → N) (p : Pool) (slot : UInt64) (n : N) (k : UInt8) (b : ByteArray) : Prop :=
+  ∃ x ∈ entries slot p.tallies.toList, x.kind = k ∧ x.block = b ∧ ∃ r < e.members.size, nodeOf r = n ∧ ones x r
+
+attribute [local instance] Classical.propDecidable in
+/-- **The Pool counts as `Counts` says.** Of any Pool made from the empty Pool by `Pool.vote`, `Pool.prune` and
+`Pool.certificate` (`Reach`), where each vote of `slot` is checked against the slot's epoch `e`, whose ranks are
+distinct nodes of the network (`nodeOf`), each with no more stake in `e` than it has in the network: the votes
+it counts (`cntOf`) are as `Counts` says, and each counted vote to notarize or to skip is one that `got` says its
+rank sent. -/
+theorem pool_counts {e : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {slot : UInt64} {p : Pool}
+    (h : Reach e got slot p) (nodeOf : Nat → N)
+    (hinj : ∀ r r', r < e.members.size → r' < e.members.size → nodeOf r = nodeOf r' → r = r')
+    (hmem : ∀ r < e.members.size, nodeOf r ∈ X.nodes)
+    (hstake : ∀ r (hr : r < e.members.size), (e.members[r]'hr).stake.toNat ≤ X.stake (nodeOf r)) :
+    Counts X p slot (cntOf e nodeOf p slot) ∧
+      ∀ n k b, (k = 1 ∨ k = 3) → cntOf e nodeOf p slot n k b → ∃ r < e.members.size, nodeOf r = n ∧ got r k b := by
+  have hI := reach_inv h
+  refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
+  · -- no two counts of the slot are of the same message
+    unfold entries
+    rw [List.pairwise_flatMap]
+    refine ⟨fun t ht => ?_, ?_⟩
+    · by_cases hs : t.slot = slot
+      · rw [if_pos hs]
+        have hk := (hI.tally t ht hs).keys
+        rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hk
+        exact hk.imp (fun ne _ _ => ne)
+      · rw [if_neg hs]; exact List.Pairwise.nil
+    · have hp := hI.slots
+      rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hp
+      refine hp.imp (fun {a b} ne x hx y hy => ?_)
+      by_cases ha : a.slot = slot
+      · by_cases hb : b.slot = slot
+        · exact absurd (ha.trans hb.symm) ne
+        · rw [if_neg hb] at hy; exact absurd hy List.not_mem_nil
+      · rw [if_neg ha] at hx; exact absurd hx List.not_mem_nil
+  · -- each count at most the stake of the nodes it counts
+    intro x hx k
+    obtain ⟨t, ht, hs, hxt⟩ := mem_entries.mp hx
+    have g := (hI.tally t ht hs).good x hxt k
+    obtain ⟨S, hS, hm⟩ := union_st X x.sigs.toList (fun v => stakeN e v.1)
+      (fun v n => v.1 < e.members.size ∧ n = nodeOf v.1 ∧ v ∈ x.sigs.toList)
+      (fun v hv => by
+        by_cases hr : v.1 < e.members.size
+        · refine ⟨fun n => decide (n = nodeOf v.1), ?_, fun n _ hn => ⟨hr, by simpa using hn, hv⟩⟩
+          have : stakeN e v.1 = (e.members[v.1]'hr).stake.toNat := by unfold stakeN; rw [dif_pos hr]
+          rw [this]
+          exact Nat.le_trans (hstake v.1 hr) (stake_le_sum X _ (by simp) (hmem v.1 hr))
+        · refine ⟨fun _ => false, ?_, fun n _ hn => absurd hn (by simp)⟩
+          have : stakeN e v.1 = 0 := by unfold stakeN; rw [dif_neg hr]
+          rw [this]; exact Nat.zero_le _)
+      (by
+        have hp := g.nodup
+        rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hp
+        exact hp.imp (fun {a b} ne n _ ⟨ha, ea, _⟩ ⟨hb, eb, _⟩ => ne (hinj _ _ ha hb (ea.symm.trans eb))))
+    refine ⟨S, Nat.le_trans g.stake hS, fun n hn hSn => ?_⟩
+    obtain ⟨v, _, hr, ev, hv⟩ := hm n hn hSn
+    exact ⟨x, hx, rfl, rfl, v.1, hr, ev.symm, g.sig1 v hv⟩
+  · -- of each node at most one vote to notarize or to skip
+    intro n _ k b k' b' hk hk' ⟨x, hx, xk, xb, r, hr, er, ox⟩ ⟨y, hy, yk, yb, r', hr', er', oy⟩
+    obtain ⟨t, ht, hs, hxt⟩ := mem_entries.mp hx
+    obtain ⟨t', ht', hs', hyt⟩ := mem_entries.mp hy
+    have tt : t = t' := eq_of_nodup_map Tally.slot hI.slots ht ht' (hs.trans hs'.symm)
+    subst tt
+    have rr : r = r' := hinj r r' hr hr' (er.trans er'.symm)
+    subst rr
+    have := (hI.tally t ht hs).one x hxt y hyt (by unfold k13; rw [xk]; exact hk) (by unfold k13; rw [yk]; exact hk') r ox oy
+    rw [← xk, ← yk, ← xb, ← yb]
+    exact ⟨key_kind this, key_block this⟩
+  · -- what is counted was sent
+    intro n k b hk ⟨x, hx, xk, xb, r, hr, er, ox⟩
+    obtain ⟨t, ht, hs, hxt⟩ := mem_entries.mp hx
+    have := (hI.tally t ht hs).got x hxt (by unfold k13; rw [xk]; exact hk) r ox
+    rw [xk, xb] at this
+    exact ⟨r, hr, er, this⟩
+
+end
 
 end Keeps
 end VoteService
