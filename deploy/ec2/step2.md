@@ -100,7 +100,7 @@ Stop it by hand too if any of these happens:
 ## Stop
 
 ```sh
-deploy/ec2/step2-follow.sh stop      # SIGTERM to both. The executor saves its state as it goes.
+deploy/ec2/step2-follow.sh stop      # SIGTERM to both. The executor saves its state as it stops.
 ```
 
 Then copy off `/var/lib/leansol/step2/` and the step 1 results, and stop or terminate the instance.

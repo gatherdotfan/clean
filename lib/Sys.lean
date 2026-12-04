@@ -605,6 +605,34 @@ def ignoreBrokenPipes : IO Unit := do
   let _ ← syscall 13 13 (p + 24) 0 8 0 0
   pure ()
 
+/-- SIGINT and SIGTERM, as a signal set (bit `n - 1` for signal `n`). -/
+def stopSignals : UInt64 := 0x4002
+
+/-- Holds SIGINT and SIGTERM back: from now on neither ends the process, and each waits, pending, until
+`stopAsked` takes it. Processes forked after this hold them back too (a stop sent to the whole process
+group is then the parent's to act on: the children end with it, through `dieWithParent`). -/
+def holdStopSignals : IO Unit := do
+  let set := scratch 8
+  let p := Unsafe.addr set
+  Mem.store64 (p + 24) stopSignals
+  -- rt_sigprocmask(SIG_BLOCK, set, NULL, 8)
+  let _ ← syscall 14 0 (p + 24) 0 8 0 0
+  pure ()
+
+/-- Takes a SIGINT or SIGTERM held back by `holdStopSignals`, without waiting: the signal's number, or
+0 if none is pending. -/
+def stopAsked : IO UInt64 := do
+  let buf := scratch 24
+  let p := Unsafe.addr buf
+  Mem.store64 (p + 24) stopSignals
+  -- (a timeout of zero: rt_sigtimedwait only looks)
+  Mem.store64 (p + 32) 0
+  Mem.store64 (p + 40) 0
+  let r ← syscall 128 (p + 24) 0 (p + 32) 8 0 0
+  if isErr r then
+    return 0
+  return r
+
 /-- Creates a directory; it is no error if it exists. -/
 def mkdir (path : String) : IO Unit := do
   let cpath := path.toUTF8.push 0

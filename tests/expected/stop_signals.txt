@@ -1,0 +1,8 @@
+nothing sent: none
+SIGTERM sent to itself: still running
+asked: SIGTERM
+asked again: none
+SIGINT sent, asked: SIGINT
+two SIGTERMs sent, asked: SIGTERM
+asked again: none
+a child sent SIGTERM: exited by itself, with code 15 (it took SIGTERM: true)

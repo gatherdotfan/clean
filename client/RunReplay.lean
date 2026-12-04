@@ -50,7 +50,8 @@ def usage : String :=
   "                 stake, which is checked); wait for more, fetch the ones that are missing, and save the\n" ++
   "                 state as of the last final block in STATE/live every few minutes, where the next run\n" ++
   "                 with --live goes on from. Blocks are deleted once the state past them is saved. A block\n" ++
-  "                 whose bank hash differs is not built on; one the chain makes final stops it.\n" ++
+  "                 whose bank hash differs is not built on; one the chain makes final stops it. SIGTERM or\n" ++
+  "                 SIGINT stops it between blocks, with the state saved as of the last final block.\n" ++
   "  --votes PORT   tell a vote service on 127.0.0.1:PORT (UDP) of each block executed, each block made\n" ++
   "                 final, and the validators of each epoch (written to STATE/replay/signers-EPOCH.bin)\n" ++
   "  --identity FILE with --live: the node's identity key (32 bytes). In the slots the schedule gives it, it\n" ++
@@ -2393,6 +2394,11 @@ def main : IO Unit := do
     count := 1
   -- (with --live, a stop is said where the node finds the executor's status, with its reason)
   let stopFile := if live then s!"{blocksDir}/replay.json" else ""
+  -- (with --live, SIGTERM and SIGINT stop it at the next block's boundary, with the state saved as the
+  -- periodic save saves it: held back from here, so that the processes forked below hold them back too and a
+  -- stop sent to the process group is this process's to act on; a second one, during the save, waits)
+  if live then
+    Sys.holdStopSignals
   -- ---- the processes that check signatures, started before there is much to copy
   let mut askChecker : Array UInt64 := Array.emptyWithCapacity checkers
   let mut hearChecker : Array UInt64 := Array.emptyWithCapacity checkers
@@ -2711,6 +2717,12 @@ def main : IO Unit := do
   -- (without --live, with --shadow: the transactions of the block led again last)
   let mut previous : Array Tx.Transaction := Array.emptyWithCapacity 0
   repeat
+    -- ---- a stop asked for (SIGTERM, SIGINT): between blocks, so the state saved below is that of a block
+    if live then
+      let sig ← Sys.stopAsked
+      if sig != 0 then
+        IO.println s!"stopping     {if sig == 15 then "SIGTERM" else "SIGINT"}: saving the state of slot {final.slot}, the last block final"
+        break
     if intake.base != 0 then
       let now ← Sys.nowMs
       repeat
