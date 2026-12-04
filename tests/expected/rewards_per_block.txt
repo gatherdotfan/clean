@@ -1,0 +1,23 @@
+mainnet: slot 0, 400 ms from 0: 4096 to a block
+mainnet: slot 440639999, 400 ms from 0: 4096 to a block
+mainnet: slot 440640000, 350 ms from 440640000: 3584 to a block
+mainnet: slot 442367999, 350 ms from 440640000: 3584 to a block
+mainnet: slot 442368000, 300 ms from 442368000: 3072 to a block
+mainnet: slot 447983999, 300 ms from 442368000: 3072 to a block
+mainnet: slot 447984000, 250 ms from 447984000: 2560 to a block
+mainnet: slot 454895999, 250 ms from 447984000: 2560 to a block
+mainnet: slot 454896000, 200 ms from 454896000: 2048 to a block
+mainnet: slot 500000000, 200 ms from 454896000: 2048 to a block
+genesis 200 ms: slot 1000000, 200 ms from 0: 4096 to a block
+350 ms on in epoch 2: slot 1295999, 400 ms from 0: 4096 to a block
+350 ms on in epoch 2: slot 1296000, 350 ms from 1296000: 3584 to a block
+restored, 300 ms: slot 863999, 400 ms from 0: 4096 to a block
+restored, 300 ms: slot 864000, 300 ms from 864000: 3072 to a block
+restored, 300 ms: slot 5000000, 300 ms from 864000: 3072 to a block
+4096 to a block: 1,000,000 rewards over 245 blocks; eight accounts fall in: 231 206 50 158 192 155 231 100
+3584 to a block: 1,000,000 rewards over 280 blocks; eight accounts fall in: 264 235 57 180 220 177 264 115
+3072 to a block: 1,000,000 rewards over 326 blocks; eight accounts fall in: 308 274 67 210 256 206 308 134
+2560 to a block: 1,000,000 rewards over 391 blocks; eight accounts fall in: 369 328 80 252 307 248 369 160
+2048 to a block: 1,000,000 rewards over 489 blocks; eight accounts fall in: 462 411 101 315 384 310 462 201
+1 reward: 1 block(s)
+100,000,000 rewards: 24415 block(s)
