@@ -60,7 +60,7 @@ structure Nodes where
 
 namespace Nodes
 
-def fields : Nat := 15
+def fields : Nat := 20
 def fWallclock : Nat := 0
 def fVersion : Nat := 1
 def fClient : Nat := 2
@@ -78,6 +78,10 @@ def fFullSlot : Nat := 9
 def fFullHash : Nat := 10
 /-- where the node takes other validators' votes, packed like the other addresses -/
 def fVotes : Nat := 14
+/-- The newest incremental snapshot the node announces, built on its full snapshot (`fFullSlot`): its slot
+(0 if none), and its hash in the four words that follow. -/
+def fIncrSlot : Nat := 15
+def fIncrHash : Nat := 16
 
 def notFound : Nat := 0xFFFFFFFF
 
