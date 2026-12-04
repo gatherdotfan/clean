@@ -83,6 +83,18 @@ check "damaged: put back" 1 "is back as it was" \
 grep -q "FAILED: not a valid Zstandard stream: invalid block header" $W/out.txt || { echo "FAIL  not the Zstandard error"; tail -3 $W/out.txt; fail=$((fail + 1)); }
 same "  state.json as it was" $W/c/state.json $W/state.before
 sizes $W/c > $W/sizes.after; same "  shards, manifest and status cache the sizes they were" $W/sizes.after $W/sizes.before
+# 64 bytes at byte 3000 overwritten. They fall in a block stored raw, so the archive still unpacks: what
+# changes is the manifest's blockhash queue (its byte 2572 on). The accounts are untouched, so the lattice
+# hash and the archive's name still check out; the manifest's own checks must find it.
+cp $I736 $W/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst
+printf 'not Zstandard at all, not Zstandard at all, not Zstandard at all' |
+  dd of=$W/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst bs=1 seek=3000 conv=notrunc 2>/dev/null
+check "manifest damaged: invalid, put back" 1 "is back as it was" \
+  $B snapshot $O --incremental-file $W/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst --accounts $W/c
+grep -q "INVALID: the blockhash queue" $W/out.txt || { echo "FAIL  not the blockhash queue"; tail -3 $W/out.txt; fail=$((fail + 1)); }
+same "  state.json as it was" $W/c/state.json $W/state.before
+sizes $W/c > $W/sizes.after; same "  shards, manifest and status cache the sizes they were" $W/sizes.after $W/sizes.before
+same "  manifest.bin as it was" $W/c/manifest.bin $W/manifest.before
 check "another hash expected: put back" 1 "is back as it was" $B snapshot $O --incremental-file $I736 --accounts $W/c --expect 11111111111111111111111111111111
 same "  state.json as it was" $W/c/state.json $W/state.before
 mkdir -p $W/c/live && echo saved > $W/c/live/bank.bin
