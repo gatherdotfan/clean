@@ -2030,13 +2030,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         -- (the hashes of a batch that came back)
         if hashing then
           aside ← aside.poll pool
-        -- (an answer is looked for a while before sleeping: waking takes longer than a transaction often does)
+        -- (an answer is looked for a while before sleeping, until one is seen: waking takes longer than a
+        -- transaction often does)
         if !heard && tooLarge.size == 0 then
           for _ in [0:20000] do
-            if !heard then
-              for x in pool do
-                if x.queue.size != 0 && !(← x.hear.isEmpty) then
-                  heard := true
+            if heard then
+              break
+            for x in pool do
+              if x.queue.size != 0 && !(← x.hear.isEmpty) then
+                heard := true
         if !heard && tooLarge.size == 0 then
           -- (every answer ring wakes the same waiter)
           if hp : 0 < pool.size then
