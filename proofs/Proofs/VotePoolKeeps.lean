@@ -897,6 +897,9 @@ theorem vote_keeps {es : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {sl
           rcases List.mem_append.mp ht'' with ht' | ht'
           · exact hI.tally t' ht' hs'
           · simp only [List.mem_singleton] at ht'; subst ht'; exact hc (tslot.symm.trans hs')
+    -- (a vote passed an epoch of another size than the slot's tally is not counted: the Pool is unchanged)
+    split
+    · exact hI
     split
     · exact hI
     rename_i hadm0
