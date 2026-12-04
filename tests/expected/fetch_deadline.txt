@@ -1,0 +1,14 @@
+a peer floods the fetch with junk and another slot's shreds: nothing taken: true
+  the budget of 1000 ms used up: true; returned within 1100 ms: true
+a peer that answers every request: one attempt of 10 s gets the block: true
+a slow peer: one attempt of 300 ms gets the block: false
+  attempts of 300 ms, each going on from the last: the block got: true, in more than one: true, what was saved only grew: true
+  the shreds are the block's: true; it verifies: true
+saved shreds 0 and 5, the last 319: back 2 shreds, 0 and 5 the same: true, last 319
+  read as another slot's: 0 shreds, last unknown: true
+  cut short in the second shred: 1 shred
+  the first shred filed under the wrong index: 0 shreds
+  not a saved fetch: 0 shreds; nothing: 0
+slot 477367380, 24 fetchers, attempts 0 to 4: 12 13 14 15 16
+  for any slot and 2 to 29 fetchers, one attempt and the next go to different ones, each in range: true
+  one fetcher: 0; none: 0

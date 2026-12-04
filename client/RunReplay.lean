@@ -521,17 +521,32 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
         candidates := keys
         peers := sample
         learned := now
-      let (got, asked) ← RunBlock.fetch port seed pubkey peers slot 0 4000
+      -- what earlier attempts at the slot got, by this fetcher or another: a block that validators are slow
+      -- to serve arrives over several attempts, where each one alone would run out of time
+      let partPath := s!"{blocksDir}/{slot}.part"
+      let (already, knownLast) := RunBlock.unpackPart slot (← Sys.readFile partPath 0x8000000)
+      let mut before : UInt64 := 0
+      for p in already do
+        if p.size != 0 then
+          before := before + 1
+      -- (with the leader known, a shred is kept only if the leader signed its set: one kept from a wrong
+      -- peer would otherwise spoil every later attempt)
+      let leader := LeaderSchedule.leaderAt leaders slot
+      let (got, asked) ← RunBlock.fetchFrom port seed pubkey peers slot 0 4000 already knownLast leader
       peers := asked
       let shreds := got.block
       if shreds.size != 0 then
-        let leader := LeaderSchedule.leaderAt leaders slot
         let r := if leader.size == 32 then Block.verify shreds leader 0 ByteArray.empty ByteArray.empty
           else Block.verify shreds candidates Wire.bad ByteArray.empty ByteArray.empty
         if r.error != "" then
           IO.eprintln s!"leansol replay: slot {slot} as fetched does not verify: {r.error}"
+          Sys.unlink partPath
         else if !(← Sys.writeFileMode path (RunBlock.pack r unknown unknown shreds) 0x1a4) then
           IO.eprintln s!"leansol replay: cannot write {path}"
+        else
+          Sys.unlink partPath
+      else if got.have_ > before || got.last != knownLast then
+        let _ ← Sys.writeFileMode partPath (RunBlock.packPart got) 0x1a4
 
 /-- A process that checks signatures. For every slot number it is sent it reads that block and checks the
 signatures of its share of the transactions (every `workers`-th), and answers with how many did not
@@ -872,6 +887,7 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
   let mut s := from_ + 1
   while s <= c.slot do
     Sys.unlink s!"{blocksDir}/{s}.block"
+    Sys.unlink s!"{blocksDir}/{s}.part"
     s := s + 1
   return saved
 
@@ -2679,6 +2695,8 @@ def main : IO Unit := do
   -- the cluster's newest slot, as the node last said; when each slot's block was last asked for
   let mut tip : UInt64 := 0
   let mut asked : Vector UInt64 4096 := Vector.replicate 4096 0
+  -- how many times each slot was asked for (by slot % 4096): each time another fetcher is asked
+  let mut tries : Vector UInt64 4096 := Vector.replicate 4096 0
   let mut looked : UInt64 := 0
   -- the slot whose state is saved, and when it was
   let mut savedSlot := slot
@@ -2940,7 +2958,11 @@ def main : IO Unit := do
             if (want == missing || (want + 16 <= tip && !(skipped waiting want))) && waitingAt waiting want == Sbpf.notFound
                 && now - asked[want.toNat % 4096]'(by omega) > (if want == missing then 8000 else 30000) then
               asked := asked.set (want.toNat % 4096) now (by omega)
-              let fd := askFetcher[want.toNat % askFetcher.size]'(Nat.mod_lt _ (Nat.pos_of_ne_zero ha))
+              -- (not the same fetcher as last time: one that cannot get the slot would hold it up for good)
+              let attempt := tries[want.toNat % 4096]'(by omega)
+              tries := tries.set (want.toNat % 4096) (attempt + 1) (by omega)
+              let k := RunBlock.fetcherFor want attempt askFetcher.size % askFetcher.size
+              let fd := askFetcher[k]'(Nat.mod_lt _ (Nat.pos_of_ne_zero ha))
               let _ ← Sys.writeFully fd (u64 want)
     else
       -- of the blocks saved for the slots after this one: the one built on it that leads to a block some

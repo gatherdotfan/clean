@@ -194,15 +194,19 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   let mut first := 0
   let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1
   let started ← Sys.nowMs
+  let deadline := started + budgetMs
   let mut round : UInt64 := 0
   let mut turn : UInt64 := 0
   repeat
     let now ← Sys.nowMs
-    if now - started > budgetMs || (last < Shred.maxData && have_ >= wanted.toUInt64) then
+    if now >= deadline || (last < Shred.maxData && have_ >= wanted.toUInt64) then
       break
     -- ask: while the end is unknown, everyone for the highest shred; then, for each missing shred, the next peer in turn
+    -- (each request is signed, which takes a while: no more are sent once the budget is spent)
     if h : last >= Shred.maxData then
       for p in peers do
+        if (← Sys.nowMs) >= deadline then
+          break
         if p.state != 2 || round % 4 == 0 then
           port.send p.ip p.port (Repair.request Repair.highestWindowIndex seed pubkey p.key now nonce slot 0)
           nonce := nonce + 1
@@ -212,6 +216,8 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
       for h2 : i in [first:last + 1] do
         have hi : i < Shred.maxData := by have : i < last + 1 := h2.upper; omega
         if shreds[i].size == 0 && sent < 400 && now - asked[i] >= 200 then
+          if (← Sys.nowMs) >= deadline then
+            break
           asked := asked.set i now
           -- prefer peers that have answered; fall back to the rest
           let mut chosen := peers.size
@@ -233,14 +239,14 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
           else
             break
     round := round + 1
-    -- listen for a while
-    let listenUntil := now + (if last >= Shred.maxData then 300 else 100)
+    -- listen for a while once the requests are out, never past the budget: the fetch as a whole takes no
+    -- longer than it was given (and the clock is read after every datagram, so however many keep coming
+    -- they cannot hold it here). The while is counted from when the sending ended, not from when the round
+    -- began: signing 400 requests can take longer than the 100 ms, and then only one answer was read a round.
+    let listenUntil := min ((← Sys.nowMs) + (if last >= Shred.maxData then 300 else 100)) deadline
     repeat
       let d ← port.recv
-      if d.data.size == 0 then
-        if (← Sys.nowMs) >= listenUntil then
-          break
-      else
+      if d.data.size != 0 then
         let mut who := peers.size
         for h : k in [0:peers.size] do
           let q := peers[k]'h.upper
@@ -268,8 +274,8 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
               if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
                 shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
-        if (← Sys.nowMs) >= listenUntil || (last < Shred.maxData && have_ >= wanted.toUInt64) then
-          break
+      if (← Sys.nowMs) >= listenUntil || (last < Shred.maxData && have_ >= wanted.toUInt64) then
+        break
     for k in [0:peers.size] do
       if h : k < peers.size then
         if (peers[k]'h).state == 0 then
@@ -280,6 +286,52 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
 def fetch (port : Udp.Port) (seed pubkey : ByteArray) (peers : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
     : IO (Fetch × Array Peer) :=
   fetchFrom port seed pubkey peers slot tail budgetMs (Array.emptyWithCapacity 0) Shred.maxData ByteArray.empty
+
+/-- Which of `n` fetchers gets the `attempt`-th request for `slot` (counting from 0): the next one each
+time, so that a slot one fetcher cannot get (its validators slow to serve it, or the fetcher stuck) goes
+to another, which asks other validators, on the retry. -/
+def fetcherFor (slot attempt : UInt64) (n : Nat) : Nat :=
+  if n == 0 then 0 else (slot.toNat % n + attempt.toNat % n) % n
+
+def partMagic : ByteArray := "LSPART01".toUTF8
+
+/-- What a fetch that ran out of time got of a slot, for the next attempt to go on from (by
+`fetchFrom`'s `already` and `knownLast`) rather than start again: a tag, the index of the slot's last
+shred (`Shred.maxData` while unknown), then each shred in hand after its index (4 bytes each). -/
+def packPart (f : Fetch) : ByteArray := Id.run do
+  let mut b := Fast.push32 partMagic (min f.last Shred.maxData).toUInt64
+  for h : i in [0:f.shreds.size] do
+    let p := f.shreds[i]'h.upper
+    if p.size == Shred.dataPayload then
+      b := Fast.push32 b i.toUInt64 ++ p
+  return b
+
+/-- The shreds of `slot` saved by `packPart` (by index, empty where none) and the index of its last shred
+(`Shred.maxData` while unknown); none if `b` is not that. A shred is kept only if it says it is that
+slot's data shred at its index, and the reading stops at the first that does not (two fetchers that
+saved at once could leave a file mixed up). -/
+def unpackPart (slot : UInt64) (b : ByteArray) : Array ByteArray × Nat := Id.run do
+  if b.size < 12 || b.extract 0 8 != partMagic then
+    return (Array.emptyWithCapacity 0, Shred.maxData)
+  let saidLast := (Fast.le32 b 8).toNat
+  let last := if saidLast < Shred.maxData then saidLast else Shred.maxData
+  let mut shreds : Array ByteArray := Array.replicate Shred.maxData ByteArray.empty
+  let mut any := false
+  let mut o := 12
+  while o + 4 + Shred.dataPayload <= b.size do
+    let i := (Fast.le32 b o).toNat
+    let p := b.extract (o + 4) (o + 4 + Shred.dataPayload)
+    let h := Shred.parse p
+    if !(h.ok && h.isData && h.slot == slot && h.index.toNat == i && (last >= Shred.maxData || i <= last)) then
+      break
+    if hi : i < shreds.size then
+      shreds := shreds.set i p hi
+      any := true
+    o := o + 4 + Shred.dataPayload
+  -- (with no shred of the slot in it, nothing in it is believed, the last index either)
+  if !any then
+    return (Array.emptyWithCapacity 0, Shred.maxData)
+  return (shreds, last)
 
 def magic : ByteArray := "LSBLOCK1".toUTF8
 
