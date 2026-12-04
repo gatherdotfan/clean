@@ -257,7 +257,7 @@ def receiptOf (b : ByteArray) (bank : Bank.Bank) : Bank.Receipt := Id.run do
     let at_ := Bank.find accounts a.key
     accounts := if h : at_ < accounts.size then accounts.set at_ a h else accounts.push a
   return ⟨String.fromUTF8! error, Wire.u8 b 0 == 1, fee, units, limit, loaded, Array.emptyWithCapacity 0, ByteArray.empty,
-    { bank with accounts := accounts }, "", Array.emptyWithCapacity 0⟩
+    { bank with accounts := accounts }, "", Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
 
 /-- An answer followed by how long the worker took over the transaction, from its message to the answer
 (microseconds): `receiptOf` reads nothing past the accounts. -/
