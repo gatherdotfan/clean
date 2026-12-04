@@ -1,0 +1,6 @@
+one process saves slot 6's block 300 times: done: true
+  every save succeeded: true
+  every read found one copy whole: true
+two processes save slot 7's block at once, 300 times each: both done: true
+  every save succeeded: true
+  every read found one copy whole: true

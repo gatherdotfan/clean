@@ -546,6 +546,9 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
         if r.error != "" then
           IO.eprintln s!"leansol replay: slot {slot} as fetched does not verify: {r.error}"
           Sys.unlink partPath
+        else if (← Sys.readFile path 8).size != 0 then
+          -- (the node saved it while it was being fetched, or another fetcher did: that copy stays)
+          Sys.unlink partPath
         else if !(← Sys.writeFileMode path (RunBlock.pack r unknown unknown shreds) 0x1a4) then
           IO.eprintln s!"leansol replay: cannot write {path}"
         else
