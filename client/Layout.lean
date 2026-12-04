@@ -273,5 +273,9 @@ def routeShred (sh : Shared) (data : ByteArray) : IO Unit := do
     let ring := sh.toBlocks[h.slot.toNat % sh.toBlocks.size]'(Nat.mod_lt _ (by omega))
     if !(← ring.push 0 (data ++ root)) then
       m.add M.shredsDropped 1
+  else if h.ok ∧ root.size = 32 then
+    -- (a valid shred with no follow tile to take it is dropped, not bad: `Main` refuses to start so)
+    m.add (if h.isData then M.shredsData else M.shredsCode) 1
+    m.add M.shredsDropped 1
   else
     m.add M.shredsBad 1

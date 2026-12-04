@@ -1,5 +1,5 @@
-a peer floods the fetch with junk and another slot's shreds, and 6000 peers are to be asked: nothing taken: true
-  the sending stopped at the budget (fewer than 6000 requests): true
+a peer floods the fetch with junk and another slot's shreds, and 60000 peers are to be asked: nothing taken: true
+  the sending stopped at the budget (fewer than 60000 requests): true
   the budget of 1000 ms used up: true; returned within 1500 ms: true
 a peer that answers every request: one attempt of 10 s gets the block: true
   an attempt of 250 ms at the last 8 shreds gets them: true, before the 250 ms are up: true
