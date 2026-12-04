@@ -55,6 +55,10 @@ jobs:
         run: tests/account_data.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
         run: tests/vote_summary.sh
+      - name: a checkpoint is on the disk before it counts, and one the disk refuses stops the run
+        run: |
+          command -v strace > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace > /dev/null; }
+          tests/checkpoint_durable.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
       - name: leansol tx names each transaction format and shows every balance change, address tables included
