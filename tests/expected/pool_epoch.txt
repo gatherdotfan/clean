@@ -1,0 +1,11 @@
+rank 0 for A, epoch of 4: counted 50, no certificate
+  tally: marks 01000000; kind 1 ranks 01000000 stake 50
+rank 1 for A, epoch of 3: counted 50, no certificate, Pool unchanged: true
+rank 5 for A, epoch of 6: counted 50, no certificate, Pool unchanged: true
+rank 2 to skip, epoch of 6: counted 0, no certificate, Pool unchanged: true
+rank 1 for A, epoch of 4: counted 90, certificate of kind 9
+rank 2 for A, epoch of 4: counted 120, certificate of kind 8
+  tally: marks 01010100; kind 1 ranks 01010100 stake 120
+slot 21, rank 0 for A, epoch of 3: counted 50, no certificate
+  tally: marks 010000; kind 1 ranks 010000 stake 50
+slot 21, rank 1 for A, epoch of 4: counted 50, no certificate, Pool unchanged: true
