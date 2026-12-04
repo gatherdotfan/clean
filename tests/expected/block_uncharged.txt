@@ -1,0 +1,26 @@
+-- without relax_fee_payer_constraint
+a transfer: committed
+a transfer of more than alice has (fails, its fee taken): committed, failed: InstructionError(0, Custom(1))
+a program that does not exist (its fee taken): committed, failed: ProgramAccountNotFound
+a blockhash that is not recent: DEAD: BlockhashNotFound (not committed, so the block is dead)
+a fee payer that does not exist: DEAD: AccountNotFound (not committed, so the block is dead)
+a fee payer that cannot pay: DEAD: InsufficientFundsForFee (not committed, so the block is dead)
+a fee payer a program owns: DEAD: InvalidAccountForFee (not committed, so the block is dead)
+an account named twice: DEAD: AccountLoadedTwice (not committed, so the block is dead)
+a compute budget asked twice: DEAD: DuplicateInstruction(1) (not committed, so the block is dead)
+-- with it
+a transfer: committed
+a transfer of more than alice has (fails, its fee taken): committed, failed: InstructionError(0, Custom(1))
+a program that does not exist (its fee taken): committed, failed: ProgramAccountNotFound
+a blockhash that is not recent: DEAD: BlockhashNotFound (not committed, so the block is dead)
+a fee payer that does not exist: a no-op, committed; it costs 20707 (3000 units, 67108864 bytes loaded, at its limits)
+a fee payer that cannot pay: a no-op, committed; it costs 20707 (3000 units, 67108864 bytes loaded, at its limits)
+a fee payer a program owns: a no-op, committed; it costs 20707 (3000 units, 67108864 bytes loaded, at its limits)
+an account named twice: DEAD: AccountLoadedTwice (not committed, so the block is dead)
+a compute budget asked twice: DEAD: DuplicateInstruction(1) (not committed, so the block is dead)
+a durable nonce's, its fee payer unable to pay, with relax_fee_payer_constraint: InsufficientFundsForFee (not committed, so the block is dead)
+64 accounts: committed
+65 accounts: DEAD: TooManyAccountLocks (65 accounts, at most 64)
+65 accounts, with increase_tx_account_lock_limit: committed
+129 accounts, with increase_tx_account_lock_limit: DEAD: TooManyAccountLocks (129 accounts, at most 128)
+a fee payer's: AccountNotFound:true InvalidAccountForFee:true InsufficientFundsForFee:true InsufficientFundsForRent { account_index: 0 }:true BlockhashNotFound:false AccountLoadedTwice:false AlreadyProcessed:false

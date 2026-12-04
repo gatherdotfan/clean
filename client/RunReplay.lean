@@ -821,8 +821,8 @@ structure Chain where
   owingFrom : Array UInt64
   /-- what each block after the final one, up to this one, changed: the oldest first; none if this is final -/
   layers : Array Held
-  /-- the status cache: of each of the last 151 blocks, oldest first, the transactions processed (charged, as
-  Agave's status cache holds every transaction committed, one with a durable nonce too), two words each as
+  /-- the status cache: of each of the last 151 blocks, oldest first, the transactions processed (charged, or
+  no-ops: Agave's status cache holds every transaction committed, one with a durable nonce too), two words each as
   `Leader.keys` gives them -/
   processed : Array (Array UInt64)
   /-- what the bank registered with its blockhash (`FeeRate.derive`), and the signatures it processed: the
@@ -1739,17 +1739,26 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       stream := stream.add raw
       if stream.bytes >= batchBytes then
         stream ← stream.flush
-    -- (a block received: each transaction charged counts its cost as it ran, as Agave's `check_block_cost_limits`;
-    -- the accounts it writes are all of its own, those it took from tables too, as planned for one a worker ran)
-    if !o.choose && receipt.charged && over == "" then
+    -- (a block received: a transaction Agave cannot commit makes it dead (`Leader.received`); one it commits,
+    -- a no-op too, counts its cost as it ran, as Agave's `check_block_cost_limits`; the accounts it writes are
+    -- all of its own, those it took from tables too, as planned for one a worker ran)
+    let mut noop := false
+    if !o.choose && over == "" then
       let all := if fromWorker then (if hp : t < planned.size then planned[t] else keys) else keys
-      let (next, why) := tracker.add limits (Leader.executedCost tx (min receipt.units receipt.limit) receipt.loaded)
-        (Leader.allocatedBy tx) (Leader.writableKeys tx all)
-      tracker := next
-      if why != "" then
-        over := s!"transaction {t}: {why}"
+      let (dead, isNoop) := Leader.received machine.features known all.size receipt.charged receipt.error
+      noop := isNoop
+      if dead != "" then
+        over := s!"transaction {t}: {dead}"
+      else if receipt.charged || noop then
+        let ran := if noop then receipt.limit else min receipt.units receipt.limit
+        let (next, why) := tracker.add limits (Leader.executedCost tx ran receipt.loaded)
+          (Leader.allocatedBy tx) (Leader.writableKeys tx all)
+        tracker := next
+        if why != "" then
+          over := s!"transaction {t}: {why}"
     if receipt.charged then
       kept := kept.push t
+    if receipt.charged || noop then
       cached := (cached.push pair.1).push pair.2
     if o.timing then
       let now ← Sys.nowUs

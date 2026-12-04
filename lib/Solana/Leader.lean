@@ -421,4 +421,35 @@ def Tracker.add (t0 : Tracker) (l : Limits) (cost allocated : UInt64) (writable 
       t := { t with slots := keyLinkGrowing t.slots t.accounts key, accounts := t.accounts.push key, units := t.units.push cost }
   return (t, "")
 
+/-- The accounts a transaction may lock (Agave's `get_transaction_account_lock_limit`): 128 with
+`increase_tx_account_lock_limit`, else 64. -/
+def lockLimit (features : UInt64) : Nat :=
+  if Features.has features Features.moreAccountLocks then 128 else 64
+
+/-- Whether `error` is one that validating a transaction's fee payer gives (Agave's
+`validate_transaction_fee_payer`): no such account, one that may not pay, too little to pay, or too little
+left to stay rent-exempt. -/
+def feePayerError (error : String) : Bool :=
+  error == "AccountNotFound" || error == "InvalidAccountForFee" || error == "InsufficientFundsForFee"
+    || error == "InsufficientFundsForRent { account_index: 0 }"
+
+/-- What Agave's replay makes of a transaction of a received block, run as `Bank.process` ran it (`charged`,
+`error`): it names `keys` accounts in all (its own, then those it takes from tables) and, if `known`, a recent
+blockhash (else it is a durable nonce's). Returns why the block is dead because of it ("" if it is not), and
+whether it is a no-op.
+* More accounts than a transaction may lock: TooManyAccountLocks, checked of every transaction of an entry
+  before any runs (`blockstore_processor.rs`, `validate_entry_transactions`).
+* Charged (run, or only its fee taken): committed, whatever it did.
+* Not charged, its fee payer unable to pay, it names a recent blockhash, and `relax_fee_payer_constraint` is on
+  (SIMD-0290): a no-op, committed. It changes no account and pays nothing, but its signatures count, it goes in
+  the status cache, and it costs as if it had run its whole compute-unit limit and loaded its whole data limit.
+* Any other not charged (no such blockhash, a nonce that is not valid, a compute budget asked for wrongly, an
+  account named twice, an address table that does not hold, processed before, ...): Agave cannot commit it,
+  `execute_batch` fails with its error, and the block is dead. -/
+def received (features : UInt64) (known : Bool) (keys : Nat) (charged : Bool) (error : String) : String × Bool :=
+  if keys > lockLimit features then (s!"TooManyAccountLocks ({keys} accounts, at most {lockLimit features})", false)
+  else if charged then ("", false)
+  else if Features.has features Features.relaxFeePayer && known && feePayerError error then ("", true)
+  else (s!"{if error == "" then "not processed" else error} (not committed, so the block is dead)", false)
+
 end Leader
