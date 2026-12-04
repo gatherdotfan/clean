@@ -1,6 +1,7 @@
 import Solana.Wire
 import Solana.LtHash
 import Solana.SlotTime
+import Solana.EpochSchedule
 
 /-!
 # Snapshots
@@ -125,6 +126,7 @@ structure Manifest where
   /-- the most recent blockhash -/
   blockhash : ByteArray
   blockHeight : UInt64
+  /-- the slot's epoch, by the bank's epoch schedule -/
   epoch : UInt64
   /-- every lamport in existence -/
   capitalization : UInt64
@@ -257,7 +259,7 @@ def parse (b : ByteArray) : Manifest := Id.run do
   let perYear := Wire.u64 b (o + 32)
   let accountsDataLen := Wire.u64 b (o + 40)
   let slot := Wire.u64 b (o + 48)
-  let epoch := Wire.u64 b (o + 56)
+  -- (o + 56: the epoch field, unused since Agave 4)
   let blockHeight := Wire.u64 b (o + 64)
   let leader := b.extract (o + 72) (o + 104)
   -- (collector fees, fee calculator, fee rate governor 33, collected rent, rent collector 66)
@@ -355,9 +357,11 @@ def parse (b : ByteArray) : Manifest := Id.run do
       o := o + 1
   if o < b.size && Wire.u8 b o == 1 && o + 33 <= b.size then
     blockId := b.extract (o + 1) (o + 33)
-  -- newer manifests leave the epoch field unused: it follows from the slot
-  let counted := if slotsPerEpoch != 0 && slot >= firstNormalSlot then firstNormalEpoch + (slot - firstNormalSlot) / slotsPerEpoch else epoch
-  return ⟨"", slot, parentSlot, hash, parentHash, blockhash, blockHeight, (if epoch == 0 then counted else epoch), capitalization, accountsDataLen, transactionCount,
+  -- The epoch follows from the slot and the bank's epoch schedule, warm-up epochs included: Agave loads a
+  -- snapshot's bank that way (`fields.epoch_schedule.get_epoch(slot)`), and 4.x writes 0 in the old epoch
+  -- field (`unused_epoch`), which is therefore not read.
+  let epoch := EpochSchedule.Schedule.epochOf ⟨slotsPerEpoch, firstNormalEpoch, firstNormalSlot⟩ slot
+  return ⟨"", slot, parentSlot, hash, parentHash, blockhash, blockHeight, epoch, capitalization, accountsDataLen, transactionCount,
     signatureCount, tickHeight, ticksPerSlot, hashesPerTick, lamportsPerSignature, slotsPerEpoch, leaderScheduleOffset, warmup,
     firstNormalEpoch, firstNormalSlot, leader, blockhashes, queue, lastHashIndex, voteCount, delegations, epochStakes, ltHash, blockId, inflation, stakeKeys,
     nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩], governor, 0⟩

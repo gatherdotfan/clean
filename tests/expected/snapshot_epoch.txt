@@ -1,0 +1,4 @@
+slot 444 · epoch 3 · epochs of 8192 slots from 8160 (epoch 8), warm-up true
+  stakes recorded for its epoch: true
+slot 4632 · epoch 7 · epochs of 8192 slots from 8160 (epoch 8), warm-up true
+  stakes recorded for its epoch: true
