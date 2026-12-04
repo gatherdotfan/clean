@@ -219,6 +219,21 @@ def budget (rs : Array SlotTime.Regime) (from_ : UInt64) (inflation : ByteArray)
   let length := Double.div (Double.ofU64 (schedule.length epoch)) (SlotTime.perYearAt rs first)
   Double.toU64 (Double.mul (Double.mul rate (Double.ofU64 supply)) length)
 
+/-- How many stake rewards one block pays (Agave's `partitioned_epoch_rewards_stake_account_stores_per_block`,
+of the slot params in force at the epoch's first block, `runtime/src/slot_params.rs`). In the regime a run
+starts in (from slot 0), Agave's baseline, 4,096 whatever the genesis's slot length: the baseline takes the
+bank's own setting, `MAX_PARTITIONED_REWARDS_PER_BLOCK`, not the genesis's. A slot-time reduction never takes
+effect at slot 0 (only from the first slot of an epoch after the one it was turned on in), so every later
+regime is one of the reductions, and pays by its length: 3,584 at 350 ms, 3,072 at 300, 2,560 at 250 and
+2,048 at 200. -/
+def rewardsPerBlock (regime : SlotTime.Regime) : UInt64 :=
+  if regime.from_ == 0 then 4096
+  else if regime.ns == 350000000 then 3584
+  else if regime.ns == 300000000 then 3072
+  else if regime.ns == 250000000 then 2560
+  else if regime.ns == 200000000 then 2048
+  else 4096
+
 /-- How many blocks pay an epoch's `rewards` stake rewards, `perBlock` to a block (Agave's
 `get_reward_distribution_num_blocks`): one in a warm-up epoch; otherwise as many as they need, at least one
 and no more than a tenth of a normal epoch's slots (at least one). -/
