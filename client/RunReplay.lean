@@ -573,7 +573,7 @@ accounts as it leaves them; the supply; the stake rewards that the following blo
 the stake account, its reward, and the stake and credits it then has), grouped by block, and where each
 block's begin; and the stakes of the epoch after this one. -/
 def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
-    (blockhash : ByteArray) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+    (blockhash : ByteArray) (perBlock : UInt64) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
   let ended := epoch - 1
   let oldHistory ← world.get Sbpf.stakeHistorySysvar
   -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
@@ -711,11 +711,13 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   writes := writes.push ashes
   -- the rewards about to be paid, on record: from which block on, over how many, and how much of the
   -- budget of the epoch that ended has gone out
-  -- (2048 rewards to a block, in one block at least and in no more than a tenth of a normal epoch's; in one
-  -- block in a warm-up epoch: `Epoch.rewardBlocks`. That is never more than the rewards need, plus one: the
-  -- `min` changes nothing, and only tells the prover how few blocks it is)
-  let blocks := (Epoch.rewardBlocks (scheduleOf manifest) epoch (rows.size / 56).toUInt64 2048).toNat
-  let partitions := min blocks ((rows.size / 56 + 2047) / 2048 + 1)
+  -- (`perBlock` rewards to a block, as many as the slot time of the epoch's first block allows (`Epoch.rewardsPerBlock`),
+  -- in one block at least and in no more than a tenth of a normal epoch's; in one block in a warm-up epoch:
+  -- `Epoch.rewardBlocks`. That is never more than the rewards need, plus one: the `min` changes nothing, and
+  -- only tells the prover how few blocks it is)
+  let each := max perBlock.toNat 1
+  let blocks := (Epoch.rewardBlocks (scheduleOf manifest) epoch (rows.size / 56).toUInt64 perBlock).toNat
+  let partitions := min blocks ((rows.size / 56 + each - 1) / each + 1)
   let oldRewards ← world.get Sbpf.epochRewardsSysvar
   let oldBudget ← world.get voteRewardAccount
   let mut record := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 81) (height + 1)) partitions.toUInt64 ++ blockhash
@@ -1457,7 +1459,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
   let mut opening : Array Sbpf.Account := Array.emptyWithCapacity 2
   if turning then
-    let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest (Epoch.distinct (world.allStakeKeys manifest)) epoch supply height latest
+    -- (the stake rewards a block pays: by the slot params of this, the epoch's first block, the slot-time
+    -- features just turned on included, as Agave sets them before it counts the blocks)
+    let perBlock := Epoch.rewardsPerBlock (SlotTime.at_ manifest.regimes slot)
+    let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest (Epoch.distinct (world.allStakeKeys manifest)) epoch supply height latest perBlock
     opening := writes
     supply := supplyNow
     owing := rows
