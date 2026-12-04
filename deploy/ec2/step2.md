@@ -32,6 +32,11 @@ tmux new -s follow                    # so a dropped SSH does not stop it
 deploy/ec2/step2-follow.sh run        # node, executor, and a sample line every minute
 ```
 
+`FETCHERS=96 deploy/ec2/step2-follow.sh run` sets how many processes fetch the blocks the node missed
+(`--fetchers`; unset, the executor's default of 24). Those fetches bound how fast the executor can catch
+up: on 2026-12-04, 24 fetchers back-filled 0.6–1.5 blocks a second, below mainnet's 4.66 slots a second,
+and 96 kept it above that.
+
 What it starts, as [`deploy/leansol.service`](../leansol.service) and
 [`deploy/leansol-replay.service`](../leansol-replay.service) do:
 
@@ -53,7 +58,7 @@ Logs: `/var/lib/leansol/step2/{node,replay,watch}.log`.
 |---|---|---|
 | Bank hashes | `replay.log`: `slot N: K blocks executed, every bank hash matching ...` | the line keeps coming. That is the comparison with Agave: each block's footer states the bank hash Agave's validators computed, and a final block whose hash differs stops the executor. |
 | A leader's bad block | `replay.log`: `its bank hash is not the one its footer states, so it is not built on` | rare, and not a stop. If the chain later makes that block final, the executor stops: then the client is wrong. |
-| Replay lag | `... N slots behind` in `replay.log`, and in `watch.log` | falls over the hours. From a snapshot it starts tens of thousands of slots behind, because the snapshot is hours old. The README measured about 120 ms a block with `--workers 8`, against 400 ms a slot, so it should gain about 2 slots a second. Expect hours to catch up. If the lag rises steadily, the executor is too slow on this machine: record `ms a block` and stop. |
+| Replay lag | `... N slots behind` in `replay.log`, and in `watch.log` | falls, if the executor is faster than the chain. From a snapshot it starts tens of thousands of slots behind, because the snapshot is hours old. Do not assume 400 ms a slot: on 2026-12-04 mainnet made 4.66 slots a second (about 215 ms a slot), and on an i4i.8xlarge with `--workers 8` and 96 fetchers the executor took 85–250 ms a block when the block was on hand, 4.3 blocks a second at best. That is slower than the chain, so the lag grew (from 20,433 to 26,353 slots in about 45 min) and the tip was never reached. To catch up the executor needs well under 215 ms a block on average, waits for fetches included. If the lag rises steadily, the executor is too slow on this machine: record `ms a block` and stop. |
 | Blocks received | `leansol_blocks_verified_total`, `leansol_blocks_invalid_total`, `leansol_slots_repaired_total` | verified rises about 2.5 a second. Invalid stays near 0. |
 | Signatures | `leansol_signatures_bad_total` | stays near 0. |
 | CPU | `top`, `mpstat -P ALL 60` | the node takes about 6 cores, the executor 1 plus its workers. |
@@ -100,8 +105,13 @@ Stop it by hand too if any of these happens:
 ## Stop
 
 ```sh
-deploy/ec2/step2-follow.sh stop      # SIGTERM to both. The executor saves its state as it stops.
+deploy/ec2/step2-follow.sh stop      # ends the watcher, then SIGTERM to both. The executor saves its state as it stops.
 ```
+
+One watcher at a time: `run` and `watch` refuse to start while another watcher is alive
+(its pid is in `/var/lib/leansol/step2/watch.pid`). `stop` ends the watcher at once, without waiting
+out the sample interval; the watcher stops the node and executor it found running when it started,
+never those of a later `run`, and `stop` then ends anything still running.
 
 Then copy off `/var/lib/leansol/step2/` and the step 1 results, and stop or terminate the instance.
 Instance store is erased on stop, including the 210 GB state, and the next run loads a snapshot again.
