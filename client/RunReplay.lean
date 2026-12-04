@@ -2863,6 +2863,11 @@ def main : IO Unit := do
   if wrong != "" then
     fail s!"{livePath} {wrong}: not going on from it"
     return
+  -- (a state saved on this store is of its snapshot's slot or later: one of before was saved on another
+  -- snapshot, which one loaded since has replaced)
+  if resumed && Wire.u64 saved 8 < manifest.slot then
+    fail s!"{livePath}/bank.bin is of slot {Wire.u64 saved 8}, before the snapshot of slot {manifest.slot} the store holds: it was saved on another snapshot; not going on from it"
+    return
   let current := resumed && saved.extract 0 8 == Resume.bankMagic
   -- (the log of changes: the one --live keeps, or a new one, over that one if resuming; with --live and nothing
   -- saved, a new one only where there is none, or an empty one)
