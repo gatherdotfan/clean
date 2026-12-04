@@ -31,6 +31,8 @@ jobs:
           ./build/leansol account TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA --accounts build/state | grep -q 'lamports     1141440'
       - name: a snapshot loads the same with its unpacking in a process of its own and in one process
         run: tests/snapshot_load.sh
+      - name: replay --live with workers writes its report of program time without --votes
+        run: tests/programs_report.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
       - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
