@@ -500,9 +500,9 @@ def storedData (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) (ke
   if shard.failed then
     shard.release
     return ByteArray.empty
-  let (_, loc) ← shard.locate ByteArray.empty key 0
+  let (entry, loc) ← shard.locate ByteArray.empty key 0
   let mut data := ByteArray.empty
-  if loc != Accounts.none_ then
+  if entry != 0 && loc != Accounts.none_ then
     let r ← shard.recordAt ByteArray.empty loc
     let d := Accounts.recData r
     if r.size >= Accounts.headerSize && d.size == Accounts.recDataLen r && Accounts.recLamports r != 0 then
@@ -1277,11 +1277,15 @@ def account : IO Unit := do
   let shard ← Accounts.Shard.openRead dir id seed
   if shard.failed then
     fail s!"cannot open shard {id} of {dir}"
-  let (_, loc) ← shard.locate ByteArray.empty key 0
+  let (entry, loc) ← shard.locate ByteArray.empty key 0
+  if entry == 0 then
+    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
   if loc == Accounts.none_ then
     IO.println s!"{address}: no such account at slot {RunBlock.jsonField state "slot" 0}"
     Sys.exit 1
   let r ← shard.recordAt ByteArray.empty loc
+  if r.size == 0 then
+    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
   let data := Accounts.recData r
   let dataLen := Accounts.recDataLen r
   if r.size < Accounts.headerSize || data.size != dataLen then

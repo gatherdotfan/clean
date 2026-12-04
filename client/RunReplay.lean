@@ -192,19 +192,31 @@ def World.recent (w : World) (key : ByteArray) : Option Sbpf.Account := Id.run d
     return some w.held.accounts[at_]
   return none
 
+/-- Stops: the store cannot be read where its index says a record is. That is neither an account that is not
+there nor one an older log or the snapshot has: going on with either would run the block on a wrong state. -/
+def unreadable (s : Accounts.Shard) (loc : UInt64) : IO Unit := do
+  fail s!"the accounts store cannot be read: {← s.fault ByteArray.empty loc}"
+
 /-- The account at `key` as a log has it, or else as the snapshot does. -/
 def World.stored (w : World) (key : ByteArray) : IO Sbpf.Account := do
   for overlay in w.overlays do
-    let (_, loc) ← overlay.locate ByteArray.empty key 0
+    -- (`locate` that cannot read the log gives an entry of 0, and where the record is)
+    let (entry, loc) ← overlay.locate ByteArray.empty key 0
     if loc != Accounts.none_ then
-      return ofRecord (← overlay.recordAt ByteArray.empty loc)
+      let r ← overlay.recordAt ByteArray.empty loc
+      if entry == 0 || r.size == 0 then
+        unreadable overlay loc
+      return ofRecord r
   let id := Accounts.shardOf key 0 w.shards.size
   if h : id < w.shards.size then
     let shard := w.shards[id]
-    let (_, found) ← shard.locate ByteArray.empty key 0
+    let (entry, found) ← shard.locate ByteArray.empty key 0
     if found == Accounts.none_ then
       return absent key
-    return ofRecord (← shard.recordAt ByteArray.empty found)
+    let r ← shard.recordAt ByteArray.empty found
+    if entry == 0 || r.size == 0 then
+      unreadable shard found
+    return ofRecord r
   else
     return absent key
 

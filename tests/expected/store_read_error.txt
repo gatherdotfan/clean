@@ -1,0 +1,9 @@
+whole: A: 200 lamports, 300 bytes of data
+whole: B, in no log and not in the snapshot: 0 lamports, 0 bytes of data
+log of changes cut to nothing: A: refused (the store could not be read)
+log of changes cut inside A's data: A: refused (the store could not be read)
+log of changes unreadable (EISDIR): A: refused (the store could not be read)
+snapshot's store cut to nothing: A: refused (the store could not be read)
+snapshot's store cut inside A's data: A: refused (the store could not be read)
+pread64 made to fail with EIO: true
+every read EIO: A: refused (the store could not be read)
