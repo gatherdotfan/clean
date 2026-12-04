@@ -44,8 +44,11 @@ def read (what : String) (epoch : UInt64) : IO Unit := do
     | some s => s!"epoch {s.epoch}, {s.voters.size} validators, total {s.total}"
     | none => "none (the epoch has not turned)"}"
 
+/-- Epochs of 100 slots from slot 0, so that epoch 6 is slots 600 to 699. -/
+def hundred : EpochSchedule.Schedule := ⟨100, 0, 0⟩
+
 def extended (what : String) (t : ByteArray) : IO Unit := do
-  let (out, wrong) ← LeaderSchedule.extend t dir 0
+  let (out, wrong) ← LeaderSchedule.extend hundred t dir 0
   let (low, high) := LeaderSchedule.covers out
   IO.println s!"{what}: slots {low} to {high - 1}{if wrong != "" then s!", then not known: {wrong}" else ""}"
 
