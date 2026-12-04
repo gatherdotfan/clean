@@ -24,6 +24,9 @@ Proven of `Voter`'s code here:
 * `held` (`voter_held`): a vote to notarize is for a block the node was given;
 * `chain` (`voter_chain`): a vote to notarize past a window's first slot follows, no later, the node's
   own vote for the block's parent in the slot before (`tryNotarize`'s guard);
+* `enter` (`voter_enter`): a vote to notarize in a window's first slot is cast with a parent ready for it
+  (Definition 15), or with a block final at or before the slot and the slots from it certified skipped
+  (`tryNotarize`'s guard, `ReadyAt`);
 * `nf` (`voter_nf`): a notar-fallback vote follows the node's own vote in the slot, not for that block;
 * `final` (`voter_tryFinal`): holding a notarization certificate for the block it voted for, with no skip or
   fallback vote in the slot, it has voted to finalize the slot, or its root has passed the slot (`RootPast`,
@@ -44,7 +47,9 @@ Proven of `Voter`'s code here:
   at the root's slot, by the node's single vote to notarize there).
 
 `voter_thonest` puts them together: `THonest` holds of a correct node running `Voter`, given `one` and
-`produce`. `voter_theorem2` is then Theorem 2 for a network of `Voter`s.
+`produce`. `voter_theorem2` is then Theorem 2 for a network of `Voter`s, by `theorem2_live`: that some correct
+node finds a parent ready for the window comes from the layer-1 rules `Voter` keeps (`voter_lcorrect`, up to
+the last slot `Voter` can name, so the window's first slot must be one).
 
 Not proven here: `one` and `produce`, the leader's, not `Voter`'s.
 
@@ -346,6 +351,70 @@ theorem voter_chain {n : N} (hids : (R n).Ids) (hv : X.votes n = votesOf (R n) (
   refine ⟨τ n i, hiu, ?_⟩
   rw [← kid, hpar, ← ks, e2]
   simpa using hvp
+
+/-- **A vote to notarize in a window's first slot is cast with the window found ready** (`THonest.enter`):
+`tryNotarize`'s guard (`NotarOk`) asks there for a parent ready by Definition 15, or for a block final at or
+before the slot with the slots from it certified skipped (`ByFinal`), in what the rules were told by then. -/
+theorem voter_enter (hF : (liveOf X R τ obs).Fair) {n : N} (hids : (R n).Ids) (hτ : Mono (τ n))
+    (hs : Slots X (R n)) (hv : X.votes n = votesOf (R n) (τ n))
+    (hg : X.slotOf X.genesis = (R n).r0.slot.toNat) (hg0 : X.genesis = (R n).r0.id)
+    (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1)) :
+    ∀ k h u, (Vote.notar k h, u) ∈ X.votes n → X.first k = true →
+      (∃ p, (liveOf X R τ obs).ReadyH n u k p) ∨
+        ∃ b, (liveOf X R τ obs).FinH n u b ∧ X.slotOf b ≤ k ∧
+          ∀ i, X.slotOf b ≤ i → i < k → (liveOf X R τ obs).held n u (.skip i) := by
+  intro k h u hm hf
+  rw [hv] at hm
+  obtain ⟨i, a, ha, ho, hiu⟩ := hm
+  obtain ⟨k1, ks, _⟩ := ofAct_notar ho
+  obtain ⟨i', hi', _, _, _, hok⟩ := (R n).act_ok hids ha
+  obtain ⟨_, p, _, hcase⟩ := hok.notar k1
+  have hop : opens a.slot := by
+    rw [opens_iff]
+    have := hfirst k
+    rw [hf, ← ks] at this
+    exact of_decide_eq_true this.symm
+  have hiu' : τ n i' ≤ u := Nat.le_trans (hτ _ _ hi') hiu
+  rcases hcase with ⟨_, hr⟩ | ⟨hno, _⟩
+  · rcases hr with ⟨hpc, hplt, hsk⟩ | ⟨b, hbf, _, hbl, hsk⟩
+    · -- by Definition 15
+      left
+      have hpsl : X.slotOf p.id = p.slot.toNat := by
+        rcases hpc with hc | e
+        · rcases hc with hc | hc | hc
+          · exact hs _ 8 _ _ hc (Or.inl rfl)
+          · exact hs _ 9 _ _ hc (Or.inr (Or.inl rfl))
+          · exact hs _ 10 _ _ hc (Or.inr (Or.inr rfl))
+        · rw [e, ← hg0]; exact hg
+      refine ⟨p.id, ?_, ?_, ?_⟩
+      · rcases hpc with hc | e
+        · right
+          rw [hpsl]
+          rcases hc with hc | hc | hc
+          · exact Or.inr (Or.inr ⟨i', hiu', p.slot, hc, rfl⟩)
+          · exact Or.inl ⟨i', hiu', p.slot, hc, rfl⟩
+          · exact Or.inr (Or.inl ⟨i', hiu', p.slot, hc, rfl⟩)
+        · left; rw [e]; exact hg0.symm
+      · rw [hpsl, ← ks]; exact UInt64.lt_iff_toNat_lt.mp hplt
+      · intro x h1 h2
+        rw [hpsl] at h1
+        rw [← ks] at h2
+        have ex : (UInt64.ofNat x).toNat = x := toNat_ofNat_lt (by have := a.slot.toNat_lt; omega)
+        obtain ⟨id, h11⟩ := hsk (UInt64.ofNat x) (UInt64.lt_iff_toNat_lt.mpr (by rw [ex]; exact h1))
+          (UInt64.lt_iff_toNat_lt.mpr (by rw [ex]; exact h2))
+        exact ⟨i', hiu', UInt64.ofNat x, id, h11, ex⟩
+    · -- by a final block held here
+      right
+      obtain ⟨hfb, eb⟩ := fin_of (τ := τ) (obs := obs) hs hbf
+      refine ⟨b.id, Live.FinH.mono hF hfb hiu', by rw [eb, ← ks]; exact UInt64.le_iff_toNat_le.mp hbl,
+        fun x h1 h2 => ?_⟩
+      rw [eb] at h1
+      rw [← ks] at h2
+      have ex : (UInt64.ofNat x).toNat = x := toNat_ofNat_lt (by have := a.slot.toNat_lt; omega)
+      obtain ⟨id, h11⟩ := hsk (UInt64.ofNat x) (UInt64.le_iff_toNat_le.mpr (by rw [ex]; exact h1))
+        (UInt64.lt_iff_toNat_lt.mpr (by rw [ex]; exact h2))
+      exact ⟨i', hiu', UInt64.ofNat x, id, h11, ex⟩
+  · exact (hno hop).elim
 
 /-- **A deadline is set only for a window found ready** (`THonest.arm`): at its first slot by Definition 15,
 at the slot of a block final at the node, or just after the block the node started from. -/
@@ -988,6 +1057,7 @@ theorem voter_thonest (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fai
   notar := voter_notar hA hC hF hfirst hn cn e
   chain := voter_chain e.ids e.votes e.blocks hfirst
   held := voter_held e.ids e.mono e.votes
+  enter := voter_enter hF e.ids e.mono e.slots e.votes e.gslot e.genesis hfirst
   skip := voter_skip hF hfirst e te
   nf := voter_nf e.ids e.votes
   final := voter_tryFinal e.ids e.slots e.votes e.gslot
@@ -1015,12 +1085,12 @@ theorem voter_theorem2 (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fa
     (hgst : ∀ v ∈ X.nodes, X.correct v = true → ∀ k0 k r, X.wstart k = s →
       (tliveOf X R τ obs leader sent blk).armed v k0 k r → GST ≤ r)
     (hrotor : ∀ k, X.wstart k = s → (tliveOf X R τ obs leader sent blk).Rotor Δ GST k)
-    (hreach : ∃ v ∈ X.nodes, X.correct v = true ∧ ∃ t p, (liveOf X R τ obs).ReadyH v t s p) :
+    (hsB : s ≤ 18446744073709551615) :
     ∀ k, X.wstart k = s → ∀ w ∈ X.nodes, X.correct w = true →
       ∃ t b, (liveOf X R τ obs).FinH w t b ∧ X.Desc (blk k) b :=
-  TLive.theorem2 hA hC hF hT
+  TLive.theorem2_live hA hC hF hT
     (fun v hv cv => voter_thonest hA hC hF hfirst hv cv (hE v hv cv) (hTE v hv cv)
-      (hone v hv cv) (hprod v hv cv)) hΔ hs hgen hℓ cℓ hlead hgst hrotor hreach
+      (hone v hv cv) (hprod v hv cv)) hΔ (voter_lcorrect hA hC hF hfirst hE) hs hgen hsB hℓ cℓ hlead hgst hrotor
 
 end
 
