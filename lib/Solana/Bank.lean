@@ -83,6 +83,9 @@ structure Receipt where
   why : String
   /-- every instruction that ran, calls between programs included, in order -/
   frames : Array Sbpf.Frame
+  /-- the accounts the transaction named, in order: the message's own keys, then those it took from address
+  tables (empty if it was refused before they were read) -/
+  keys : Array ByteArray
 
 def u64 (v : UInt64) : ByteArray := Wire.putU64 (ByteArray.emptyWithCapacity 8) v
 
@@ -457,7 +460,7 @@ def verifySecp256k1 (datas : Array ByteArray) (current : Nat) : UInt64 := Id.run
 -- ---------------------------------------------------------------- processing
 
 def refuse (bank : Bank) (why : String) : Receipt :=
-  ⟨why, false, 0, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0⟩
+  ⟨why, false, 0, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
 
 /-- Is this one of the programs that are part of the runtime and given a smaller default compute
 budget than programs that run as bytecode? (The vote program was one until it began checking BLS proofs.) -/
@@ -664,15 +667,15 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   let bank := bank.withPrograms keys false
   let payer := bank.get (keyAt keys 0)
   if payer.lamports == 0 then
-    return ⟨"AccountNotFound", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0⟩
+    return ⟨"AccountNotFound", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, keys⟩
   -- the payer is a wallet, or a nonce account, which must keep enough to stay alive
   let payerIsNonce := payer.data.size == 80 && Sbpf.nonceKind payer.data == 2
   if payer.owner != Sbpf.systemProgram || (payer.data.size != 0 && !payerIsNonce) then
-    return ⟨"InvalidAccountForFee", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0⟩
+    return ⟨"InvalidAccountForFee", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, keys⟩
   if payer.lamports < fee || (payerIsNonce && payer.lamports - fee < minimumBalance bank 80) then
-    return ⟨"InsufficientFundsForFee", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0⟩
+    return ⟨"InsufficientFundsForFee", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, keys⟩
   if !(rentAllowed bank payer.lamports payer.data.size (payer.lamports - fee) payer.data.size) then
-    return ⟨"InsufficientFundsForRent { account_index: 0 }", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0⟩
+    return ⟨"InsufficientFundsForRent { account_index: 0 }", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, keys⟩
   -- From here on the fee is paid, whatever happens. First, what the transaction loads must fit in what it
   -- allowed itself: 8248 bytes for every address table, then for every account that exists 64 bytes and
   -- its data; a program whose code is kept in a second account is charged for that one too (once, and
@@ -815,6 +818,6 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
     after := { after with machine := { m with programs := programs } }
   -- for whoever is looking into a failure: how the machine stopped, in its own words
   let why := if error == "" then "" else s!"status {st.status}, r0 {st.r0}: {st.detail}"
-  return ⟨error, true, fee, st.units, limit, min loaded loadedLimit, st.logs, st.returnData, after, why, st.trace⟩
+  return ⟨error, true, fee, st.units, limit, min loaded loadedLimit, st.logs, st.returnData, after, why, st.trace, keys⟩
 
 end Bank
