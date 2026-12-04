@@ -131,6 +131,14 @@ def NotarEv (v : N) (u k : Nat) (h : H) : Prop :=
     (V.toLive.Seen v u 2 (· = .notar k h) ∨
       (V.toLive.Seen v u 3 (fun x => x = .notar k h ∨ x = .skip k) ∧ V.toLive.Seen v u 1 (· = .notar k h)))
 
+/-- By time `t`, `v` has moved past slot `k`: `k` is at or below the genesis block's slot, or `v` holds final, by
+`t`, a block of slot `k` or later whose slot it voted in by `t`. A correct node takes such a block as its
+root, and from then on ignores what comes for slots at or below it (Agave's votor does the same: blocks
+and certificates at or below the root are dropped), so `tryNotar` and `tryFinal` are not owed there. -/
+def RootPast (v : N) (t k : Nat) : Prop :=
+  k ≤ X.slotOf X.genesis ∨ ∃ b t', t' ≤ t ∧ k ≤ X.slotOf b ∧ V.toLive.FinH v t' b ∧
+    ∃ x u, (x, u) ∈ X.votes v ∧ u ≤ t ∧ x.initial = true ∧ x.slot = X.slotOf b
+
 /-- Rotor succeeds for slot `k`: a block its leader sent at `u` reaches every correct node by
 `max u GST + Δ`. -/
 def Rotor (Δ GST k : Nat) : Prop :=
@@ -152,14 +160,15 @@ structure THonest (Δt Δb : Nat) (v : N) : Prop where
   notar : ∀ k t h, V.block v k t h →
     ((X.first k = true ∧ V.toLive.ReadyH v t k (X.parent h)) ∨
       (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes v)) →
-    ∃ x u, (x, u) ∈ X.votes v ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k
+    (∃ x u, (x, u) ∈ X.votes v ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k) ∨ V.RootPast v t k
   held : ∀ k h u, (Vote.notar k h, u) ∈ X.votes v → ∃ t, t ≤ u ∧ V.block v k t h
   skip : ∀ k u, (Vote.skip k, u) ∈ X.votes v → ∃ k', X.wstart k' = X.wstart k ∧
     ((∃ T, V.TO Δt Δb v k' T ∧ T ≤ u ∧ ¬ Live.VotedBy (X := X) v k' T) ∨ V.SkipEv v u k' ∨ ∃ h, V.NotarEv v u k' h)
   nf : ∀ k h u, (Vote.notarFallback k h, u) ∈ X.votes v →
     ∃ x u', (x, u') ∈ X.votes v ∧ u' ≤ u ∧ x.initial = true ∧ x.slot = k ∧ x ≠ .notar k h
   final : ∀ k h t, V.held v t (.notar k h) → (∃ u, u ≤ t ∧ (Vote.notar k h, u) ∈ X.votes v) →
-    (∀ x u, (x, u) ∈ X.votes v → u ≤ t → x.slot = k → x.bad = false) → ∃ u, (Vote.final k, u) ∈ X.votes v
+    (∀ x u, (x, u) ∈ X.votes v → u ≤ t → x.slot = k → x.bad = false) →
+    (∃ u, (Vote.final k, u) ∈ X.votes v) ∨ V.RootPast v t k
   one : ∀ k u h, V.leader k = v → V.sent k u h → h = V.blk k
   produce : ∀ s r, X.first s = true → V.leader s = v → V.FirstAt v r s →
     V.toLive.ReadyH v r s (X.parent (V.blk s)) ∧
@@ -213,9 +222,22 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
     (hlead : ∀ k, X.wstart k = s → V.leader k = V.leader s)
     (hgst : ∀ v ∈ X.nodes, X.correct v = true → ∀ k0 k r, X.wstart k = s → V.armed v k0 k r → GST ≤ r)
     (hrotor : ∀ k, X.wstart k = s → V.Rotor Δ GST k)
-    (hreach : ∃ v ∈ X.nodes, X.correct v = true ∧ ∃ t p, V.toLive.ReadyH v t s p) :
+    (hreach : ∃ v ∈ X.nodes, X.correct v = true ∧ ∃ t p, V.toLive.ReadyH v t s p)
+    (hroot : ∀ v ∈ X.nodes, X.correct v = true → ∀ k t, X.wstart k = s → V.RootPast v t k →
+      ∃ u, u ≤ t ∧ (Vote.final k, u) ∈ X.votes v) :
     ∀ k, X.wstart k = s → ∀ w ∈ X.nodes, X.correct w = true → ∃ t, V.toLive.FinH w t (V.blk k) := by
   classical
+  -- `tryNotar` at once, in the window: a node whose root passed the slot voted to finalize it, so voted in it
+  have notar : ∀ v ∈ X.nodes, X.correct v = true → ∀ k t h, X.wstart k = s → V.block v k t h →
+      ((X.first k = true ∧ V.toLive.ReadyH v t k (X.parent h)) ∨
+        (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes v)) →
+      ∃ x u, (x, u) ∈ X.votes v ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k := by
+    intro v hv cv k t h hk hb hc
+    rcases (hH v hv cv).notar k t h hb hc with h1 | hr
+    · exact h1
+    · obtain ⟨u, hu, hf⟩ := hroot v hv cv k t hk hr
+      obtain ⟨h', u', hu', hx, _⟩ := (hC v hv cv).final k u hf
+      exact ⟨.notar k h', u', hx, by omega, rfl, rfl⟩
   -- the first time the leader finds a parent ready for `s`
   obtain ⟨v0, hv0, cv0, t0, p0, hp0⟩ := hreach
   obtain ⟨rl, ⟨pl, hpl⟩, hmin⟩ := least (fun r => ∃ p, V.toLive.ReadyH (V.leader s) r s p) _
@@ -326,7 +348,7 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
         have : max rl GST ≤ max (rl + (0 + 1) * Δb) GST :=
           Nat.max_le.mpr ⟨Nat.le_trans (Nat.le_add_right _ _) (Nat.le_max_left _ _), Nat.le_max_right _ _⟩
         omega
-      exact settle M hM _ _ v hv cv hw ht ((hH v hv cv).notar _ _ _ (arrive 0 hw v hv cv) (Or.inl ⟨hs, hr⟩))
+      exact settle M hM _ _ v hv cv hw ht (notar v hv cv _ _ _ hw (arrive 0 hw v hv cv) (Or.inl ⟨hs, hr⟩))
     | succ j ih =>
       intro hw ht v hv cv
       have hk1 : X.wstart (s + j) = s := by
@@ -344,7 +366,7 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
       have hp : X.parent (V.blk (s + (j + 1))) = V.blk (s + j) := by
         have := hpar' (by omega)
         rwa [show s + (j + 1) - 1 = s + j by omega] at this
-      refine settle M hM _ _ v hv cv hw ht ((hH v hv cv).notar _ _ _ (arrive (j + 1) hw v hv cv)
+      refine settle M hM _ _ v hv cv hw ht (notar v hv cv _ _ _ hw (arrive (j + 1) hw v hv cv)
         (Or.inr ⟨hf, u0, by omega, ?_⟩))
       rw [hp, show s + (j + 1) - 1 = s + j by omega]
       exact hx0
@@ -430,10 +452,12 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
     intro n hn cn
     obtain ⟨t1, ht1⟩ := hnot n hn cn
     obtain ⟨u, hx⟩ := voted j hk n hn cn
-    obtain ⟨u2, hf⟩ := (hH n hn cn).final (s + j) (V.blk (s + j)) (max t1 u)
+    rcases (hH n hn cn).final (s + j) (V.blk (s + j)) (max t1 u)
       (hF.hmono _ _ _ _ ht1 (Nat.le_max_left _ _)) ⟨u, Nat.le_max_right _ _, hx⟩
-      (fun x u' hx' _ hsl => clean n hn cn x u' hx' hsl)
-    exact ⟨_, u2, hf, rfl⟩
+      (fun x u' hx' _ hsl => clean n hn cn x u' hx' hsl) with ⟨u2, hf⟩ | hr
+    · exact ⟨_, u2, hf, rfl⟩
+    · obtain ⟨u2, _, hf⟩ := hroot n hn cn (s + j) _ hk hr
+      exact ⟨_, u2, hf, rfl⟩
   -- and the finalization certificate forms at every correct node
   obtain ⟨t2, ht2⟩ := Live.all_held (c := .final (s + j)) hA hF rfl hfin w hw cw
   obtain ⟨t1, ht1⟩ := hnot w hw cw
@@ -612,7 +636,7 @@ theorem honest : ∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 
     arm := fun k0 k r ⟨hk, h0, hr⟩ => by
       subst h0; subst hr
       exact ⟨by rw [ws k hk]; rfl, hk, Or.inl ⟨(ws k hk).symm, 0, ready0 0⟩⟩
-    notar := fun k t h ⟨hk, hh, ht⟩ _ => ⟨.notar k k, 2 * k, mem_votes.mpr ⟨k, hk, Or.inl ⟨rfl, rfl⟩⟩, ht, rfl, rfl⟩
+    notar := fun k t h ⟨hk, hh, ht⟩ _ => Or.inl ⟨.notar k k, 2 * k, mem_votes.mpr ⟨k, hk, Or.inl ⟨rfl, rfl⟩⟩, ht, rfl, rfl⟩
     held := by
       intro k h u hm
       obtain ⟨k', hk', ⟨e, rfl⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
@@ -633,7 +657,7 @@ theorem honest : ∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 
       · simp only [Vote.notar.injEq] at e
         obtain ⟨e1, e2⟩ := e
         subst e2; subst e1
-        exact ⟨2 * k + 1, mem_votes.mpr ⟨k, hk', Or.inr ⟨rfl, rfl⟩⟩⟩
+        exact Or.inl ⟨2 * k + 1, mem_votes.mpr ⟨k, hk', Or.inr ⟨rfl, rfl⟩⟩⟩
       · cases e
     one := fun k u h _ ⟨_, hh, _⟩ => hh
     produce := by
@@ -651,6 +675,38 @@ theorem honest : ∀ v ∈ net.nodes, net.correct v = true → live.THonest 1 2 
         show 0 + (k - 1) * 2 ≤ 2 * k
         omega }
 
+/-- A block final at the node at `t` was voted for before `t`, at `2 b`. -/
+theorem fin_late {t b : Nat} (hf : live.toLive.FinH () t b) : 2 * b < t := by
+  have key : ∀ (c : Cert Nat), (∀ x, c.ok x → x = .notar b b) → live.held () t c → 2 * b < t := by
+    intro c hok ⟨S, hq, hS⟩
+    have hs : S () = true := by
+      rw [total, st_all] at hq
+      cases e : S () with
+      | true => rfl
+      | false => rw [e] at hq; cases c <;> simp [Cert.q] at hq
+    obtain ⟨x, ⟨u, hm, hu⟩, hx⟩ := hS () node hs
+    have := hok x hx
+    subst this
+    obtain ⟨k, _, ⟨e, rfl⟩ | ⟨e, _⟩⟩ := mem_votes.mp hm
+    · simp only [Vote.notar.injEq] at e
+      obtain ⟨e1, _⟩ := e
+      subst e1; exact hu
+    · cases e
+  rcases hf with h | ⟨_, h⟩
+  · exact key (.fast b b) (fun x hx => hx) h
+  · exact key (.notar b b) (fun x hx => hx) h
+
+/-- The node's root passes a slot of the window only after it voted to finalize the slot. -/
+theorem root_late : ∀ v ∈ net.nodes, net.correct v = true → ∀ k t, net.wstart k = 1 → live.RootPast v t k →
+    ∃ u, u ≤ t ∧ (Vote.final k, u) ∈ net.votes v := by
+  intro v _ _ k t hk hr
+  have hk1 := ws_pos hk
+  rcases hr with h0 | ⟨b, t', ht', hkb, hf, _⟩
+  · change k ≤ 0 at h0; omega
+  · change k ≤ b at hkb
+    have := fin_late hf
+    exact ⟨2 * k + 1, by omega, mem_votes.mpr ⟨k, hk1, Or.inr ⟨rfl, rfl⟩⟩⟩
+
 /-- **`theorem2`'s hypotheses hold together**, of a network with a correct leader and a window. -/
 theorem timed_hypotheses_hold :
     net.A1 ∧ net.Correct ∧ live.toLive.Fair ∧ live.TFair 0 0 ∧
@@ -659,15 +715,17 @@ theorem timed_hypotheses_hold :
     (∀ k, net.wstart k = 1 → live.leader k = live.leader 1) ∧
     (∀ v ∈ net.nodes, net.correct v = true → ∀ k0 k r, net.wstart k = 1 → live.armed v k0 k r → 0 ≤ r) ∧
     (∀ k, net.wstart k = 1 → live.Rotor 0 0 k) ∧
-    (∃ v ∈ net.nodes, net.correct v = true ∧ ∃ t p, live.toLive.ReadyH v t 1 p) :=
+    (∃ v ∈ net.nodes, net.correct v = true ∧ ∃ t p, live.toLive.ReadyH v t 1 p) ∧
+    (∀ v ∈ net.nodes, net.correct v = true → ∀ k t, net.wstart k = 1 → live.RootPast v t k →
+      ∃ u, u ≤ t ∧ (Vote.final k, u) ∈ net.votes v) :=
   ⟨a1, correct, fair, tfair, honest, by decide, rfl, by decide, node, rfl, fun _ _ => rfl,
     fun _ _ _ _ _ _ _ _ => Nat.zero_le _,
-    fun k _ => rotor k, (), node, rfl, 0, 0, ready0 0⟩
+    fun k _ => rotor k, ⟨(), node, rfl, 0, 0, ready0 0⟩, root_late⟩
 
 /-- **And its conclusion is not empty there:** every block of the window is final at the node. -/
 theorem timed_reaches (k : Nat) (hk : 1 ≤ k) : ∃ t, live.toLive.FinH () t k := by
-  obtain ⟨hA, hC, hF, hT, hH, hΔ, hs, hgen, hℓ, cℓ, hlead, hgst, hrotor, hreach⟩ := timed_hypotheses_hold
-  exact TLive.theorem2 hA hC hF hT hH hΔ hs hgen hℓ cℓ hlead hgst hrotor hreach k (ws k hk) () node rfl
+  obtain ⟨hA, hC, hF, hT, hH, hΔ, hs, hgen, hℓ, cℓ, hlead, hgst, hrotor, hreach, hroot⟩ := timed_hypotheses_hold
+  exact TLive.theorem2 hA hC hF hT hH hΔ hs hgen hℓ cℓ hlead hgst hrotor hreach hroot k (ws k hk) () node rfl
 
 end Alpenglow.Safety.TWitness
 
