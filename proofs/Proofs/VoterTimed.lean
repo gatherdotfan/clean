@@ -2,6 +2,8 @@ import Proofs.AlpenglowTimed
 import Proofs.VoterNetLive
 import Proofs.VoterLiveFinal
 import Proofs.VoterLiveNotar
+import Proofs.VoterArms
+import Proofs.VotePool
 
 /-!
 # `Voter` in the timed model: the rules of `THonest` its code keeps
@@ -46,12 +48,16 @@ Proven of `Voter`'s code here:
 
 Not proven here: `one` and `produce`, the leader's, not `Voter`'s.
 
-What `TEnv` takes as given, and whether it could be proven of our code:
-* `Fires`: half is `Voter`'s code (`deadline_exact` gives each deadline as its set time plus a wait of at
-  least 400 ms plus `(k - k0 + 1)` slot times), half the environment (the `now` an event tells is the model's
-  time, Δtimeout ≤ 400 ms, Δblock ≤ the slot time);
-* `RepTrue`: a property of the vote service (its reports count the Pool's votes), whose code these proofs do
-  not cover; with a model of the Pool it could be proven of `VoteService`.
+What `TEnv` takes as given:
+* `Time` (`TEnv.time`), the clock only: each event that tells a time tells the model's time at the boundary
+  after it, the run starts at the model's time, times fit in `UInt64` with an hour and four slot times to
+  spare, `Δt ≤ 400` ms and `Δb ≤` the slot time. `Fires` follows (`fires_of_time`), from `Voter`'s code: each
+  deadline is set at an event's time, no earlier than `400 + (k - k0 + 1) · slotTime` after it, and never
+  moved (`timer_origin`, `Proofs.VoterArms`).
+* `PoolRep` (`TEnv.pool`): each stake report is `Pool.weights` of a Pool that counts as `VoteService.Counts`
+  says, of a total no less than the network's stake, its counted votes in the node's Pool by then. `RepTrue`
+  follows (`rep_true`), from `Pool.weights`'s code (`Proofs.VotePool`). Not proven: that `Pool.vote` keeps
+  `Counts`, that `RunVote` reports as `Side.weighed` does, and that the epoch's validators are the network's.
 -/
 
 namespace Voter.Stream
@@ -734,6 +740,30 @@ def Fires (R : Run) (τ : Nat → Nat) (Δt Δb : Nat) : Prop :=
   ∀ j now, R.ev j = .tick now → ∀ tm ∈ (R.st j).timers.toList, tm.at_ ≤ now →
     ∃ i, i ≤ j ∧ tm ∈ (R.st i).timers.toList ∧ τ i + Δt + (tm.slot.toNat - tm.ready.toNat + 1) * Δb ≤ τ (j + 1)
 
+/-- **`Fires` from the clock alone.** `Voter`'s code sets every deadline at the time an event tells (or at the
+run's start), for no earlier than that time plus `400 + (k - k0 + 1) · slotTime`, and never moves it
+(`timer_origin`). So `Fires` holds of any clock as `Time` says: events tell the model's time, and the model's
+`Δt ≤ 400` ms and `Δb ≤` the slot time. -/
+theorem fires_of_time {R : Run} {τ : Nat → Nat} {Δt Δb : Nat} (h : Time R τ Δt Δb) : Fires R τ Δt Δb := by
+  intro j now hev tm htm hat
+  obtain ⟨_, k⟩ := timer_origin R h.fit j
+  obtain ⟨i, hij, hmi, ho⟩ := k tm htm
+  refine ⟨i, hij, hmi, ?_⟩
+  have hj : τ (j + 1) = now.toNat := h.told j now (by rw [hev]; rfl)
+  have hat' := UInt64.le_iff_toNat_le.mp hat
+  have hm : (tm.slot.toNat - tm.ready.toNat + 1) * Δb ≤ (tm.slot.toNat - tm.ready.toNat + 1) * R.T.toNat :=
+    Nat.mul_le_mul_left _ h.db
+  have hdt := h.dt
+  rcases ho with ⟨rfl, hl⟩ | ⟨i', nw, rfl, hc, hl⟩
+  · rw [h.start, hj]; unfold Late at hl
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * Δb = A at hm ⊢
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * R.T.toNat = B at hm hl
+    omega
+  · rw [h.told i' nw hc, hj]; unfold Late at hl
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * Δb = A at hm ⊢
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * R.T.toNat = B at hm hl
+    omega
+
 /-- The vote service's reports are true of the Pool (the converse of `RepSkip` and `RepNotar`): once a
 report for a slot is weighed, the Pool shows the stake it reports, to skip the slot (`SafeToSkip`) or for a
 block (`SafeToNotar`). -/
@@ -747,11 +777,48 @@ def RepTrue (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat) (obs 
         ((liveOf X R τ obs).Seen n (τ n (j + 1)) 3 (fun v => v = .notar x.toNat h ∨ v = .skip x.toNat) ∧
           (liveOf X R τ obs).Seen n (τ n (j + 1)) 1 (· = .notar x.toNat h)))
 
+/-- **What the vote service's reports are**, in place of `RepTrue`: each stake report the node's rules are
+given is `Pool.weights` of the slot (as `RunVote`'s `Side.weighed` makes it), of a Pool that counts as
+`VoteService.Counts` says, with a total no less than the network's stake; and a vote the Pool counts of a
+node is one the node had in its Pool by the boundary after the report. -/
+def PoolRep (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat) (obs : N → Nat → N → Vote ByteArray → Prop)
+    (n : N) : Prop :=
+  ∀ j x notar skip total, (R n).ev j = .weigh x notar skip total →
+    ∃ (p : VoteService.Pool) (cnt : N → UInt8 → ByteArray → Prop), p.weights x = (notar, skip) ∧
+      VoteService.Counts X p x cnt ∧ X.total ≤ total.toNat ∧
+      ∀ m ∈ X.nodes, (∀ b, cnt m 1 b → obs n (τ n (j + 1)) m (.notar x.toNat b)) ∧
+        (∀ b, cnt m 3 b → obs n (τ n (j + 1)) m (.skip x.toNat))
+
+/-- **`RepTrue` of the vote service's `Pool.weights`**: its reports are true of the votes the Pool counts
+(`VoteService.weights_skip`, `VoteService.weights_notar`). -/
+theorem rep_true {X : Net N ByteArray} {R : N → Run} {τ : N → Nat → Nat} {obs : N → Nat → N → Vote ByteArray → Prop}
+    {n : N} (h : PoolRep X R τ obs n) : RepTrue X R τ obs n := by
+  intro j x notar skip total hev
+  obtain ⟨p, cnt, hw, hc, htot, ho⟩ := h j x notar skip total hev
+  have e1 : notar = (p.weights x).1 := by rw [hw]
+  have e2 : skip = (p.weights x).2 := by rw [hw]
+  subst e1 e2
+  unfold Live.Seen
+  refine ⟨fun hs h0 => ?_, fun h hn => ?_⟩
+  · obtain ⟨S, hS, hm⟩ := VoteService.weights_skip hc htot hs h0
+    refine ⟨S, hS, fun m hm' hsm => ?_⟩
+    rcases hm m hm' hsm with ⟨b, cb⟩ | ⟨b, hb, cb⟩
+    · exact ⟨_, (ho m hm').2 b cb, Or.inl rfl⟩
+    · exact ⟨_, (ho m hm').1 b cb, Or.inr ⟨b, hb, rfl⟩⟩
+  · rcases VoteService.weights_notar hc htot h hn with ⟨S, hS, hm⟩ | ⟨⟨S, hS, hm⟩, ⟨S', hS', hm'⟩⟩
+    · exact Or.inl ⟨S, hS, fun m hm1 hs => ⟨_, (ho m hm1).1 h (hm m hm1 hs), rfl⟩⟩
+    · refine Or.inr ⟨⟨S, hS, fun m hm1 hs => ?_⟩, ⟨S', hS', fun m hm1 hs => ⟨_, (ho m hm1).1 h (hm' m hm1 hs), rfl⟩⟩⟩
+      rcases hm m hm1 hs with c | ⟨b, c⟩
+      · exact ⟨_, (ho m hm1).1 h c, Or.inl rfl⟩
+      · exact ⟨_, (ho m hm1).2 b c, Or.inr rfl⟩
+
 /-- What the timed rules ask of a node's surroundings, besides `Env`. -/
 structure TEnv (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat)
     (obs : N → Nat → N → Vote ByteArray → Prop) (n : N) (Δt Δb : Nat) : Prop where
-  fires : Fires (R n) (τ n) Δt Δb
-  rep : RepTrue X R τ obs n
+  /-- The clock (`Time`): from it and `Voter`'s code, `Fires` (`fires_of_time`). -/
+  time : Time (R n) (τ n) Δt Δb
+  /-- The vote service's reports (`PoolRep`): from them, `RepTrue` (`rep_true`). -/
+  pool : PoolRep X R τ obs n
 
 /-- A reason, by `u`, to skip slot `k`'s window (`THonest.skip`). -/
 def SkipWhy {X : Net N ByteArray} (V : TLive X) (Δt Δb : Nat) (n : N) (u k : Nat) : Prop :=
@@ -806,7 +873,7 @@ theorem skip_why {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.firs
     have htm' : tm ∈ ((R n).st j).timers.toList := htm
     have hr0' : ((R n).st j).root < tm.slot := hr0
     have hnv' : ¬ Voted tm.slot ((R n).st j).acts.toList := hnv
-    obtain ⟨i', _, htmi, hT⟩ := te.fires j now hev tm htm' hdue
+    obtain ⟨i', _, htmi, hT⟩ := fires_of_time te.time j now hev tm htm' hdue
     have hg : (R n).r0.slot < tm.slot := UInt64.lt_of_le_of_lt (Run.r0_le e.ids j) hr0'
     have h4 : 4 ≤ tm.slot.toNat := by have := UInt64.lt_iff_toNat_lt.mp hg; have := e.three; omega
     refine ⟨tm.slot.toNat, by rw [wstart_toNat hfirst h4, wstart_toNat hfirst ha4, hfs],
@@ -840,7 +907,7 @@ theorem skip_why {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.firs
       · have hv' : v ∈ ((R n).st (j + 1)).acts.toList := hpj1.subset (List.mem_append_left _ hvp)
         have := vote_of e.votes hv' (ofAct_one hv1)
         rw [hvs, hbs] at this; exact this
-      · have hr := (te.rep j' x notar skip total hev').2 b.id hns
+      · have hr := (rep_true te.pool j' x notar skip total hev').2 b.id hns
         have hle : τ n (j' + 1) ≤ τ n (j + 1) := e.mono _ _ (by omega)
         rw [hxs] at hr
         rcases hr with h2 | ⟨h3, h1⟩
@@ -871,7 +938,7 @@ theorem skip_why {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.firs
     have hxs : x = s := hrs
     have h4s : 4 ≤ s.toNat := four_of_first ha4 hs
     refine ⟨s.toNat, by rw [wstart_toNat hfirst h4s, wstart_toNat hfirst ha4, hs], Or.inr (Or.inl fun h0 => ?_)⟩
-    have hr := (te.rep j' x notar skip total hev').1 hst h0
+    have hr := (rep_true te.pool j' x notar skip total hev').1 hst h0
     rw [hxs] at hr
     exact Live.Seen.mono hF hr (e.mono _ _ (by omega))
 

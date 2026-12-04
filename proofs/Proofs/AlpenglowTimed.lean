@@ -89,7 +89,7 @@ What is assumed and not derived: that some correct node finds a parent ready for
 paper takes this from its Lemma 42; `Live.keeps_going` gives only that every correct node gets to the
 window or past it, by a timeout or a final block, and a node can pass a window from a final block of it
 with no `ParentReady` for its first slot). `Proofs.VoterTimed` derives `arm`, `chain`, `held`, `nf`,
-`final` and (under its `TEnv`) `skip` from `Voter`'s code; `Voter`'s deadlines are the timeouts here with
+`final` and (under its `TEnv`: the clock, and the vote service's reports) `skip` from `Voter`'s code; `Voter`'s deadlines are the timeouts here with
 `Δtimeout = 400 ms` and `Δblock` its slot time (`Voter.Events.deadline_exact`), while no stall is noted.
 -/
 
