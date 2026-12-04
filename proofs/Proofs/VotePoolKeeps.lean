@@ -468,5 +468,265 @@ theorem cleanHeard_below (e : Epoch) (x : Heard) (slot version : UInt64) : Below
       obtain ⟨_, _, sz, sub, wj, wnd, w1, _, stk⟩ := hq
       exact ⟨⟨sz.trans g.size, wnd, w1, stk⟩, sub⟩
 
+/-! ## A slot's tally -/
+
+theorem u8_forall (P : UInt8 → Prop) (h : ∀ n < 256, P (UInt8.ofNat n)) (x : UInt8) : P x := by
+  have := h x.toNat (UInt8.toNat_lt x)
+  rwa [UInt8.ofNat_toNat] at this
+
+set_option maxRecDepth 100000 in
+theorem bits_or (x c b : UInt8) (hc : c = 0 ∨ c = 1 ∨ c = 2 ∨ c = 4 ∨ c = 8) (hb : b = 1 ∨ b = 4)
+    (h : x &&& b ≠ 0) : (x ||| c) &&& b ≠ 0 := by
+  revert x h
+  rcases hb with rfl | rfl <;> rcases hc with rfl | rfl | rfl | rfl | rfl <;>
+    exact u8_forall _ (by decide)
+
+set_option maxRecDepth 100000 in
+theorem bits_add (x b : UInt8) (hb : b = 1 ∨ b = 4) (h3 : x >>> 4 < 3) (h : x &&& b ≠ 0) : (x + 16) &&& b ≠ 0 := by
+  revert x
+  rcases hb with rfl | rfl <;> exact u8_forall _ (by decide)
+
+set_option maxRecDepth 100000 in
+theorem bits_or_self (x : UInt8) : (x ||| 1) &&& 1 ≠ 0 ∧ (x ||| 4) &&& 4 ≠ 0 := by
+  revert x; exact u8_forall _ (by decide)
+
+set_option maxRecDepth 100000 in
+theorem bits_five (x : UInt8) : (x &&& 5 = 0 → x &&& 1 = 0 ∧ x &&& 4 = 0) ∧ (x &&& 15 = 0 → x &&& 1 = 0 ∧ x &&& 4 = 0) := by
+  revert x; exact u8_forall _ (by decide)
+
+theorem markOf_cases (k : UInt8) : markOf k = 0 ∨ markOf k = 1 ∨ markOf k = 2 ∨ markOf k = 4 ∨ markOf k = 8 := by
+  unfold markOf
+  split
+  · exact Or.inr (Or.inl rfl)
+  split
+  · exact Or.inr (Or.inr (Or.inl rfl))
+  split
+  · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+  split
+  · exact Or.inr (Or.inr (Or.inr (Or.inr rfl)))
+  · exact Or.inl rfl
+
+theorem markOf_1 : markOf 1 = 1 := rfl
+theorem markOf_3 : markOf 3 = 4 := rfl
+
+/-- What `Tally.admits` says of a rank's mark. -/
+theorem admits_bits {t : Tally} {rank : Nat} {m : Votes.Message} (h : t.admits rank m = true) :
+    (m.kind = 1 → mk t.marks rank &&& 5 = 0) ∧ (m.kind = 3 → mk t.marks rank &&& 15 = 0) ∧
+    (m.kind = 4 → mk t.marks rank >>> 4 < 3) := by
+  unfold Tally.admits at h
+  refine ⟨fun k => ?_, fun k => ?_, fun k => ?_⟩
+  · simp only [k] at h; simp at h; exact h.1
+  · simp only [k] at h; simp at h; exact h
+  · simp only [k] at h; simp at h; exact h.1.1.2
+
+/-- The invariant of a slot's tally (`marks`, and the counts of votes `hs`), in its epoch `e`: each rank's mark
+of a vote to notarize (1) or to skip (4) is set if a count of such votes counts it; the counts are of distinct
+messages; and each rank is counted in at most one count of votes to notarize or to skip, which `got` says it
+sent. -/
+structure HI (e : Epoch) (got : Nat → UInt8 → ByteArray → Prop) (marks : ByteArray) (hs : Array Heard) : Prop where
+  msize : marks.size = e.members.size
+  keys : (hs.toList.map key).Nodup
+  good : ∀ x ∈ hs.toList, k13 x → Good e x
+  mark1 : ∀ x ∈ hs.toList, x.kind = 1 → ∀ r, ones x r → mk marks r &&& 1 ≠ 0
+  mark3 : ∀ x ∈ hs.toList, x.kind = 3 → ∀ r, ones x r → mk marks r &&& 4 ≠ 0
+  one : ∀ x ∈ hs.toList, ∀ y ∈ hs.toList, k13 x → k13 y → ∀ r, ones x r → ones y r → key x = key y
+  got : ∀ x ∈ hs.toList, k13 x → ∀ r, ones x r → got r x.kind x.block
+
+theorem key_kind {x y : Heard} (h : key x = key y) : x.kind = y.kind := by
+  simp only [key, Prod.ext_iff] at h; exact h.1
+
+theorem key_block {x y : Heard} (h : key x = key y) : x.block = y.block := by
+  simp only [key, Prod.ext_iff] at h; exact h.2
+
+theorem k13_of_key {x y : Heard} (h : key x = key y) (k : k13 y) : k13 x := by
+  unfold k13; rw [key_kind h]; exact k
+
+/-- Putting in place of a count of votes the same with votes taken out keeps the invariant. -/
+theorem HI_put {e : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {marks : ByteArray} {hs : Array Heard} {y z : Heard}
+    (hI : HI e got marks hs) (hy : y ∈ hs.toList) (hb : Below e y z) : HI e got marks (putHeard hs z) := by
+  have zk : ∀ (k : k13 z), Good e z ∧ ∀ r, ones z r → ones y r := fun k =>
+    hb.good (k13_of_key hb.key.symm k) (hI.good y hy (k13_of_key hb.key.symm k))
+  refine ⟨hI.msize, keys_put z hI.keys, ?_, ?_, ?_, ?_, ?_⟩
+  · intro w hw k
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · exact (zk k).1
+    · exact hI.good w hw k
+  · intro w hw k r o
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · have k' : k13 w := Or.inl k
+      exact hI.mark1 y hy (by rw [← key_kind hb.key]; exact k) r ((zk k').2 r o)
+    · exact hI.mark1 w hw k r o
+  · intro w hw k r o
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · have k' : k13 w := Or.inr k
+      exact hI.mark3 y hy (by rw [← key_kind hb.key]; exact k) r ((zk k').2 r o)
+    · exact hI.mark3 w hw k r o
+  · intro a ha b hb' ka kb r oa ob
+    rcases mem_put ha with rfl | ⟨ha2, _⟩ <;> rcases mem_put hb' with rfl | ⟨hb2, _⟩
+    · rfl
+    · exact hb.key.trans (hI.one y hy b hb2 (k13_of_key hb.key.symm ka) kb r ((zk ka).2 r oa) ob)
+    · exact (hI.one a ha2 y hy ka (k13_of_key hb.key.symm kb) r oa ((zk kb).2 r ob)).trans hb.key.symm
+    · exact hI.one a ha2 b hb2 ka kb r oa ob
+  · intro w hw k r o
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · have := hI.got y hy (k13_of_key hb.key.symm k) r ((zk k).2 r o)
+      rw [key_kind hb.key, key_block hb.key]; exact this
+    · exact hI.got w hw k r o
+
+theorem below_made (e : Epoch) (y : Heard) (mde : UInt8) :
+    Below e y ⟨y.kind, y.block, y.ranks, y.signature, y.stake, mde, y.sigs⟩ :=
+  ⟨rfl, fun _ g => ⟨⟨g.size, g.nodup, g.sig1, g.stake⟩, fun _ h => h⟩⟩
+
+theorem HI_fresh (e : Epoch) (got : Nat → UInt8 → ByteArray → Prop) (c : Nat) (hc : c = e.members.size) :
+    HI e got (Fast.zeroed c c) (Array.emptyWithCapacity 3) := by
+  refine ⟨by rw [(zeroed_spec c c).2, hc], List.nodup_nil, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    intro x hx <;> exact absurd hx List.not_mem_nil
+
+/-- The marks after a vote `Tally.admits`: no mark of a vote to notarize or to skip is lost. -/
+theorem marks_keep {t : Tally} {rank : Nat} {m : Votes.Message} (hadm : t.admits rank m = true) (r : Nat) (b : UInt8)
+    (hb : b = 1 ∨ b = 4) (h : mk t.marks r &&& b ≠ 0) :
+    mk (if h : rank < t.marks.size then t.marks.set rank
+      (if (m.kind == 4) = true then mk t.marks rank + 16 else mk t.marks rank ||| markOf m.kind) h else t.marks) r
+      &&& b ≠ 0 := by
+  rw [mk_dset]
+  split
+  · rename_i hh
+    obtain ⟨rfl, _⟩ := hh
+    split
+    · rename_i k4
+      exact bits_add _ _ hb ((admits_bits hadm).2.2 (by simpa using k4)) h
+    · exact bits_or _ _ _ (markOf_cases _) hb h
+  · exact h
+
+/-- **A vote counted keeps a tally's invariant**: the vote of rank `rank`, `m`, that the tally admits, its mark set
+and it counted in the count of votes of its message (`was`, or a new one). -/
+theorem HI_vote {e : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {t : Tally} {rank : Nat} {m : Votes.Message}
+    (hI : HI e got t.marks t.heard) (hr : rank < e.members.size) (hadm : t.admits rank m = true)
+    (hg : (m.kind = 1 ∨ m.kind = 3) → got rank m.kind m.block) (was : Heard)
+    (hwas : findHeard t.heard m.kind m.block = some was ∨ (findHeard t.heard m.kind m.block = none ∧
+      was = ⟨m.kind, m.block, Fast.zeroed e.members.size e.members.size, Bls12381.Point.infinity, 0, 0,
+        Array.emptyWithCapacity 4⟩))
+    (sig : Bls12381.Point) :
+    HI e got (if h : rank < t.marks.size then t.marks.set rank
+        (if (m.kind == 4) = true then mk t.marks rank + 16 else mk t.marks rank ||| markOf m.kind) h else t.marks)
+      (putHeard t.heard ⟨m.kind, m.block, (if h : rank < was.ranks.size then was.ranks.set rank 1 h else was.ranks),
+        sig, was.stake + (e.members[rank]'hr).stake, was.made, was.sigs.push (rank, m.signature)⟩) := by
+  generalize hH : (⟨m.kind, m.block, (if h : rank < was.ranks.size then was.ranks.set rank 1 h else was.ranks),
+        sig, was.stake + (e.members[rank]'hr).stake, was.made, was.sigs.push (rank, m.signature)⟩ : Heard) = H
+  have Hk : H.kind = m.kind := by rw [← hH]
+  have Hb : H.block = m.block := by rw [← hH]
+  have wk : was.kind = m.kind ∧ was.block = m.block := by
+    rcases hwas with h | ⟨_, rfl⟩
+    · exact (findHeard_some h).2
+    · exact ⟨rfl, rfl⟩
+  have HW : key H = key was := by simp only [key, Hk, Hb, wk.1, wk.2]
+  have wones : ∀ r, ones was r → was ∈ t.heard.toList := by
+    intro r o
+    rcases hwas with h | ⟨_, rfl⟩
+    · exact (findHeard_some h).1
+    · unfold ones at o; rw [(zeroed_spec _ _).1] at o; exact absurd o (by decide)
+  have hones : ∀ r, ones H r → r = rank ∨ ones was r := by
+    intro r o
+    unfold ones at o; rw [← hH] at o; simp only at o
+    rw [u8_dset] at o
+    split at o
+    · rename_i hh; exact Or.inl hh.1.symm
+    · exact Or.inr o
+  have wgood : (m.kind = 1 ∨ m.kind = 3) → Good e was := by
+    intro k
+    rcases hwas with h | ⟨_, rfl⟩
+    · obtain ⟨h1, h2⟩ := findHeard_some h
+      exact hI.good was h1 (by unfold k13; rw [h2.1]; exact k)
+    · exact ⟨(zeroed_spec _ _).2, List.nodup_nil, fun v hv => absurd hv List.not_mem_nil, Nat.zero_le _⟩
+  have mk0 : (m.kind = 1 ∨ m.kind = 3) → mk t.marks rank &&& 1 = 0 ∧ mk t.marks rank &&& 4 = 0 := by
+    intro k
+    rcases k with k | k
+    · exact (bits_five _).1 ((admits_bits hadm).1 k)
+    · exact (bits_five _).2 ((admits_bits hadm).2.1 k)
+  have noprior : (m.kind = 1 ∨ m.kind = 3) → ∀ y ∈ t.heard.toList, k13 y → ¬ ones y rank := by
+    intro k y hy ky o
+    rcases ky with ky | ky
+    · exact hI.mark1 y hy ky rank o (mk0 k).1
+    · exact hI.mark3 y hy ky rank o (mk0 k).2
+  refine ⟨by rw [bsize_dset]; exact hI.msize, keys_put H hI.keys, ?_, ?_, ?_, ?_, ?_⟩
+  · -- each count is as `Good` says
+    intro w hw k
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · have km : m.kind = 1 ∨ m.kind = 3 := by rw [← Hk]; exact k
+      have g := wgood km
+      have rs : rank < was.ranks.size := by rw [g.size]; exact hr
+      have notw : ¬ ones was rank := fun o => noprior km was (wones rank o) (by unfold k13; rw [wk.1]; exact km) o
+      rw [← hH]
+      refine ⟨by simp only; rw [bsize_dset]; exact g.size, ?_, ?_, ?_⟩
+      · simp only [Array.toList_push, List.map_append, List.map_cons, List.map_nil]
+        rw [List.nodup_append]
+        refine ⟨g.nodup, List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩, ?_⟩
+        intro u hu v hv
+        simp only [List.mem_singleton] at hv
+        subst hv
+        obtain ⟨w, hw, ew⟩ := List.mem_map.mp hu
+        intro e'
+        rw [← ew] at e'
+        exact notw (e' ▸ g.sig1 w hw)
+      · intro v hv
+        simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hv
+        unfold ones; simp only
+        rw [u8_dset]
+        rcases hv with hv | hv
+        · split
+          · rfl
+          · exact g.sig1 v hv
+        · subst hv; rw [if_pos ⟨rfl, rs⟩]; rfl
+      · simp only [Array.toList_push, List.map_append, List.map_cons, List.map_nil, List.sum_append,
+          List.sum_cons, List.sum_nil, Nat.add_zero]
+        refine Nat.le_trans (toNat_add_le _ _) ?_
+        have : (e.members[rank]'hr).stake.toNat = stakeN e rank := by unfold stakeN; rw [dif_pos hr]
+        rw [this]
+        exact Nat.add_le_add_right g.stake _
+    · exact hI.good w hw k
+  · -- marks of votes to notarize
+    intro w hw k r o
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · rcases hones r o with rfl | o'
+      · rw [mk_dset, if_pos ⟨rfl, by rw [hI.msize]; exact hr⟩]
+        have k1 : m.kind = 1 := by rw [← Hk]; exact k
+        simp only [k1]
+        exact (bits_or_self _).1
+      · exact marks_keep hadm r 1 (Or.inl rfl) (hI.mark1 was (wones r o') (by rw [wk.1, ← Hk]; exact k) r o')
+    · exact marks_keep hadm r 1 (Or.inl rfl) (hI.mark1 w hw k r o)
+  · -- marks of votes to skip
+    intro w hw k r o
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · rcases hones r o with rfl | o'
+      · rw [mk_dset, if_pos ⟨rfl, by rw [hI.msize]; exact hr⟩]
+        have k3 : m.kind = 3 := by rw [← Hk]; exact k
+        simp only [k3]
+        exact (bits_or_self _).2
+      · exact marks_keep hadm r 4 (Or.inr rfl) (hI.mark3 was (wones r o') (by rw [wk.1, ← Hk]; exact k) r o')
+    · exact marks_keep hadm r 4 (Or.inr rfl) (hI.mark3 w hw k r o)
+  · -- each rank counted once
+    have side : ∀ y ∈ t.heard.toList, k13 H → k13 y → ∀ r, ones H r → ones y r → key H = key y := by
+      intro y hy kH ky r oH oy
+      have km : m.kind = 1 ∨ m.kind = 3 := by rw [← Hk]; exact kH
+      rcases hones r oH with rfl | o'
+      · exact absurd oy (noprior km y hy ky)
+      · exact HW.trans (hI.one was (wones r o') y hy (by unfold k13; rw [wk.1]; exact km) ky r o' oy)
+    intro a ha b hb ka kb r oa ob
+    rcases mem_put ha with rfl | ⟨ha2, _⟩ <;> rcases mem_put hb with rfl | ⟨hb2, _⟩
+    · rfl
+    · exact side b hb2 ka kb r oa ob
+    · exact (side a ha2 kb ka r ob oa).symm
+    · exact hI.one a ha2 b hb2 ka kb r oa ob
+  · -- what is counted was sent
+    intro w hw k r o
+    rcases mem_put hw with rfl | ⟨hw, _⟩
+    · rw [Hk, Hb]
+      have km : m.kind = 1 ∨ m.kind = 3 := by rw [← Hk]; exact k
+      rcases hones r o with rfl | o'
+      · exact hg km
+      · have := hI.got was (wones r o') (by unfold k13; rw [wk.1]; exact km) r o'
+        rw [wk.1, wk.2] at this; exact this
+    · exact hI.got w hw k r o
+
 end Keeps
 end VoteService
