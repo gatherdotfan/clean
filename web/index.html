@@ -909,7 +909,12 @@ async function validator() {
     // Whether it is in the validator set is the vote service's to say (`member`, from the validators the executor
     // records for each epoch); without its word the page claims nothing about it.
     const member = lastVote ? lastVote.member : null;
-    if (lastVote && lastVote.sending && lastVote.cast > 0) {
+    if (lastVote && lastVote.shadow) {
+      // `leansol vote --shadow`: it votes for the record only, and sends nothing, whether it is in the set or not
+      $('v-status').firstChild.textContent = 'Shadow';
+      $('v-when').textContent = `epoch ${fmt(lastVote.epoch)}: ` + (member === true ? 'in the validator set; ' : member === false ? 'not in the validator set; ' : '') +
+        'its vote service runs in shadow, deciding its votes and sending none';
+    } else if (lastVote && lastVote.sending && lastVote.cast > 0) {
       $('v-status').firstChild.textContent = 'Voting';
       $('v-when').textContent = `epoch ${fmt(v.epoch)}: its votes go to ${fmt(lastVote.connected)} of mainnet's ${fmt(lastVote.peers)} validators`;
     } else if (member === false) {
@@ -968,7 +973,9 @@ async function tick() {
       const v = lastVote = d.vote, slots = v.agreed + v.other + v.skipped;
       const record = `of ${fmt(slots)} slots it chose the very block mainnet made final ${fmt(v.agreed)} times, ` +
         `voted to skip ${fmt(v.skipped)} whose block reached it too late, and chose another block ${fmt(v.other)} times`;
-      $('v-votes').textContent = v.sending
+      $('v-votes').textContent = v.shadow
+        ? `Shadow: it sends nothing. Following the chain as it would vote, for ${span(v.forMs / 1000)}: ${record}.`
+        : v.sending
         ? `Voting: connected to ${fmt(v.connected)} of ${fmt(v.peers)} validators, ${fmt(v.inward)} connected to it; ` +
           `${fmt(v.cast)} votes cast, ${fmt(v.heard)} heard. Over ${span(v.forMs / 1000)}, ${record}.`
         : `Not sending${v.member === false ? `: not among epoch ${fmt(v.epoch)}'s validators` : ''}. Following the chain as it would vote, ` +
