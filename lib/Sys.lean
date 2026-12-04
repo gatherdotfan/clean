@@ -656,18 +656,30 @@ def truncate (fd length : UInt64) : IO Unit := do
   let _ ← syscall 77 fd length 0 0 0 0
   pure ()
 
-/-- Bytes free for an ordinary user on the filesystem holding `path`; 0 if that cannot be told. -/
-def freeSpace (path : String) : IO UInt64 := do
+/-- The unit statfs counts blocks in: the fragment size `f_frsize`, or `f_bsize` where the filesystem
+reports no fragment size (glibc's statvfs does the same). `f_bsize` is only the preferred size for
+reads and writes: on virtiofs it is 256 times the fragment size. -/
+def blockUnit (bsize frsize : UInt64) : UInt64 := if frsize == 0 then bsize else frsize
+
+/-- Bytes free for an ordinary user and bytes in all, on the filesystem holding `path`; (0, 0) if that
+cannot be told. -/
+def diskSpace (path : String) : IO (UInt64 × UInt64) := do
   let cpath := path.toUTF8.push 0
   let p := Unsafe.addr cpath
   let st := scratch 120
   let q := Unsafe.addr st
   let r ← syscall 137 (p + 24) (q + 24) 0 0 0 0
   if isErr r then
-    return 0
-  let blockSize ← Mem.load64 (q + 24 + 8)
+    return (0, 0)
+  -- struct statfs: f_bsize at 8, f_blocks at 16, f_bavail at 32, f_frsize at 72
+  let unit := blockUnit (← Mem.load64 (q + 24 + 8)) (← Mem.load64 (q + 24 + 72))
+  let blocks ← Mem.load64 (q + 24 + 16)
   let available ← Mem.load64 (q + 24 + 32)
-  return blockSize * available
+  return (unit * available, unit * blocks)
+
+/-- Bytes free for an ordinary user on the filesystem holding `path`; 0 if that cannot be told. -/
+def freeSpace (path : String) : IO UInt64 := do
+  return (← diskSpace path).1
 
 /-- Private zeroed memory, straight from the kernel: for tables too large for the heap. Returns 0 on failure. -/
 def mapMemory (len : UInt64) : IO UInt64 := do
