@@ -10,6 +10,9 @@
 #   4. installs the official Lean toolchain (elan), for `make proofs`;
 #   5. builds the client with `make`, and prints what the processor offers it.
 #
+# It also sets the kernel up so that step2-follow.sh can profile (perf) and see each process's time waiting
+# on disk (delay accounting).
+#
 # It contacts nothing but Ubuntu's mirrors, GitHub (elan and the Lean toolchain) and nothing of Solana's:
 # no node is started. Instance store is ephemeral: stopping the instance (not rebooting) empties it.
 set -euo pipefail
@@ -27,7 +30,14 @@ say() { printf '\n== %s\n' "$*"; }
 
 say "1. packages"
 apt-get update -q
-DEBIAN_FRONTEND=noninteractive apt-get install -yq git make curl jq python3 mdadm sysstat iproute2 util-linux shellcheck
+DEBIAN_FRONTEND=noninteractive apt-get install -yq git make curl jq python3 mdadm sysstat iproute2 util-linux shellcheck procps
+# perf, for `step2-follow.sh profile`: /usr/bin/perf (linux-tools-common) runs the one built for the running
+# kernel, which on AWS is an -aws flavour (linux-tools-6.8.0-1021-aws, say). Not needed by anything else, so a
+# kernel without its tools package in the archive only loses the profile.
+if ! DEBIAN_FRONTEND=noninteractive apt-get install -yq linux-tools-common "linux-tools-$(uname -r)"; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -yq linux-tools-common linux-tools-aws \
+    || echo "setup: WARNING: no perf for kernel $(uname -r): step2-follow.sh profile will not work"
+fi
 
 say "2. instance-store NVMe on $DATA"
 if mountpoint -q "$DATA"; then
@@ -76,6 +86,12 @@ conf=/etc/sysctl.d/90-leansol.conf
   # The JIT maps one 256 GiB memory file twice, shared and not reserved (rt/Rt.lean, codeReserve). Only
   # strict accounting (2) refuses that; Ubuntu's default (0) grants it.
   echo "vm.overcommit_memory = 0"
+  # For step2-follow.sh: `profile` runs perf as the test user on its own processes, kernel functions named
+  # (Ubuntu's default, 4, refuses perf to all but root), and procs.log's time waiting on disk per process is
+  # the kernel's delay accounting, off by default.
+  echo "kernel.perf_event_paranoid = 1"
+  echo "kernel.kptr_restrict = 0"
+  if [ -e /proc/sys/kernel/task_delayacct ]; then echo "kernel.task_delayacct = 1"; fi
 } > "$conf"
 sysctl -q -p "$conf"
 # Tiles, shards, spool and fetcher processes keep many files open.
