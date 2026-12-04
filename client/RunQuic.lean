@@ -43,9 +43,9 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
   let mut peers : Array Peer := Array.emptyWithCapacity 8
   let mut echoed : UInt64 := 0
   let retrySecret ← IO.getRandomBytes 32
-  let started ← Sys.nowMs
+  let started ← Sys.monoMs
   repeat
-    if (← Sys.nowMs) - started > 1000 * seconds then
+    if (← Sys.monoMs) - started > 1000 * seconds then
       break
     let got ← Sys.recvFrom sock 2048
     let d := got.data
@@ -75,7 +75,7 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
         let (first, theirs, token) := Quic.initialIds d
         if d.size < 1200 || first.size < 8 then
           continue
-        let now ← Sys.nowMs
+        let now ← Sys.monoMs
         if token.size == 0 then
           let id ← IO.getRandomBytes 8
           let _ ← Sys.sendTo sock got.ip got.port (Quic.retry theirs id (Quic.retryToken retrySecret got.ip got.port now first) first)
@@ -179,13 +179,13 @@ def main : IO Unit := do
   let mut c := first
   IO.println s!"to {target} as {Base58.encode identity}, speaking {protocol}"
   let _ ← Sys.sendTo sock ip port hello
-  let started ← Sys.nowMs
+  let started ← Sys.monoMs
   let mut last := started
   let mut said := 0
   let mut heard : UInt64 := 0
   let mut first := ByteArray.empty
   repeat
-    let now ← Sys.nowMs
+    let now ← Sys.monoMs
     if now - started > 5000 || c.closed || (c.established && now - started > 1500) then
       break
     let got ← Sys.recvFrom sock 2048

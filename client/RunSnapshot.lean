@@ -7,6 +7,8 @@ import Encoding.Base58
 import Encoding.Hex
 import Solana.Snapshot
 import Solana.Accounts
+import Solana.SnapshotCheck
+import Solana.StatusCache
 import RunBlock
 
 /-!
@@ -489,6 +491,56 @@ def worker (dir : String) (id : Nat) (seed fd page : UInt64) (update : Bool) : I
   if shard.failed || rest.size != 0 then
     Mem.store64 (page + 64) 1
   Mem.store64 (page + 72) 1
+
+/-- The data of account `key` in the store a load leaves (an update's new index while it is not yet in place),
+or empty if the store holds no such account with lamports. -/
+def storedData (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) (key : ByteArray) : IO ByteArray := do
+  let id := Accounts.shardOf key 0 shards
+  let shard ← Accounts.Shard.openReadFrom dir id seed (if update then newIndex dir id else Accounts.Shard.path dir "index" id)
+  if shard.failed then
+    shard.release
+    return ByteArray.empty
+  let (_, loc) ← shard.locate ByteArray.empty key 0
+  let mut data := ByteArray.empty
+  if loc != Accounts.none_ then
+    let r ← shard.recordAt ByteArray.empty loc
+    let d := Accounts.recData r
+    if r.size >= Accounts.headerSize && d.size == Accounts.recDataLen r && Accounts.recLamports r != 0 then
+      data := d
+  shard.release
+  return data
+
+/-- What is wrong with the manifest beyond its accounts ("" if nothing), once the accounts are known to be the
+ones its lattice hash describes (`SnapshotCheck`): the bank hash from its parts, the blockhash queue on its own
+and against the RecentBlockhashes sysvar, the status cache against the SlotHistory sysvar, the epoch stakes.
+The sysvars are read from the store as the load leaves it. -/
+def manifestWrong (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) (m : Snapshot.Manifest) : IO String := do
+  let bank := SnapshotCheck.checkBankHash m
+  if bank != "" then
+    return bank
+  IO.println s!"bank hash    {Base58.encode m.hash} = the one the manifest's parent hash, signature count, last blockhash and lattice hash give"
+  let queue := SnapshotCheck.checkQueue m
+  if queue != "" then
+    return queue
+  let recentData ← storedData dir shards seed update (Base58.decode "SysvarRecentB1ockHashes11111111111111111111")
+  let recent := SnapshotCheck.checkRecent m recentData
+  if recent != "" then
+    return recent
+  let n := SnapshotCheck.entries m
+  IO.println s!"blockhashes  {n} in the queue, the newest the last blockhash; the newest {min n 150} = the RecentBlockhashes sysvar's"
+  let (why, file) ← Sys.readFileOrWhy s!"{dir}/status_cache.{if update then "new" else "bin"}" 0x10000000
+  if why != 0 then
+    return "the archive's status cache cannot be read back"
+  let history ← storedData dir shards seed update (Base58.decode "SysvarS1otHistory11111111111111111111111111")
+  let status := SnapshotCheck.checkStatusCache m file history
+  if status != "" then
+    return status
+  IO.println s!"status cache {(StatusCache.slotsIn file).size} rooted slots = the newest the SlotHistory sysvar has"
+  let stakes := SnapshotCheck.checkEpochStakes m
+  if stakes != "" then
+    return stakes
+  IO.println s!"epoch stakes for epochs {m.epoch} to {SnapshotCheck.leaderScheduleEpoch m}, as the bank needs"
+  return ""
 
 /-- An update that fails puts the store back: each log cut back to its old length (the old index points into no
 more of it), the new files dropped, and state.json as it was. -/
@@ -1155,6 +1207,11 @@ def main : IO Unit := do
     IO.println s!"data         {Fmt.thousands dataBytes} bytes (the manifest counts {Fmt.thousands manifest.accountsDataLen})"
   else
     IO.println s!"data         {Fmt.thousands dataBytes} bytes = the manifest's count"
+  -- the rest of the manifest, and the status cache, against what the accounts now vouch for
+  if wrong == "" then
+    let why ← manifestWrong dir workers seed incremental manifest
+    if why != "" then
+      wrong := why
   if wrong != "" then
     failLoad (incremental && !peek) dir logLengths existing s!"result       INVALID: {wrong}"
   -- an update is through: the new index, manifest and status cache take the old ones' places (a stop

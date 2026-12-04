@@ -1,0 +1,15 @@
+first round: 101→f2 102→f0 103→f1 104→f2 105→f0 106→f1
+  load: 2 2 2, busy 3
+again at once: (none)
+after reports: load 1 1 1, busy 3
+101 waits its backoff: 107→f2 108→f0 109→f1
+101 needed next: 101→f0
+backoff (ms) after 1 to 7 tries: 1000 2000 4000 8000 16000 30000 30000
+room again: 110→f2 111→f1
+30 s later, 101 lost: 101→f1 (held since 2200)
+fetcher 0 gone: 201→f1 202→f1; load 1000 2, busy 1
+300 reports taken: load 0 0 0, slot 1000 in a hand: false
+a cut report changes nothing: load 2 2 2
+5000 asked 6 times, waits 30000 ms after the last
+9096 asked 1 time: 9096→f0; after its first failure it waits 1000 ms
+300 given: 300→f0, then held 30 s: 300→f1; f0 late: in f1's hand true, asked again: (none); f1's report: in a hand false, load 0 0
