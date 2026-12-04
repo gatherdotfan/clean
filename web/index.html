@@ -933,11 +933,20 @@ setInterval(validator, 30000);
 
 function setState(kind, text) { $('state').className = 'state tag ' + kind; $('state-text').textContent = text; }
 
+// One request at a time, given up after 10 s; and a summary older than the one shown is not shown. timestampMs
+// is the node's wall clock (it goes on across a restart): a reply can come late, or from the CDN's cache (up to
+// 30 s stale), but never minutes older, so one that is takes the node's clock to have been set back.
+let asking = false, shownMs = 0;
 async function tick() {
+  if (asking) return;
+  asking = true;
+  const quit = new AbortController(), timer = setTimeout(() => quit.abort(), 10000);
   try {
-    const res = await fetch('/api/summary.json', { cache: 'no-store' });
+    const res = await fetch('/api/summary.json', { cache: 'no-store', signal: quit.signal });
     if (!res.ok) throw new Error(res.status);
     const d = await res.json();
+    if (d.timestampMs < shownMs && shownMs - d.timestampMs < 120000) return;
+    shownMs = d.timestampMs;
     lastOk = Date.now();
     setState('live', 'live');
     $('h-cluster').textContent = d.cluster;
@@ -1015,6 +1024,9 @@ async function tick() {
   } catch (err) {
     const age = lastOk ? (Date.now() - lastOk) / 1000 : Infinity;
     if (age > 60) setState('down', 'unreachable'); else if (age > 10) setState('', 'reconnecting');
+  } finally {
+    clearTimeout(timer);
+    asking = false;
   }
 }
 
