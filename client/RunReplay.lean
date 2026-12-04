@@ -1050,6 +1050,140 @@ structure Executed where
   stream : Stream
   /-- the workers that ran its transactions, as they are now (`Parallel`) -/
   workers : Array Parallel.Worker
+  /-- where its time went, in microseconds, and how many transactions ran where (`Phase`) -/
+  phases : Array UInt64
+
+/-! Where the executor's time goes. Every microsecond of `main`'s loop is counted in exactly one phase, so
+that over an interval the phases add up to its length; `step` counts its own, and the rest of the time it
+took (the bank hash, the chain it leaves) is `close`. Only clocks are read: nothing is decided by them. Work
+that is not IO may be done where its result is first needed, and then counts in that phase. -/
+namespace Phase
+-- (`step`: a block executed)
+/-- the status cache asked, and the signature checkers told of the block -/
+def cache : Nat := 0
+/-- the new bank: the clock and recent hashes, an epoch's turn, the stake rewards paid -/
+def bank : Nat := 1
+/-- with workers: the block told to them, the accounts each transaction uses, and the order -/
+def plan : Nat := 2
+/-- transactions' accounts read and sent to the workers -/
+def send : Nat := 3
+/-- waiting for the workers' answers -/
+def wait : Nat := 4
+/-- the accounts of a transaction run here, read -/
+def load : Nat := 5
+/-- a transaction run here -/
+def run : Nat := 6
+/-- a worker's answer taken in -/
+def take : Nat := 7
+/-- what a transaction changed, kept (and sent aside to be hashed) -/
+def keep : Nat := 8
+/-- the hashes sent aside, waited for at the block's end -/
+def drain : Nat := 9
+/-- the footer: votes credited, fees, the sysvars it closes with -/
+def footer : Nat := 10
+/-- the lattice hash moved by what changed -/
+def lattice : Nat := 11
+/-- waiting for the signature checkers -/
+def checks : Nat := 12
+/-- the rest of `step`: the bank hash, the chain it leaves -/
+def close : Nat := 13
+-- (`main`)
+/-- blocks read from the directory -/
+def blocks : Nat := 14
+/-- the next final block found, and its finality certificate checked -/
+def certs : Nat := 15
+/-- the node asked for the tip, and the fetchers for blocks -/
+def ask : Nat := 16
+/-- a block made final: its changes settled into the final world, the chains executed ahead pruned -/
+def settle : Nat := 17
+/-- the state saved (`checkpoint`), or the held accounts written to the log -/
+def save : Nat := 18
+/-- blocks made as a leader (or as if this node were one) -/
+def lead : Nat := 19
+/-- asleep: no block could be executed or made final -/
+def sleep : Nat := 20
+/-- the rest of the loop: signals, the transactions received, the vote service, the status written -/
+def loop : Nat := 21
+/-- how many of the above (each in microseconds; they add up to the time measured) -/
+def timed : Nat := 22
+-- (counts, not times)
+/-- transactions run here -/
+def here : Nat := 22
+/-- transactions run on the workers -/
+def onWorkers : Nat := 23
+/-- microseconds the workers took to run them, by their own clocks -/
+def workerUs : Nat := 24
+/-- blocks executed (ahead of being final too) -/
+def steps : Nat := 25
+/-- when the last phase ended (`Sys.nowUs`) -/
+def mark : Nat := 26
+def size : Nat := 27
+
+def names : Array String := #["cache", "bank", "plan", "send", "wait", "load", "run", "take", "keep", "drain",
+  "footer", "lattice", "checks", "close", "blocks", "certs", "ask", "settle", "save", "lead", "sleep", "loop"]
+
+def at_ (us : Array UInt64) (p : Nat) : UInt64 := if h : p < us.size then us[p] else 0
+
+/-- `us` with `v` added at `p`. -/
+def add (us : Array UInt64) (p : Nat) (v : UInt64) : Array UInt64 :=
+  if h : p < us.size then us.set p (us[p] + v) h else us
+
+/-- `us` with `v` at `p`. -/
+def put (us : Array UInt64) (p : Nat) (v : UInt64) : Array UInt64 :=
+  if h : p < us.size then us.set p v h else us
+
+/-- Nothing counted yet, from now. -/
+def start : IO (Array UInt64) := do
+  return put (Array.replicate size 0) mark (← Sys.nowUs)
+
+/-- Nothing counted yet, from when `us` was last marked. -/
+def restart (us : Array UInt64) : Array UInt64 := put (Array.replicate size 0) mark (at_ us mark)
+
+/-- `us` with the time since it was last marked added at `p`, and marked now. -/
+def lap (us : Array UInt64) (p : Nat) : IO (Array UInt64) := do
+  let now ← Sys.nowUs
+  let was := at_ us mark
+  return put (add us p (if now >= was then now - was else 0)) mark now
+
+/-- `us` with a block's `step` added, which began when `us` was last marked and ended now: what it did not
+count is `close`. -/
+def ofStep (us0 step : Array UInt64) : IO (Array UInt64) := do
+  let now ← Sys.nowUs
+  let was := at_ us0 mark
+  let took := if now >= was then now - was else 0
+  let mut us := us0
+  let mut counted : UInt64 := 0
+  for hk : k in [0:min step.size mark] do
+    have : k < min step.size mark := hk.upper
+    let v := step[k]'(by omega)
+    us := add us k v
+    if k < timed then
+      counted := counted + v
+  return put (add (add us close (if took >= counted then took - counted else 0)) steps 1) mark now
+
+/-- The sum of the timed phases. -/
+def total (us : Array UInt64) : UInt64 := Id.run do
+  let mut t : UInt64 := 0
+  for hk : k in [0:min us.size timed] do
+    have : k < min us.size timed := hk.upper
+    t := t + us[k]'(by omega)
+  return t
+
+/-- An interval of `us` microseconds that `phases` divide, in which `final` blocks were made final, as JSON. -/
+def json (phases : Array UInt64) (us final : UInt64) : String := Id.run do
+  let mut s := s!"\{\"us\": {us}, \"final\": {final}, \"executed\": {at_ phases steps}, \"here\": {at_ phases here}, \"onWorkers\": {at_ phases onWorkers}, \"workerUs\": {at_ phases workerUs}"
+  for hk : k in [0:names.size] do
+    s := s ++ s!", \"{names[k]}\": {at_ phases k}"
+  return s ++ "}"
+
+/-- The same, as a line: each phase in milliseconds. -/
+def line (phases : Array UInt64) (us final : UInt64) : String := Id.run do
+  let mut s := s!"phases       {us / 1000} ms, {final} blocks final, {at_ phases steps} executed:"
+  for hk : k in [0:names.size] do
+    s := s ++ s!" {names[k]} {at_ phases k / 1000}"
+  return s ++ s!" (ms; {at_ phases here} transactions run here, {at_ phases onWorkers} on the workers, who took {at_ phases workerUs / 1000} ms)"
+
+end Phase
 
 /-- Inflation as the features turned on after slot `since` leave it (`Features.inflation`). -/
 def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt64) : ByteArray := Id.run do
@@ -1372,6 +1506,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut rankedOrder := c.ranked
   let mut rankedEpoch := c.rankedEpoch
   let mut pool := pool0
+  -- (where the time goes: `Phase`)
+  let mut us ← Phase.start
   -- what this bank registers with its blockhash, from its parent's and the signatures the parent processed;
   -- what a durable nonce records as it advances is the parent's, registered with the latest blockhash
   let lamportsPerSignature := FeeRate.derive (FeeRate.ofBytes manifest.governor) c.lamportsPerSignature c.signatures
@@ -1383,7 +1519,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       pairs := pairs.push (Leader.keys tx)
     let again := Leader.repeated c.processed pairs
     if again != "" then
-      return ⟨c, again, 0, 0, Array.emptyWithCapacity 0, noStream, pool⟩
+      return ⟨c, again, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
     -- (and, in the first 151 blocks after the snapshot, the slots before it: the snapshot's status cache, as
     -- Agave looks it up, by its own hash of the message under the transaction's blockhash)
     if c.processed.size < 151 && o.snapshot.buckets.size != 0 then
@@ -1391,15 +1527,12 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         let tx := block.transactions[t]
         if StatusCache.has o.snapshot tx.message.blockhash (StatusCache.messageHash tx.signed) then
           return ⟨c, s!"transaction {t} was processed already, before the snapshot (AlreadyProcessed)", 0, 0,
-            Array.emptyWithCapacity 0, noStream, pool⟩
+            Array.emptyWithCapacity 0, noStream, pool, us⟩
   -- (the signature checkers start on the block at once, each reading it for itself)
   for fd in askChecker do
     let _ ← Sys.writeFully fd (u64 slot)
   let started ← Sys.nowMs
-  let mut mark ← Sys.nowUs
-  let mut usLoad : UInt64 := 0
-  let mut usRun : UInt64 := 0
-  let mut usKeep : UInt64 := 0
+  us ← Phase.lap us Phase.cache
   -- every account this block changes, as it was before the block (its table grows as it fills: a block
   -- may change more accounts than it first has room for)
   let mut touched : Array Sbpf.Account := Array.emptyWithCapacity 4096
@@ -1507,6 +1640,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       packed := Wire.putU64 (packed ++ v.vote) v.stake
     machine := { machine with stakes := packed }
   machine := { machine with clock := clock, blockhash := latest, lamportsPerSignature := c.lamportsPerSignature, sysvars := sysvars }
+  us ← Phase.lap us Phase.bank
   -- (with workers: each is told of the block, and which transaction waits for which is planned now)
   let parallel := pool.size != 0 && !o.choose && !o.lines && o.trace == Sbpf.notFound
   if parallel then
@@ -1528,6 +1662,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let hashing := parallel && pool.size >= 2
   let lastWriter := if hashing then lastWriters planUses places firsts.size else Array.emptyWithCapacity 0
   let mut aside := Aside.empty
+  us ← Phase.lap us Phase.plan
   -- (how many each waits for still, those free to go (in order), those whose answer came, and those too large
   -- to send; which workers hold each account as the last sent that may change it leaves it (a bit each), where
   -- each went (`Parallel.idle`, ...), and for each worker those that may follow what it has in hand)
@@ -1683,6 +1818,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                   if ho : u < onWorker.size then
                     onWorker := onWorker.set u Parallel.here ho
                   holders := Array.replicate holders.size 0
+        us ← Phase.lap us Phase.send
         let mut heard := false
         for wi in [0:pool.size] do
           if hw : wi < pool.size then
@@ -1719,6 +1855,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               waiter.commit seq 5
             else
               waiter.cancel
+        us ← Phase.lap us Phase.wait
     let tx := if h : t < candidates.size then candidates[t] else Tx.failed ""
     let raw := if h : t < stream.offered.size then stream.offered[t] else ByteArray.empty
     let msg := tx.message
@@ -1732,10 +1869,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       world := world.keep a false
     if o.lines then
       IO.println s!"begin {t}"
-    if o.timing then
-      let now ← Sys.nowUs
-      usLoad := usLoad + (now - mark)
-      mark := now
+    us ← Phase.lap us Phase.load
     let traced := t == o.trace && (if o.traceSlot == 0 then firstBlock else slot == o.traceSlot)
     let capped := if traced then o.cap else 0
     let bank : Bank.Bank := ⟨{ machine with cap := capped }, accounts, (if known then msg.blockhash else latest), c.lamportsPerSignature⟩
@@ -1756,7 +1890,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           while got.isNone do
             got ← x.hear.recv 1000
         drained := drained.push { x with queue := Array.emptyWithCapacity 4 }
-      return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained⟩
+      return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us⟩
     -- (the machine as it is now: programs were registered while others were sent out)
     let receipt := if answered.size != 0 then Parallel.receiptOf answered { bank with machine := machine } else bank.process tx false
     -- (as a leader: only what is charged, and fits in what is left of the block's limits; its estimated cost
@@ -1794,10 +1928,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       kept := kept.push t
     if receipt.charged || noop then
       cached := (cached.push pair.1).push pair.2
-    if o.timing then
-      let now ← Sys.nowUs
-      usRun := usRun + (now - mark)
-      mark := now
+    us ← Phase.lap us (if fromWorker then Phase.take else Phase.run)
+    if fromWorker then
+      us := Phase.add (Phase.add us Phase.onWorkers 1) Phase.workerUs (Parallel.tookOf answered)
+    else
+      us := Phase.add us Phase.here 1
     machine := { receipt.bank.machine with clock := clock }
     signatures := signatures + tx.signatures.size.toUInt64
     units := units + receipt.units
@@ -1877,10 +2012,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       for wi in [0:pool.size] do
         if hw : wi < pool.size then
           pool := pool.set wi { pool[wi].withPrograms (Array.emptyWithCapacity 64) with held := Array.emptyWithCapacity 64, forget := true } hw
-    if o.timing then
-      let now ← Sys.nowUs
-      usKeep := usKeep + (now - mark)
-      mark := now
+    us ← Phase.lap us Phase.keep
     if o.lines then
       IO.println s!"tx {t} {Base58.encode (if hs : tx.signatures.size ≠ 0 then tx.signatures[0]'(by omega) else ByteArray.empty)} err={if receipt.error == "" then "-" else receipt.error} charged={receipt.charged} fee={receipt.fee} cu={receipt.units} bal={balances}"
       for line in receipt.logs do
@@ -1953,9 +2085,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (the hashes still to come back)
   if hashing then
     aside ← aside.drain pool
+  us ← Phase.lap us Phase.drain
   -- (a block received over the limits is dead to Agave, and is not voted on)
   if over != "" then
-    return ⟨c, over, 0, 0, Array.emptyWithCapacity 0, noStream, pool⟩
+    return ⟨c, over, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
   -- ---- the block's end
   -- (a leader's block: its blockhash is that of the entries sent, and it is made now, within the bounds)
   let nowUs ← Sys.nowUs
@@ -1976,9 +2109,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- them), and who made the previous block final (their roots advance)
   let certs := Alpenglow.parse block.certificates
   if certs.error != "" then
-    return ⟨c, certs.error, 0, 0, Array.emptyWithCapacity 0, noStream, pool⟩
+    return ⟨c, certs.error, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
   if certs.rewardSlot != 0 && certs.rewardSlot + 8 != slot then
-    return ⟨c, s!"its footer rewards slot {certs.rewardSlot}, which is not eight slots back", 0, 0, Array.emptyWithCapacity 0, noStream, pool⟩
+    return ⟨c, s!"its footer rewards slot {certs.rewardSlot}, which is not eight slots back", 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
   -- (the vote accounts it credits, and for each the account and its state as the footer leaves it)
   let mut voteKeys : Array ByteArray := Array.emptyWithCapacity 1024
   let mut voteSlots : Array UInt64 := Array.replicate 4096 0
@@ -2107,8 +2240,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   for hk : k in [(if c.processed.size >= 151 then c.processed.size - 150 else 0):c.processed.size] do
     processed := processed.push c.processed[k]
   processed := processed.push cached
-  let usFooter := (← Sys.nowUs) - mark
-  mark ← Sys.nowUs
+  us ← Phase.lap us Phase.footer
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
   let (moved, sum) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside
   world := moved
@@ -2116,19 +2248,20 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     for was in touched do
       let now ← world.get was.key
       IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
-  let usHash := (← Sys.nowUs) - mark
+  us ← Phase.lap us Phase.lattice
   if o.timing then
-    IO.println s!"timing: accounts read {usLoad / 1000} ms, transactions run {usRun / 1000} ms, changes kept {usKeep / 1000} ms, footer and closing {usFooter / 1000} ms, lattice hash {usHash / 1000} ms"
+    IO.println s!"timing: accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
   let inner := Sha256.hash (c.bankHash ++ u64 signatures ++ block.blockhash)
   let mut bankHash := Sha256.hash (inner ++ LtHash.bytes sum)
   -- what the signature checkers found
-  let waited ← Sys.nowUs
+  us ← Phase.lap us Phase.close
   let mut bad : UInt64 := 0
   for fd in hearChecker do
     let answer ← Sys.read fd 8
     bad := bad + (if answer.size == 8 then Wire.u64 answer 0 else 0xFFFFFFFF)
+  us ← Phase.lap us Phase.checks
   if o.timing && hearChecker.size != 0 then
-    IO.println s!"timing: waited {((← Sys.nowUs) - waited) / 1000} ms for the signature checks"
+    IO.println s!"timing: waited {Phase.at_ us Phase.checks / 1000} ms for the signature checks"
   let took := (← Sys.nowMs) - started
   if !o.live || (block.bankHash.size == 32 && bankHash != block.bankHash) then
     IO.println s!"slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
@@ -2143,7 +2276,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
     leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push world.top, processed,
     lamportsPerSignature, signatures⟩
-  return ⟨next, "", signatures, bad, kept, stream, pool⟩
+  return ⟨next, "", signatures, bad, kept, stream, pool, us⟩
 
 /-- Position in `tree` of the chain of block `id` of `slot`, or `Sbpf.notFound`. -/
 def chainAt (tree : Array Chain) (slot : UInt64) (id : ByteArray) : Nat := Id.run do
@@ -2296,13 +2429,15 @@ def announce (sock : UInt64) (port : UInt16) (stateDir : String) (m : Snapshot.M
     fail s!"cannot write to {stateDir}/replay"
   tell sock port (signersEvent epoch)
 
-/-- How the executor is going, for the node to show (see `Export.json`). -/
-def status (slot executed early certified tip savedSlot : UInt64) (stopped : Bool) (recent : Array Bool) (recentAt : UInt64) : IO ByteArray := do
+/-- How the executor is going, for the node to show (see `Export.json`); `phases`: where its time went since it
+last said (`Phase.json`). -/
+def status (slot executed early certified tip savedSlot : UInt64) (stopped : Bool) (recent : Array Bool) (recentAt : UInt64)
+    (phases : String) : IO ByteArray := do
   -- of the last 1,000 blocks made final while this node was at the tip (not catching up), how many it had executed first
   let mut recentEarly := 0
   for b in recent do
     if b then recentEarly := recentEarly + 1
-  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"recentFinal\": {min recentAt recent.size.toUInt64}, \"recentEarly\": {recentEarly}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}}".toUTF8
+  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"recentFinal\": {min recentAt recent.size.toUInt64}, \"recentEarly\": {recentEarly}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}, \"phases\": {phases}}".toUTF8
 
 def main : IO Unit := do
   let args ← RunProgram.args
@@ -2744,7 +2879,12 @@ def main : IO Unit := do
   let mut poolAt : Array UInt64 := Array.emptyWithCapacity 10000
   -- (without --live, with --shadow: the transactions of the block led again last)
   let mut previous : Array Tx.Transaction := Array.emptyWithCapacity 0
+  -- (where the time goes, since `since`, when `sinceN` blocks were final: `Phase`)
+  let mut phases ← Phase.start
+  let mut since := Phase.at_ phases Phase.mark
+  let mut sinceN := n
   repeat
+    phases ← Phase.lap phases Phase.loop
     -- ---- a stop asked for (SIGTERM, SIGINT): between blocks, so the state saved below is that of a block
     if live then
       let sig ← Sys.stopAsked
@@ -2796,6 +2936,7 @@ def main : IO Unit := do
         readySeen := s
     -- ---- a block to make as the slot's leader (or as if this node were)
     if leadNext != 0 && (← Sys.nowMs) >= leadAt && (!leadReal || leadNext > led) then
+      phases ← Phase.lap phases Phase.loop
       let started ← Sys.nowMs
       let target := leadNext
       leadNext := 0
@@ -2873,6 +3014,7 @@ def main : IO Unit := do
         let root := if hr : 0 < order.size then (if hn : order[0] < nodes.size then nodes[order[0]].vote else ByteArray.empty) else ByteArray.empty
         let addr := addressOf book root
         IO.println s!"slot {target}: as its leader this node would make block {Base58.encode w.id} on slot {leadChain.slot}: {r.kept.size} of {offered.size} transactions, {rewarding w.final}, {r.stream.count} shreds, bank hash {Base58.encode r.chain.bankHash}, {if ok then "valid" else s!"NOT VALID ({if r.error != "" then r.error else check.error})"}, in {took} ms; its first shred to {Base58.encode root} at {if addr == 0 then "no known address" else s!"{Ip.toString (addr >>> 16).toUInt32}:{addr &&& 0xFFFF}"}"
+      phases ← Phase.lap phases Phase.lead
     if (count != 0 && n == count) || (until_ != 0 && final.slot >= until_) then
       break
     -- (the vote service is told again every ten seconds, in case it started since)
@@ -2892,11 +3034,13 @@ def main : IO Unit := do
     let mut chosen := Sbpf.notFound
     if live then
       -- what has arrived in the directory since
+      phases ← Phase.lap phases Phase.loop
       for s in [1:257] do
         if waitingAt waiting (final.slot + s.toUInt64) == Sbpf.notFound then
           let w ← savedBlock blocksDir (final.slot + s.toUInt64)
           if w.block.error == "" then
             waiting := waiting.push w
+      phases ← Phase.lap phases Phase.blocks
       let (found, _, _, known) := next waiting final.slot final.id true
       if found == Sbpf.notFound && waitingAt waiting known != Sbpf.notFound then
         -- (the block held for that slot is not the one the chain made final: it goes, to be fetched again)
@@ -2928,6 +3072,7 @@ def main : IO Unit := do
             IO.println s!"slot {w.slot}: its certificate that slot {w.final.finalSlot} is final does not hold, and is ignored"
             waiting := waiting.set via { w with final := Alpenglow.parse ByteArray.empty } hv
             continue
+      phases ← Phase.lap phases Phase.certs
       -- blocks that are not here are asked for: those the chain is known to need, and those old enough
       -- that the node should have delivered them by now
       let now ← Sys.nowMs
@@ -2942,15 +3087,18 @@ def main : IO Unit := do
               asked := asked.set (want.toNat % 4096) now (by omega)
               let fd := askFetcher[want.toNat % askFetcher.size]'(Nat.mod_lt _ (Nat.pos_of_ne_zero ha))
               let _ ← Sys.writeFully fd (u64 want)
+      phases ← Phase.lap phases Phase.ask
     else
       -- of the blocks saved for the slots after this one: the one built on it that leads to a block some
       -- footer calls final (a leader's blocks can be passed over by the next leader), or, where the saved
       -- blocks end and no footer says, the first one built on it
+      phases ← Phase.lap phases Phase.loop
       for s in [1:65] do
         if waitingAt waiting (final.slot + s.toUInt64) == Sbpf.notFound then
           let w ← savedBlock blocksDir (final.slot + s.toUInt64)
           if w.block.error == "" then
             waiting := waiting.push w
+      phases ← Phase.lap phases Phase.blocks
       if hw : waiting.size = 0 then
         fail s!"no block is saved for the slots after {final.slot}"
         return
@@ -2974,6 +3122,7 @@ def main : IO Unit := do
         else
           fail s!"the block saved for slot {first.slot} is built on slot {first.parent}, and the state is that of slot {final.slot}"
           return
+      phases ← Phase.lap phases Phase.certs
     if hc : chosen < waiting.size then
       -- its chain: the one it was executed into ahead of now, or executed now
       let w := waiting[chosen]'hc
@@ -3020,7 +3169,9 @@ def main : IO Unit := do
           let replayed ← step world final { lw with block := { lw.block with bankHash := ByteArray.empty } } { o with live := true }
             false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0)
           pure (some (lr, (Block.verify lr.stream.data leadKey 0 final.latest (Sbpf.zeros ByteArray.empty 32)).error, replayed, again_))
+        phases ← Phase.lap phases Phase.lead
         let r ← step world final w o (n == 0) askChecker hearChecker noStream workers
+        phases ← Phase.ofStep phases r.phases
         workers := r.workers
         match tried with
         | none => pure ()
@@ -3071,6 +3222,7 @@ def main : IO Unit := do
         if votes != 0 then
           announce sock votes stateDir final.manifest nextStakes.epoch
           announced := announced.push nextStakes.epoch
+      phases ← Phase.lap phases Phase.settle
       -- ---- with enough held, or after ten minutes, the changes go to the log
       let now ← Sys.nowMs
       if live && (world.full || now - savedAt > 600000) then
@@ -3081,11 +3233,21 @@ def main : IO Unit := do
         IO.println s!"state        saved at slot {final.slot}: {held} accounts were held, the log is {Fmt.thousands world.logged} bytes · {(← Sys.nowMs) - now} ms"
       else if world.full then
         world ← world.save final.slot
+      phases ← Phase.lap phases Phase.save
       if live && now - reported >= 5000 then
-        let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false finals finalsAt)
+        let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false finals finalsAt (Phase.json phases (Phase.at_ phases Phase.mark - since) (n - sinceN)))
         IO.println s!"slot {final.slot}: {n} blocks executed, every bank hash matching, {early} of them before they were final, {certified} certificates checked{if invalid != 0 then s!", {invalid} blocks not valid" else ""} · {(now - reported) / (n - reportedAt)} ms a block · {if tip > final.slot then tip - final.slot else 0} slots behind"
+        IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN))
         reported := now
         reportedAt := n
+        since := Phase.at_ phases Phase.mark
+        phases := Phase.restart phases
+        sinceN := n
+      else if !live && timing && Phase.at_ phases Phase.mark - since >= 5000000 then
+        IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN))
+        since := Phase.at_ phases Phase.mark
+        phases := Phase.restart phases
+        sinceN := n
       continue
     -- ---- with --live, none can be made final yet: the first block that can be executed is, on its parent's
     -- chain, ahead of being known final (if its bank hash is not the one its footer states, nothing is built on it)
@@ -3101,7 +3263,9 @@ def main : IO Unit := do
       let x := waiting[best]'hb
       waiting := waiting.set best { x with executed := true } hb
       let p := chainAt tree x.parent x.block.parentId
+      phases ← Phase.lap phases Phase.certs
       let r ← step world (if hp : p < tree.size then tree[p]'hp else final) x o false askChecker hearChecker noStream workers
+      phases ← Phase.ofStep phases r.phases
       workers := r.workers
       let valid := r.error == "" && r.chain.bankHash == x.block.bankHash
       tell sock votes (executedEvent x valid)
@@ -3130,7 +3294,12 @@ def main : IO Unit := do
         invalid := invalid + 1
         IO.println s!"slot {x.slot}: {if r.error != "" then r.error else "its bank hash is not the one its footer states"}, so it is not built on"
       continue
+    phases ← Phase.lap phases Phase.loop
     IO.sleep 20
+    phases ← Phase.lap phases Phase.sleep
+  if live || timing then
+    phases ← Phase.lap phases Phase.loop
+    IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN))
   if live then
     let _ ← checkpoint world dir blocksDir savedSlot final
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"
