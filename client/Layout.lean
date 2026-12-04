@@ -2,6 +2,7 @@ import Ipc
 import Net.Xdp
 import Tally
 import Solana.Shred
+import Solana.Snapshot
 
 /-!
 # What the tiles share
@@ -163,6 +164,9 @@ structure Config where
   without a snapshot. -/
   staked : ByteArray
   stakedNext : UInt64
+  /-- The stakes of the epochs the loaded snapshot records (its manifest's `epochStakes`): the turbine tree of a
+  slot in one of them is built from these, as those epochs have no `stakes-EPOCH.bin`; empty without a snapshot. -/
+  epochStakes : Array Snapshot.EpochStakes
   /-- The state directory (`--state`), shared with the executor and the vote service: each epoch's stakes as it
   turns (`STATE/live/stakes-EPOCH.bin`, for the schedules of the epochs after the snapshot's) and the vote
   service's counters (`STATE/vote.json`); empty for none. -/

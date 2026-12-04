@@ -250,6 +250,30 @@ def readStakes (dir : String) (epoch : UInt64) : IO (String × Option Snapshot.E
   let (why, file) ← Sys.readFileOrWhy s!"{dir}/stakes-{epoch}.bin" (stakesMost + 1)
   return stakesFile epoch why file
 
+/-- The stakes of `epoch` among `known` (a snapshot manifest's `epochStakes`), if it records them. -/
+def inSnapshot (known : Array Snapshot.EpochStakes) (epoch : UInt64) : Option Snapshot.EpochStakes := Id.run do
+  for e in known do
+    if e.epoch == epoch then
+      return some e
+  return none
+
+/-- The stakes a shred of a slot of `epoch` is passed on by, as Agave's retransmit takes them
+(`turbine/src/cluster_nodes.rs`, `ClusterNodesCache::get`: the slot's own epoch, and `Bank::epoch_staked_nodes`
+of it, the bank's `epoch_stakes`): those the snapshot records (`known`, its manifest's `epochStakes`, which are
+the bank's `epoch_stakes`), else those the executor left for it when its turn came (`stakesFile`, from `why` and
+`file`, as `Sys.readFileOrWhy` read `stakes-{epoch}.bin`). The snapshot's come first: the epochs it records
+have no file, and for one that had both they are the same stakes, fixed when the epoch's schedule was. -/
+def treeStakes (known : Array Snapshot.EpochStakes) (epoch why : UInt64) (file : ByteArray) : String × Option Snapshot.EpochStakes :=
+  match inSnapshot known epoch with
+  | some e => ("", some e)
+  | none => stakesFile epoch why file
+
+/-- `treeStakes`, reading the executor's file in `dir` only when the snapshot does not record the epoch. -/
+def readTreeStakes (known : Array Snapshot.EpochStakes) (dir : String) (epoch : UInt64) : IO (String × Option Snapshot.EpochStakes) := do
+  match inSnapshot known epoch with
+  | some e => return ("", some e)
+  | none => readStakes dir epoch
+
 /-- `t` with the schedules of the epochs after its newest added, from `files`: `stakes-EPOCH.bin` of each of the
 epochs after it in turn, as `Sys.readFileOrWhy` read it (why it could not be, and its bytes). It stops at the
 first that is not there, and at the first that is not whole (`stakesFile`) or gives no schedule, and then says

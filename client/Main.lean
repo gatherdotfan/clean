@@ -379,6 +379,7 @@ def main : IO Unit := do
   let mut schedule := ByteArray.empty
   let mut staked := ByteArray.empty
   let mut stakedNext : UInt64 := 0
+  let mut epochStakes : Array Snapshot.EpochStakes := Array.emptyWithCapacity 0
   if stateDir != "" then
     let fd ← Sys.openFile s!"{stateDir}/manifest.bin" 0
     if Sys.isErr fd then
@@ -392,7 +393,9 @@ def main : IO Unit := do
     schedule := extended
     if wrong != "" then
       IO.eprintln s!"leansol: {stateDir}/live {wrong}: the leader schedule is not known past the epoch before it"
-    -- (and the validators with stake in those epochs, for the gossip tile)
+    -- (the stakes of those epochs, for the follow tiles' turbine trees; and the validators with stake in them,
+    -- for the gossip tile)
+    epochStakes := manifest.epochStakes
     for e in manifest.epochStakes do
       stakedNext := max stakedNext (e.epoch + 1)
       for v in e.voters do
@@ -401,7 +404,7 @@ def main : IO Unit := do
     let (low, high) := LeaderSchedule.covers schedule
     IO.eprintln s!"leansol: leader schedule for slots {low} to {high - 1}, from the stakes in the snapshot of slot {manifest.slot} and those the executor worked out since"
   let cfg : Config :=
-    { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule, staked := staked, stakedNext := stakedNext,
+    { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule, staked := staked, stakedNext := stakedNext, epochStakes := epochStakes,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
       cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool, spoolMinFree := spoolMinFree,
       stateDir := stateDir, net := netMode, tpuPort := tpuPort, transactions := transactions }

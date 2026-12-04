@@ -1,0 +1,12 @@
+from the manifest: epoch 1100, 655 vote accounts, total 423388802606233945
+from the file: epoch 1100, 655 vote accounts, total 423388802606233945
+staked nodes in turbine order: 655 and 655, the same nodes in the same order: true
+the first three: HEL1USMZKAL2odpNBj2oCjffnFGaYwmbGmyewGv1e2TU Fd7btgySsrjuo25CJCj7oE7VPMyezDhnx7pZkj2v69Nk DRpbCBMxVnDK7maPM5tGv6MvB3v1sRMC86PZ8okm21hy
+a shred's root and the first nodes it sends to: 376 17 131 7 11 145
+trees of 64 shreds, the same from either: 64 of 64
+epoch 1100, in the manifest, its file cut short: epoch 1100, 655 vote accounts, total 423388802606233945
+epoch 1101, in the manifest: epoch 1101, 1 vote accounts, total 7
+epoch 1100, not in the manifest, no file: none (nothing wrong)
+epoch 1100, not in the manifest, its file cut short: none (stakes-1100.bin is not an epoch's stakes (104716 bytes))
+epoch 1100, not in the manifest, a file that cannot be read: none (stakes-1100.bin cannot be read (errno 21))
+epoch 1102, not in the manifest, epoch 1100's file: none (stakes-1102.bin holds the stakes of epoch 1100)
