@@ -3,6 +3,7 @@ import Net.Ip
 import Solana.Gossip
 import Solana.Table
 import Solana.Snapshot
+import Solana.LeaderSchedule
 import Solana.Tip
 import Directory
 
@@ -224,6 +225,8 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
   for k in [0:cfg.staked.size / 32] do
     staked := staked.insert cfg.staked (32 * k)
   let mut stakedNext := cfg.stakedNext
+  -- (the epoch whose stakes file was last found not whole, as reported)
+  let mut stakedBad : UInt64 := 0xFFFFFFFFFFFFFFFF
   let mut st := State.create storeCap staked
   let rnd ← IO.getRandomBytes 8
   let mut rng := Wire.u64 rnd 0 ||| 1
@@ -261,14 +264,23 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
       lastPrune := now
       -- (first, the stakes of any epoch that has turned since: the executor leaves them in the state directory)
       if cfg.stateDir != "" then
+        -- (only from a whole file of the epoch: none further is an epoch not turned yet; one that cannot be
+        -- read, or is not whole, stops here and is said, once)
+        let mut more := true
         for _ in [0:16] do
-          let b ← Sys.readFile s!"{cfg.stateDir}/live/stakes-{stakedNext}.bin" 0x1000000
-          if b.size < 16 then
-            break
-          for v in (Snapshot.EpochStakes.ofBytes b).voters do
-            if v.stake != 0 && v.node.size == 32 then
-              st := { st with staked := st.staked.insert v.node 0 }
-          stakedNext := stakedNext + 1
+          if more then
+            let (wrong, got) ← LeaderSchedule.readStakes s!"{cfg.stateDir}/live" stakedNext
+            match got with
+            | none =>
+              more := false
+              if wrong != "" && stakedBad != stakedNext then
+                stakedBad := stakedNext
+                IO.eprintln s!"leansol: gossip: {cfg.stateDir}/live {wrong}: its validators are not kept as staked"
+            | some stakes =>
+              for v in stakes.voters do
+                if v.stake != 0 && v.node.size == 32 then
+                  st := { st with staked := st.staked.insert v.node 0 }
+              stakedNext := stakedNext + 1
       if st.nodes.count >= st.nodes.capacity - st.nodes.capacity / 4 then
         let wall ← Sys.nowMs
         let nodes := st.nodes.prune st.staked (wall - pruneAfterMs) (wall + aheadMs)

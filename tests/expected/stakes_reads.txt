@@ -1,0 +1,18 @@
+whole: epoch 7, 4 validators, total 11000000
+missing: none (the epoch has not turned)
+a directory: REFUSED: stakes-7.bin cannot be read (errno 21)
+empty: REFUSED: stakes-7.bin is not an epoch's stakes (0 bytes)
+cut inside a validator: REFUSED: stakes-7.bin is not an epoch's stakes (606 bytes)
+cut where a validator ends: REFUSED: stakes-7.bin is damaged or cut short: its validators' stakes add up to 10000000, not to the total it gives, 11000000
+of another epoch: REFUSED: stakes-7.bin holds the stakes of epoch 6
+a stake changed: REFUSED: stakes-7.bin is damaged or cut short: its validators' stakes add up to 10000000, not to the total it gives, 11000000
+no file of epoch 7: slots 600 to 699
+epoch 7 whole: slots 600 to 799
+epochs 7 and 8 whole: slots 600 to 899
+epoch 7 cut where a validator ends: slots 600 to 699, then not known: stakes-7.bin is damaged or cut short: its validators' stakes add up to 10000000, not to the total it gives, 11000000
+epoch 7 whole, epoch 8 cut inside a validator: slots 600 to 799, then not known: stakes-8.bin is not an epoch's stakes (300 bytes)
+epoch 7 holding epoch 6's stakes: slots 600 to 699, then not known: stakes-7.bin holds the stakes of epoch 6
+epoch 7 a directory: slots 600 to 699, then not known: stakes-7.bin cannot be read (errno 21)
+epoch 7 with no validator: slots 600 to 699, then not known: stakes-7.bin gives no leader schedule (0 validators)
+epoch 7 read in part from the cut file, as before: 20 of its 100 slots with another leader than the whole file gives
+epoch 7 with the cut file now: 0 of its 100 slots with another leader, 100 with none known

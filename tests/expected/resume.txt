@@ -29,6 +29,8 @@ stakes-12.bin with no validators: taken
 stakes-12.bin missing: the epoch has not turned: none further
 stakes-12.bin a directory: STOPS: stakes-12.bin cannot be read (errno 21)
 stakes-12.bin cut inside a validator: STOPS: stakes-12.bin is not an epoch's stakes (400 bytes)
+stakes-12.bin cut where a validator ends: STOPS: stakes-12.bin is damaged or cut short: its validators' stakes add up to 434041037028460038, not to the total it gives, 651061555542690057
+stakes-12.bin with a total not its validators': STOPS: stakes-12.bin is damaged or cut short: its validators' stakes add up to 651061555542690057, not to the total it gives, 1000
 stakes-12.bin shorter than its header: STOPS: stakes-12.bin is not an epoch's stakes (9 bytes)
 stakes-12.bin of another epoch: STOPS: stakes-12.bin holds the stakes of epoch 11
 stakes-12.bin longer than it may be: STOPS: stakes-12.bin is longer than it may be (1000 bytes)
