@@ -2923,26 +2923,31 @@ def main : IO Unit := do
       fail s!"{livePath} {keysWrong}: not going on from it"
       return
     world := { world with stakeKeys := keys }
-    -- the stakes of epochs the snapshot did not know (none further is an epoch not turned yet), and rewards
-    -- still being paid
+    -- the stakes of the epochs a run in the saved slot's epoch works with that the snapshot does not record,
+    -- each read by its number (each epoch's turn wrote the next one's, `stakes-EPOCH.bin`): the epoch's own
+    -- and the next's (certificates, the stake programs see, the next turn), and the one before's (certificates
+    -- of its last blocks). Only those: a state many epochs past its snapshot reads three files, not one for each
+    -- turn. One that is missing stops it, as going on would check certificates against no validators; only
+    -- the epoch before may be absent, when it is older than the snapshot's newest (no file was ever written)
     let mut known := manifest.epochStakes
     let mut newest : UInt64 := 0
     for e in known do
       if e.epoch > newest then
         newest := e.epoch
-    let mut more := true
-    for _ in [0:8] do
-      if more then
-        let (stakesWhy, stakesFile) ← Sys.readFileOrWhy s!"{livePath}/stakes-{newest + 1}.bin" (0x1000000 + 1)
-        let (stakesWrong, there) := Resume.stakesOf (newest + 1) stakesWhy stakesFile 0x1000000
+    let now := epochOf manifest slot
+    let needed : Array UInt64 := if now == 0 then #[now, now + 1] else #[now - 1, now, now + 1]
+    for e in needed do
+      if (LeaderSchedule.inSnapshot known e).isNone then
+        let (stakesWhy, stakesFile) ← Sys.readFileOrWhy s!"{livePath}/stakes-{e}.bin" (0x1000000 + 1)
+        let (stakesWrong, there) := Resume.stakesOf e stakesWhy stakesFile 0x1000000
         if stakesWrong != "" then
           fail s!"{livePath} {stakesWrong}: not going on from it"
           return
         if there then
           known := known.push (Snapshot.EpochStakes.ofBytes stakesFile)
-          newest := newest + 1
-        else
-          more := false
+        else if e >= now || e > newest then
+          fail s!"{livePath}/stakes-{e}.bin is missing: the stakes of epoch {e}, which a run in slot {slot} (epoch {now}) needs: not going on from it"
+          return
     manifest := { manifest with epochStakes := known }
     if Wire.u8 (← world.get Sbpf.epochRewardsSysvar).data 80 == 1 then
       let (rewardsWhy, file) ← Sys.readFileOrWhy s!"{livePath}/rewards.bin" (0x10000000 + 1)
