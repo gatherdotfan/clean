@@ -333,6 +333,7 @@ struct Var {
   bool hidden;
   Node *lit;   // bound by `let x := <number literals>` with no type: Nat until a later use asks for another
   Node *bad;   // ... whose `-` or `~~~` is an error unless such a use makes it other than a Nat
+  struct Var *of; // the variable of a `for` over such a `let` of an array: its uses decide the array's type
   int reg;     // the register that holds it for the whole function, or 0 (it lives in its frame slot)
   u64 uses;    // how often it is read or written, loops counting for more: decides who gets a register
 };

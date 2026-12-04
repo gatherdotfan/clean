@@ -179,18 +179,36 @@ static Expr *mk_let(Var *v, Expr *init, Expr *body, Node *at) {
 // makes `start`, and its `3 * 8192`, a UInt64. leanc elaborates in one pass, so such a `let` binds a Nat
 // for now (`Var.lit`); the first use that needs another integer type records it on the `let` and starts
 // the declaration over, now with that type as if written. Each `let` is decided once, so this ends.
+//
+// So too an array of them, `let xs := #[1, 2]`: its elements' type is one to be found, Nat only if nothing
+// fixes it. A use that wants an array of another integer type (an argument, the result), an element of
+// another type pushed or set, or a use of an element taken by `for` decides it in the same way.
 static void demand(Var *v, Type *t) {
-  if (!v->lit || !t || !cx->restart) return;
+  if (!t || !cx->restart) return;
   t = ty_strip(t);
-  if (!ty_is_int(t) || t == v->type) return;
+  if (v->of) { // an element of such an array, taken by `for`: the array's type follows from it
+    if (ty_is_int(t)) demand(v->of, ty_array(t));
+    return;
+  }
+  if (!v->lit) return;
+  Type *now = ty_strip(v->type);
+  bool arr = now->kind == K_ARRAY;
+  if (arr ? !(t->kind == K_ARRAY && ty_is_int(ty_strip(t->elem))) : !ty_is_int(t)) return;
+  if (arr) t = ty_array(ty_strip(t->elem));
+  if (t == now) return;
   v->lit->ltype = t;
   __builtin_longjmp(cx->restart, 1);
 }
 
-// A `let` with no type, whose value is number literals only (and `let`s like it): its type waits for a use.
+// A `let` with no type, whose value is number literals only (and `let`s like it), or an array literal of
+// them (`is_lit_array`): its type waits for a use.
 static bool is_literalish(Node *n);
+static bool is_lit_array(Node *n);
 static bool lit_let(Node *s, Expr *init) {
-  return !s->type && !s->a && !s->ltype && cx->restart && ty_strip(init->type) == ty_nat && is_literalish(s->b);
+  if (s->type || s->a || s->ltype || !cx->restart) return false;
+  Type *t = ty_strip(init->type);
+  if (t == ty_nat) return is_literalish(s->b);
+  return t->kind == K_ARRAY && ty_strip(t->elem) == ty_nat && is_lit_array(s->b);
 }
 
 static void unop_on_nat(Node *n) __attribute__((noreturn));
@@ -710,7 +728,7 @@ static bool is_literalish(Node *n) {
   if (n->kind == N_NUM) return true;
   if (n->kind == N_IDENT) {
     Var *v = find_local(n->name);
-    return v && v->lit;
+    return v && ((v->lit && ty_strip(v->type)->kind != K_ARRAY) || (v->of && v->of->lit));
   }
   if (n->kind == N_UNOP && n->name != S("!")) return is_literalish(n->a);
   if (n->kind == N_BINOP) {
@@ -723,13 +741,27 @@ static bool is_literalish(Node *n) {
   return false;
 }
 
+// An array literal of number literals (and `let`s of them), or a `let` of such an array still waiting.
+static bool is_lit_array(Node *n) {
+  if (n->kind == N_IDENT) {
+    Var *v = find_local(n->name);
+    return v && v->lit && ty_strip(v->type)->kind == K_ARRAY;
+  }
+  if (n->kind != N_ARRLIT || n->n == 0) return false;
+  for (int i = 0; i < n->n; i++)
+    if (!is_literalish(n->list[i])) return false;
+  return true;
+}
+
 // The `let`s of number literals that `n` reads become Nats for good, as Lean's default instance makes them
-// where it must decide (both sides of a shift, an index): a later use that wants another type is an error.
+// where it must decide (both sides of a shift, an index; an array indexed): a later use that wants another
+// type is an error.
 static void lock(Node *n) {
   if (n->kind == N_IDENT) {
     Var *v = find_local(n->name);
+    if (v && v->of) v = v->of;
     if (v && v->lit) {
-      v->lit->ltype = ty_nat;
+      v->lit->ltype = ty_strip(v->type); // Nat, or an array of Nats
       v->lit = NULL;
     }
   } else if (n->kind == N_UNOP || n->kind == N_BINOP) {
@@ -783,7 +815,7 @@ static Expr *elab_binop(Node *n, Type *expected) {
     lock(n->a);
     lock(n->b);
   }
-  if (is_literalish(n->a) && !want) {
+  if ((is_literalish(n->a) || is_lit_array(n->a)) && !want) {
     b = elab(n->b, NULL);
     a = elab(n->a, b->type);
   } else {
@@ -1355,6 +1387,13 @@ static Expr *apply_method(Expr *recv, const char *name, Node **args, int nargs, 
       }
   }
   if (t->kind == K_ARRAY) {
+    // an element pushed or set on a `let` of number literals still waiting (`demand`) fixes its type
+    Node *put = name == S("push") && nargs == 1 ? args[0] :
+                (name == S("set!") || name == S("set")) && nargs >= 2 ? args[1] : NULL;
+    if (put && recv->kind == E_LOCAL && recv->var->lit && !is_literalish(put)) {
+      Expr *x = elab(put, NULL);
+      demand(recv->var, ty_array(x->type));
+    }
     if (name == S("size") && nargs == 0) return mk_op(OP_ARR_SIZE, ty_nat, at, 1, recv, NULL, NULL);
     if (name == S("push") && nargs == 1)
       return mk_op(OP_ARR_PUSH, t, at, 2, recv, elab_arg(args[0], t->elem), NULL);
@@ -1548,6 +1587,8 @@ static Expr *elab_for(Node *n) {
     Type *et = bytes ? ty_u8 : ct->elem;
     Var *vc = new_var(NULL, ct, false), *vi = new_var(NULL, ty_nat, true), *vn = new_var(NULL, ty_nat, false);
     Var *x = new_var(n->name, et, false);
+    // over a `let` of number literals still waiting: what the body makes of an element decides it (`demand`)
+    if (coll->kind == E_LOCAL && coll->var->lit && !bytes) x->of = coll->var;
     bind(x, n);
     Expr *body = elab_stmts(n->b->list, n->b->n, ty_unit, false, n->b);
     Expr *loop = mke(E_LOOP, ty_unit, n);
@@ -1585,7 +1626,8 @@ static Expr *elab_stmt(Node *n, Type *expected, bool tail) {
     // `x := y + 1` with `y : UInt64`, where x is a `let mut x := 0` still waiting for its type: that fixes it
     Node *r = n->a;
     bool ask = v->lit && !is_literalish(r) &&
-               (r->kind == N_BINOP || r->kind == N_IDENT || (r->kind == N_APP && r->a->kind == N_IDENT));
+               (r->kind == N_BINOP || r->kind == N_IDENT || (r->kind == N_APP && r->a->kind == N_IDENT) ||
+                (r->kind == N_ARRLIT && !is_lit_array(r)));
     Expr *rhs = elab(r, ask ? NULL : v->type);
     if (ask) demand(v, rhs->type);
     check_type(rhs, v->type, n->a);
@@ -1742,6 +1784,7 @@ static Expr *elab(Node *n, Type *expected) {
   case N_IDENT: case N_FIELD: case N_DOTID: return elab_app(n, NULL, 0, expected, n);
   case N_APP: return elab_app(n->a, n->list, n->n, expected, n);
   case N_INDEX: {
+    lock(n->a); // and an array of number literals indexed, as Lean's default instance makes it there
     Expr *a = elab(n->a, NULL);
     Type *t = ty_strip(a->type);
     lock(n->b); // Lean settles an index of number literals as a Nat there
@@ -1836,7 +1879,16 @@ static Expr *elab(Node *n, Type *expected) {
     Expr *e = mke(E_ARRLIT, NULL, n);
     e->nargs = n->n;
     e->args = xalloc(sizeof(Expr *) * (u64)(n->n + 1));
+    // Lean elaborates the elements against one type to be found: number literals (and `let`s of them) take
+    // it from the first other element, wherever it stands (`#[5, (7 : UInt64)]`), and are Nats only if none
+    // has one. They have no effects, so they may be elaborated after the others.
     for (int i = 0; i < n->n; i++) {
+      if (!et && is_literalish(n->list[i])) continue;
+      e->args[i] = elab_arg(n->list[i], et);
+      if (!et) et = ty_strip(e->args[i]->type);
+    }
+    for (int i = 0; i < n->n; i++) {
+      if (e->args[i]) continue;
       e->args[i] = elab_arg(n->list[i], et);
       if (!et) et = ty_strip(e->args[i]->type);
     }
