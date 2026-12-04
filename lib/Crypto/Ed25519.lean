@@ -562,6 +562,147 @@ def scalarMulBase (s : ByteArray) : Point := Id.run do
         r := Point.add r t[ns]
   return r
 
+/-! Verification's `[S]B − [k]A` with fewer field operations than `doubleScalarMul`: every number
+involved is public, so the work may depend on the scalars' digits.
+
+* The scalars are written in width-w non-adjacent form (wNAF): digits that are zero or odd, with at
+  least w − 1 zeros after each nonzero one. About one digit in w + 1 is nonzero, against fifteen in
+  sixteen of the 4-bit windows, and each nonzero digit costs an addition.
+* B's odd multiples B, 3B, ..., 127B (w = 8) are computed once; A's, A to 15A (w = 5), once a signature.
+  Both are kept ready to be added (`Cached`), with 2d·T already multiplied out.
+* A doubling that is followed by another doubling skips T, which only an addition reads: one
+  multiplication fewer. -/
+
+/-- A point halfway through an addition or a doubling: X = E·F, Y = G·H, Z = F·G, T = E·H. -/
+structure Completed where
+  e : Fe
+  f : Fe
+  g : Fe
+  h : Fe
+
+/-- A point without T, enough to be doubled: x = X/Z, y = Y/Z. -/
+structure Proj where
+  x : Fe
+  y : Fe
+  z : Fe
+
+/-- A point made ready to be added: Y + X, Y − X, 2Z and 2d·T. -/
+structure Cached where
+  yPlusX : Fe
+  yMinusX : Fe
+  z2 : Fe
+  t2d : Fe
+
+namespace Completed
+
+def toProj (c : Completed) : Proj := ⟨Fe.mul c.e c.f, Fe.mul c.g c.h, Fe.mul c.f c.g⟩
+
+def toPoint (c : Completed) : Point := ⟨Fe.mul c.e c.f, Fe.mul c.g c.h, Fe.mul c.f c.g, Fe.mul c.e c.h⟩
+
+end Completed
+
+/-- Doubling (RFC 8032, section 5.1.4), the same formulas as `Point.dbl`, which reads no T either. -/
+def Proj.dbl (p : Proj) : Completed :=
+  let a := Fe.sq p.x
+  let b := Fe.sq p.y
+  let zz := Fe.sq p.z
+  let c := Fe.add zz zz
+  let h := Fe.add a b
+  let xy := Fe.add p.x p.y
+  let e := Fe.sub h (Fe.sq xy)
+  let g := Fe.sub a b
+  let f := Fe.add c g
+  ⟨e, f, g, h⟩
+
+def Point.toCached (p : Point) : Cached := ⟨Fe.add p.y p.x, Fe.sub p.y p.x, Fe.add p.z p.z, Fe.mul p.t d2⟩
+
+/-- `p + q`: the unified addition of `Point.add`, with q's part of it done beforehand. -/
+def Point.addCached (p : Point) (q : Cached) : Completed :=
+  let a := Fe.mul (Fe.sub p.y p.x) q.yMinusX
+  let b := Fe.mul (Fe.add p.y p.x) q.yPlusX
+  let c := Fe.mul p.t q.t2d
+  let dd := Fe.mul p.z q.z2
+  ⟨Fe.sub b a, Fe.sub dd c, Fe.add dd c, Fe.add b a⟩
+
+/-- `p − q`: the same with −q = (−X, Y, Z, −T), whose Y + X and Y − X trade places and whose 2d·T
+changes sign. -/
+def Point.subCached (p : Point) (q : Cached) : Completed :=
+  let a := Fe.mul (Fe.sub p.y p.x) q.yPlusX
+  let b := Fe.mul (Fe.add p.y p.x) q.yMinusX
+  let c := Fe.mul p.t q.t2d
+  let dd := Fe.mul p.z q.z2
+  ⟨Fe.sub b a, Fe.add dd c, Fe.sub dd c, Fe.add b a⟩
+
+/-- `P, 3P, 5P, ..., (2n − 1)P`, ready to be added. -/
+def Point.oddMultiples (p : Point) (n : Nat) : Array Cached := Id.run do
+  let twice := (Point.dbl p).toCached
+  let mut cur := p
+  let mut t : Array Cached := Array.emptyWithCapacity n
+  for i in [0:n] do
+    t := t.push cur.toCached
+    if i + 1 < n then
+      cur := (cur.addCached twice).toPoint
+  return t
+
+/-- B, 3B, ..., 127B: the table for B's width-8 digits. -/
+def baseOdd : Array Cached := Point.oddMultiples basePoint 64
+
+/-- The width-`w` non-adjacent form of a scalar below 2^255 (32 little-endian bytes), `w` from 2 to 8:
+digit i is the coefficient of 2^i, zero or odd with absolute value below 2^(w − 1). A digit d is
+stored as 2|d|, plus one when d is negative, so that `>>> 2` gives its place in a table of odd
+multiples. (As `non_adjacent_form` in curve25519-dalek.) -/
+def naf (s : ByteArray) (w : Nat) : Vector UInt64 256 := Id.run do
+  let width : UInt64 := (1 : UInt64) <<< w.toUInt64
+  let mask := width - 1
+  let mut out : Vector UInt64 256 := Vector.replicate 256 0
+  let mut pos := 0
+  let mut carry : UInt64 := 0
+  -- each step moves on by at least one bit
+  for _ in [0:256] do
+    if h : pos < 256 then
+      let i := pos / 64
+      let bit := pos % 64
+      let low := Fast.le64 s (8 * i) >>> bit.toUInt64
+      -- the window runs into the next word
+      let bits := if bit + w > 64 then low ||| (Fast.le64 s (8 * i + 8) <<< (64 - bit).toUInt64) else low
+      let window := carry + (bits &&& mask)
+      if window &&& 1 == 0 then
+        pos := pos + 1
+      else
+        if window < width / 2 then
+          carry := 0
+          out := out.set pos (window <<< 1)
+        else
+          carry := 1
+          out := out.set pos (((width - window) <<< 1) ||| 1)
+        pos := pos + w
+  return out
+
+/-- Adds digit `d` (as `naf` stores it) times the point whose odd multiples are `t`. -/
+def addDigit (c : Completed) (d : UInt64) (t : Array Cached) : Completed :=
+  let i := (d >>> 2).toNat
+  if d == 0 then c
+  else if h : i < t.size then
+    if d &&& 1 == 0 then c.toPoint.addCached t[i] else c.toPoint.subCached t[i]
+  else c
+
+/-- `[s]B + [k]P` for the base point B, given P's odd multiples to 15P (`Point.oddMultiples P 8`);
+both scalars below 2^253, as 32 little-endian bytes. Variable time. -/
+def doubleScalarMulVartime (s k : ByteArray) (tp : Array Cached) : Proj := Id.run do
+  let ds := naf s 8
+  let dk := naf k 5
+  let mut r : Proj := ⟨Fe.zero, Fe.one, Fe.one⟩
+  -- from the highest nonzero digit down (doubling the identity before it would change nothing)
+  let mut started := false
+  for j in [0:256] do
+    let i := 255 - j
+    have : i < 256 := by omega
+    if started || ds[i] != 0 || dk[i] != 0 then
+      started := true
+      let c := addDigit (addDigit r.dbl dk[i] tp) ds[i] baseOdd
+      r := c.toProj
+  return r
+
 -- ------------------------------------------------------------------ scalars
 --
 -- The group order L = 2^252 + 27742317777372353535851937790883648493,
@@ -666,8 +807,9 @@ def scInvert (a : ByteArray) : ByteArray := Id.run do
 
 -- ---------------------------------------------------------------- signatures
 
-/-- Strict Ed25519 verification of `sig` (64 bytes) over `msg` under `pk` (32 bytes). -/
-def verify (pk sig msg : ByteArray) : Bool := Id.run do
+/-- Strict Ed25519 verification of `sig` (64 bytes) over `msg` under `pk` (32 bytes), as `verify`
+does it, more slowly: kept as the plain form that `verify` is tested against. -/
+def verifyReference (pk sig msg : ByteArray) : Bool := Id.run do
   if pk.size != 32 || sig.size != 64 then
     return false
   let rBytes := sig.extract 0 32
@@ -686,6 +828,30 @@ def verify (pk sig msg : ByteArray) : Bool := Id.run do
       -- accept iff [S]B - [k]A encodes to R
       let rr := doubleScalarMul sBytes baseTable k (Point.table (Point.neg a))
       return Point.encode rr == rBytes
+
+/-- Strict Ed25519 verification of `sig` (64 bytes) over `msg` under `pk` (32 bytes). -/
+def verify (pk sig msg : ByteArray) : Bool := Id.run do
+  if pk.size != 32 || sig.size != 64 then
+    return false
+  let rBytes := sig.extract 0 32
+  let sBytes := sig.extract 32 64
+  if !(scIsCanonical sBytes) then
+    return false
+  match Point.decode pk with
+  | none => return false
+  | some a =>
+    match Point.decode rBytes with
+    | none => return false
+    | some r =>
+      if Point.isSmallOrder a || Point.isSmallOrder r then
+        return false
+      let k := scReduce (Sha512.hash (rBytes ++ pk ++ msg))
+      let rr := doubleScalarMulVartime sBytes k (Point.oddMultiples (Point.neg a) 8)
+      -- Accept iff [S]B − [k]A encodes to R. That is: R is written the one way an encoding allows
+      -- (y below p, and the sign bit that of x: R has Z = 1, so this is `Point.encode R` without an
+      -- inversion), and [S]B − [k]A is the point R, compared without dividing by its Z.
+      return Fe.pack (Fe.reduced r.y) (if Fe.isNegative r.x then 1 else 0) == rBytes
+        && Fe.eq rr.x (Fe.mul r.x rr.z) && Fe.eq rr.y (Fe.mul r.y rr.z)
 
 /-- The secret scalar and nonce prefix derived from a 32-byte seed. -/
 def expandSeed (seed : ByteArray) : ByteArray × ByteArray :=
