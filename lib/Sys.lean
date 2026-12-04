@@ -60,36 +60,44 @@ def read (fd : UInt64) (max : Nat) : IO ByteArray := do
     return ByteArray.empty
   setSize buf r
 
-/-- Reads a whole (small) file. Returns an empty array if it cannot be opened. -/
-def readFile (path : String) (max : Nat) : IO ByteArray := do
-  let cpath := path.toUTF8.push 0
-  let p := Unsafe.addr cpath
-  let fd ← syscall 2 (p + 24) 0 0 0 0 0
-  if isErr fd then
-    return ByteArray.empty
-  let data ← read fd max
-  close fd
-  return data
+/-- How much room to read the file open at `fd` into, when at most `max` bytes are wanted: what it holds
+now and one byte more (so that a file longer than it was still shows as longer), or `max` if that is less,
+or if the file does not say its size (one in /proc says 0, as an empty file does). A buffer of `max` bytes
+for every read would be a mapping of that size each time, given back when the bytes are: a block file is
+read with up to 128 MiB allowed, a few times for every block, and qemu-user keeps what it noted of every
+range ever mapped, so a replay under it grew by almost a megabyte a block. -/
+def roomFor (fd : UInt64) (max : Nat) : IO Nat := do
+  let st := scratch 144
+  let r ← syscall 5 fd (Unsafe.addr st + 24) 0 0 0 0
+  if isErr r then
+    return max
+  let size ← Mem.load64 (Unsafe.addr st + 24 + 48)
+  return if size == 0 || size >= max.toUInt64 || size >= 0x4000000000000000 then max else (size + 1).toNat
 
 /-- Reads a whole (small) file that should be there, telling apart why it could not be: `(0, bytes)`
 when read to its end (of a file longer than `max` bytes, the first `max`), `(2, empty)` when there is no
 such file (ENOENT), and `(errno, empty)` when there is one that cannot be opened or read (a directory,
 EISDIR, among them). A read may give fewer bytes than asked for without the file having ended (a pipe, a
 file in /proc, a signal): it reads again until one gives none, or `max` bytes are in; one cut short by a
-signal (EINTR) is tried again. -/
+signal (EINTR) is tried again. The bytes are read into room for what the file holds (`roomFor`), made
+larger, up to `max`, if it turns out to hold more. -/
 def readFileOrWhy (path : String) (max : Nat) : IO (UInt64 × ByteArray) := do
   let cpath := path.toUTF8.push 0
   let fd ← syscall 2 (Unsafe.addr cpath + 24) 0 0 0 0 0
   if isErr fd then
     return (errno fd, ByteArray.empty)
-  let buf := scratch max
-  let p := Unsafe.addr buf + 24
+  let mut room ← roomFor fd max
+  let mut buf := scratch room
   let total := max.toUInt64
   let mut got : UInt64 := 0
   let mut why : UInt64 := 0
   let mut more := true
   while more && got < total do
-    let r ← syscall 0 fd (p + got) (total - got) 0 0 0
+    if got >= room.toUInt64 then
+      -- (the file holds more than it said: twice the room, up to `max`, with what is read so far)
+      room := if room < max / 2 then room * 2 else max
+      buf := scratch room ++ (← setSize buf got)
+    let r ← syscall 0 fd (Unsafe.addr buf + 24 + got) (room.toUInt64 - got) 0 0 0
     if isErr r then
       if errno r != 4 then
         why := errno r
@@ -102,6 +110,24 @@ def readFileOrWhy (path : String) (max : Nat) : IO (UInt64 × ByteArray) := do
   if why != 0 then
     return (why, ByteArray.empty)
   return (0, ← setSize buf got)
+
+/-- Reads a whole (small) file, at most `max` bytes of it, into room for what it holds (`roomFor`).
+Returns an empty array if it cannot be opened. -/
+def readFile (path : String) (max : Nat) : IO ByteArray := do
+  let cpath := path.toUTF8.push 0
+  let p := Unsafe.addr cpath
+  let fd ← syscall 2 (p + 24) 0 0 0 0 0
+  if isErr fd then
+    return ByteArray.empty
+  let room ← roomFor fd max
+  let data ← read fd room
+  -- (it filled the room, so it holds more than it said: the rest that `max` allows)
+  if data.size < room || room >= max then
+    close fd
+    return data
+  let rest ← read fd (max - room)
+  close fd
+  return data ++ rest
 
 /-- Puts `data` at `path` only if nothing is there, never replacing what is: the bytes go to a new
 `path.tmp` (opened with O_EXCL and O_NOFOLLOW, so with `mode` and not through a link; one left over
