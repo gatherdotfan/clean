@@ -99,11 +99,12 @@ theorem holds_iff (r : Slot) (b : Block) : r.holds b = true ↔ ∃ h ∈ r.held
   · rintro ⟨h, hh, e⟩; exact ⟨h, hh, same_eq e⟩
   · rintro ⟨h, hh, rfl⟩; exact ⟨h, hh, by simp [Block.same]⟩
 
-/-- No two records of one slot. -/
-def Uniq (st : State) : Prop := (st.slots.toList.map Slot.slot).Nodup
+/-- No two records of one slot: the records are kept in order of slot. -/
+def Uniq (st : State) : Prop := (st.slots.toList.map Slot.slot).Pairwise (· < ·)
 
-/-- Every block held here was built on a block with an id. -/
-def HeldOk (st : State) : Prop := ∀ r ∈ st.slots.toList, ∀ h ∈ r.held.toList, h.parent.id.size ≠ 0
+/-- Every block held here was built on a block with an id, and is held in its own slot's record. -/
+def HeldOk (st : State) : Prop :=
+  ∀ r ∈ st.slots.toList, ∀ h ∈ r.held.toList, h.parent.id.size ≠ 0 ∧ h.block.slot = r.slot
 
 def Good0 (st : State) : Prop := HeldOk st ∧ Uniq st
 
@@ -119,35 +120,47 @@ theorem find_uniq (l : List Slot) (hn : (l.map Slot.slot).Nodup) (r : Slot) (hr 
       rw [List.find?_cons_of_neg (by simpa using hne)]
       exact ih hn.2 hr
 
-theorem about_of_mem {st : State} (hu : Uniq st) {r : Slot} (hr : r ∈ st.slots.toList) : st.about r.slot = r := by
-  rw [about_eq, find_uniq _ hu r hr]; rfl
+theorem uniq_nodup {st : State} (hu : Uniq st) : (st.slots.toList.map Slot.slot).Nodup :=
+  hu.imp (fun h e => by rw [e] at h; exact UInt64.lt_irrefl _ h)
 
-theorem uniq_putList (r : Slot) (l : List Slot) (hn : (l.map Slot.slot).Nodup) : ((putList r l).map Slot.slot).Nodup := by
+theorem about_of_mem {st : State} (hu : Uniq st) {r : Slot} (hr : r ∈ st.slots.toList) : st.about r.slot = r := by
+  rw [about_eq, find_uniq _ (uniq_nodup hu) r hr]; rfl
+
+theorem uniq_putList (r : Slot) (l : List Slot) (hn : (l.map Slot.slot).Pairwise (· < ·)) :
+    ((putList r l).map Slot.slot).Pairwise (· < ·) := by
   induction l with
   | nil => simp [putList]
   | cons s rest ih =>
-    simp only [List.map_cons, List.nodup_cons] at hn
+    simp only [List.map_cons, List.pairwise_cons] at hn
     by_cases hge : s.slot ≥ r.slot
-    · simp only [putList, hge, ite_true, List.map_cons, List.nodup_cons]
+    · simp only [putList, hge, ite_true, List.map_cons, List.pairwise_cons]
       refine ⟨?_, ?_⟩
-      · intro hm
-        obtain ⟨y, hy, e⟩ := List.mem_map.mp hm
-        have := (List.mem_filter.mp hy).2
-        simp [e] at this
+      · intro a hm
+        obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hm
+        obtain ⟨hy1, hy2⟩ := List.mem_filter.mp hy
+        have hne : y.slot ≠ r.slot := by simpa using hy2
+        have hle : r.slot ≤ y.slot := by
+          rcases List.mem_cons.mp hy1 with rfl | hy1
+          · exact hge
+          · exact UInt64.le_trans hge (UInt64.le_of_lt (hn.1 _ (List.mem_map_of_mem hy1)))
+        rcases UInt64.lt_or_eq_of_le hle with h | h
+        · exact h
+        · exact absurd h.symm hne
       · have hs : ((s :: rest).filter (fun x => x.slot != r.slot)).Sublist (s :: rest) := List.filter_sublist
-        exact List.Nodup.sublist (hs.map _) (by simp only [List.map_cons, List.nodup_cons]; exact hn)
-    · simp only [putList, hge, ite_false, List.map_cons, List.nodup_cons]
+        exact List.Pairwise.sublist (hs.map _) (by simp only [List.map_cons, List.pairwise_cons]; exact hn)
+    · simp only [putList, hge, ite_false, List.map_cons, List.pairwise_cons]
       refine ⟨?_, ih hn.2⟩
-      intro hm
-      obtain ⟨y, hy, e⟩ := List.mem_map.mp hm
+      intro a hm
+      obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hm
       rcases mem_putList r rest y hy with rfl | hy
-      · exact hge (by rw [e]; exact UInt64.le_refl _)
-      · exact hn.1 (List.mem_map.mpr ⟨y, hy, e⟩)
+      · exact UInt64.not_le.mp hge
+      · exact hn.1 _ (List.mem_map_of_mem hy)
 
 theorem uniq_put {st : State} (h : Uniq st) (r : Slot) : Uniq (st.put r) := by
   unfold Uniq; rw [put_slots]; exact uniq_putList r _ h
 
-theorem held_put {st : State} (h : HeldOk st) (r : Slot) (hr : ∀ x ∈ r.held.toList, x.parent.id.size ≠ 0) :
+theorem held_put {st : State} (h : HeldOk st) (r : Slot)
+    (hr : ∀ x ∈ r.held.toList, x.parent.id.size ≠ 0 ∧ x.block.slot = r.slot) :
     HeldOk (st.put r) := by
   intro y hy x hx
   rcases mem_put st r y hy with rfl | hy
@@ -436,21 +449,27 @@ theorem ext_put (a : State) (r : Slot) (hle : SlotLe (a.about r.slot) r)
   rootId _ := put_rootId _ _
   hmono := by rw [put_highest]; exact UInt64.le_refl _
 
-theorem held_about {a : State} (h : HeldOk a) (x : UInt64) : ∀ hh ∈ (a.about x).held.toList, hh.parent.id.size ≠ 0 := by
+theorem held_with {a : State} (h : HeldOk a) (x : UInt64) :
+    ∀ hh ∈ (a.about x).held.toList, hh.parent.id.size ≠ 0 ∧ hh.block.slot = (a.about x).slot := by
   intro hh hm
   rcases about_mem a x with e | e
   · rw [e] at hm; simp [blank] at hm
   · exact h _ e hh hm
+
+theorem held_about {a : State} (h : HeldOk a) (x : UInt64) : ∀ hh ∈ (a.about x).held.toList, hh.parent.id.size ≠ 0 :=
+  fun hh hm => (held_with h x hh hm).1
 
 theorem step_put (a : State) (r : Slot) (hle : SlotLe (a.about r.slot) r)
     (hany : r.any = true → (a.about r.slot).any = true ∨ ProvW a (a.put r) (first r.slot))
     (hsafe : ∀ q ∈ r.safe.toList, (∃ y', q ∈ (a.about y').safe.toList) ∨ ProvW a (a.put r) (first q.slot))
     (hready : r.slot % 4 = 0 → a.root < r.slot → ∀ q ∈ r.ready.toList,
       q ∈ (a.about r.slot).ready.toList ∨ Win (a.put r) r.slot ∨ ∃ t ∈ a.timers.toList, t.ready = r.slot)
-    (hheld : ∀ h ∈ r.held.toList, h ∈ (a.about r.slot).held.toList ∨ h.parent.id.size ≠ 0) : Step a (a.put r) :=
+    (hheld : ∀ h ∈ r.held.toList, h ∈ (a.about r.slot).held.toList ∨ (h.parent.id.size ≠ 0 ∧ h.block.slot = r.slot)) :
+    Step a (a.put r) :=
   fun g => ⟨ext_put a r hle hany hsafe hready, held_put g.1 r (fun h hm => by
     rcases hheld h hm with h' | h'
-    · exact held_about g.1 _ h h'
+    · obtain ⟨a1, a2⟩ := held_with g.1 _ h h'
+      exact ⟨a1, by rw [a2, about_slot]⟩
     · exact h'), uniq_put g.2 r⟩
 
 /-- A record put in that changes none of the votes, the blocks found safe or ready, the blocks held. -/
@@ -653,8 +672,8 @@ theorem step_tryRoot (st : State) : Step st st.tryRoot := by
       · intro r hr
         rw [← hm] at hr; change r ∈ S.toList at hr; rw [hs] at hr
         exact g.1 r (List.mem_filter.mp hr).1
-      · unfold Uniq; rw [← hm]; show (S.toList.map Slot.slot).Nodup
-        rw [hs]; exact List.Nodup.sublist (List.filter_sublist.map _) g.2
+      · unfold Uniq; rw [← hm]; show (S.toList.map Slot.slot).Pairwise (· < ·)
+        rw [hs]; exact List.Pairwise.sublist (List.filter_sublist.map _) g.2
     exact step_trans g1 (step_does_other _ _ _ _ ⟨by decide, by decide⟩)
 
 theorem prov_any {a b : State} {y w : UInt64} (hy : first y = w) (h : (a.about y).any = true) : ProvW a b w :=
@@ -673,7 +692,8 @@ theorem step_put' (a : State) (x : UInt64) (r : Slot) (hx : r.slot = x) (hle : S
     (hsafe : ∀ q ∈ r.safe.toList, (∃ y', q ∈ (a.about y').safe.toList) ∨ ProvW a (a.put r) (first q.slot))
     (hready : x % 4 = 0 → a.root < x → ∀ q ∈ r.ready.toList,
       q ∈ (a.about x).ready.toList ∨ Win (a.put r) x ∨ ∃ t ∈ a.timers.toList, t.ready = x)
-    (hheld : ∀ h ∈ r.held.toList, h ∈ (a.about x).held.toList ∨ h.parent.id.size ≠ 0) : Step a (a.put r) := by
+    (hheld : ∀ h ∈ r.held.toList, h ∈ (a.about x).held.toList ∨ (h.parent.id.size ≠ 0 ∧ h.block.slot = x)) :
+    Step a (a.put r) := by
   subst hx; exact step_put a r hle hany hsafe hready hheld
 
 theorem step_put_plain' (a : State) (x : UInt64) (r : Slot) (hx : r.slot = x) (hle : SlotLe (a.about x) r)
@@ -806,7 +826,7 @@ theorem step_tryWaiting (st0 : State) : Step st0 st0.tryWaiting := by
   rw [← Array.forIn_toList]
   refine forIn_mem (fun s => Ext st0 s ∧ Good0 s) _ _ _ ?_ hs
   intro hh hm s hs
-  obtain ⟨e, g'⟩ := step_tryNotarize s hh.block hh.parent (g.1 r hr hh hm) hs.2
+  obtain ⟨e, g'⟩ := step_tryNotarize s hh.block hh.parent (g.1 r hr hh hm).1 hs.2
   exact ⟨ext_trans hs.1 e, g'⟩
 
 theorem fwd_wants (st : State) (b : Block) : Fwd st (st.wants b) := by
@@ -993,7 +1013,7 @@ theorem step_parentReady (st0 : State) (slot : UInt64) (p : Block) (now : UInt64
     have g1 : Good0 s1 := by
       rw [← hs1]; split
       · exact g
-      · exact ⟨held_put g.1 _ (held_about g.1 slot), uniq_put g.2 _⟩
+      · exact ⟨held_put g.1 _ (held_with g.1 slot), uniq_put g.2 _⟩
     obtain ⟨e13, g3⟩ := step_trans (step_tryWaiting s1) (step_startTimers s1.tryWaiting slot now) g1
     have arms : (∃ t ∈ st0.timers.toList, t.ready = slot) ∨
         (Win (s1.tryWaiting.startTimers slot now) slot ∧ ∃ t ∈ (s1.tryWaiting.startTimers slot now).timers.toList, t.ready = slot) := by
@@ -1233,7 +1253,7 @@ theorem step_hold (st : State) (b p : Block) (hp : p.id.size ≠ 0) : Step st (s
     simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hm
     rcases hm with hm | rfl
     · exact Or.inl hm
-    · exact Or.inr hp
+    · exact Or.inr ⟨hp, rfl⟩
 
 theorem step_notarizeHeld (st : State) (b p : Block) (hp : p.id.size ≠ 0) : Step st (st.notarizeHeld b p) := by
   unfold State.notarizeHeld; dsimp only; split
@@ -1284,7 +1304,7 @@ theorem skip_frame (a : State) (y : UInt64) : (a.skip y).highest = a.highest ∧
 
 theorem good0_skip {a : State} (g : Good0 a) (y : UInt64) : Good0 (a.skip y) := by
   unfold State.skip; dsimp only; split
-  · exact good0_slots (does_slots _ _ _ _) ⟨held_put g.1 _ (held_about g.1 y), uniq_put g.2 _⟩
+  · exact good0_slots (does_slots _ _ _ _) ⟨held_put g.1 _ (held_with g.1 y), uniq_put g.2 _⟩
   · exact g
 
 /-- From `a`, over the start of a tick (the deadlines due taken away) and its skips. -/
@@ -1351,7 +1371,7 @@ theorem good0_s1 {st : State} (g : Good0 st) (slot : UInt64) (p : Block) :
     Good0 (if among (st.about slot).ready p = true then st else st.put { st.about slot with ready := (st.about slot).ready.push p }) := by
   split
   · exact g
-  · exact ⟨held_put g.1 _ (held_about g.1 slot), uniq_put g.2 _⟩
+  · exact ⟨held_put g.1 _ (held_with g.1 slot), uniq_put g.2 _⟩
 
 theorem parentReady_ready (st : State) (slot : UInt64) (p : Block) (now : UInt64) (g : Good0 st) (h : st.root < slot) :
     p ∈ ((st.parentReady slot p now).about slot).ready.toList := by
@@ -1546,9 +1566,9 @@ def Chain (sn : Seen) (q : Block) (x : UInt64) : Prop :=
 def Src (sn : Seen) (st : State) (q : Block) : Prop :=
   q = ⟨st.root, st.rootId⟩ ∨ (isCertified sn q ∧ st.root < q.slot)
 
-/-- Past `q`, every slot after the root at the end of a run of certified-skipped slots has some parent ready. -/
+/-- Past `q`, every slot after the root at the end of a run of certified-skipped slots has `q` ready. -/
 def CloFrom (sn : Seen) (st : State) (q : Block) : Prop :=
-  ∀ x, st.root < x → Chain sn q x → ∃ q', q' ∈ (st.about x).ready.toList
+  ∀ x, st.root < x → Chain sn q x → q ∈ (st.about x).ready.toList
 
 def CloC (sn : Seen) (st : State) : Prop := ∀ q, Src sn st q → CloFrom sn st q
 
@@ -1567,8 +1587,7 @@ def Fin (sn : Seen) (st : State) : Prop :=
 
 theorem cloq_ext {sn : Seen} {a b : State} {q : Block} (h : CloFrom sn a q) (E : Ext a b) : CloFrom sn b q := by
   intro x hx hc
-  obtain ⟨q', hq'⟩ := h x (UInt64.lt_of_le_of_lt E.root hx) hc
-  exact ⟨q', (E.recs x (UInt64.le_of_lt hx)).ready q' hq'⟩
+  exact (E.recs x (UInt64.le_of_lt hx)).ready q (h x (UInt64.lt_of_le_of_lt E.root hx) hc)
 
 theorem comp5_ext {sn : Seen} {a b : State} (h : Comp5 sn a) (E : Ext a b) : Comp5 sn b where
   skip y hy hs := (E.recs y (UInt64.le_of_lt hy)).skipCert (h.skip y (UInt64.lt_of_le_of_lt E.root hy) hs)
@@ -2158,8 +2177,8 @@ theorem certAbove_clo {sn' : Seen} (st : State) (b : Block) (now floor : UInt64)
     ((Array.emptyWithCapacity 1 : Array Block).push b) now = d at hd hx Es gs ⊢
   by_cases hw : d.waitsSafe = true
   · rw [if_pos hw] at hx ⊢
-    exact ⟨b, ((step_trySafe d) gs).1.recs x (UInt64.le_of_lt hx) |>.ready b hd⟩
-  · rw [if_neg hw]; exact ⟨b, hd⟩
+    exact ((step_trySafe d) gs).1.recs x (UInt64.le_of_lt hx) |>.ready b hd
+  · rw [if_neg hw]; exact hd
 
 /-! ### Each certificate -/
 
@@ -2266,10 +2285,10 @@ theorem comp_k11 (P : Pre r0 sn st0) (hlt : st0.root < s) (hn : (st0.about s).sk
     · have hch1 : Chain sn q s := ⟨hp.1, fun y h1 h2 => (add_skip (hch.2.1 y h1 (UInt64.lt_trans h2 hp.2))).resolve_right
           (fun ⟨_, e⟩ => absurd e (fun e' => absurd h2 (by rw [e']; exact UInt64.lt_irrefl _))), by
           have := hch.2.2; have := UInt64.lt_iff_toNat_lt.mp hp.2; omega⟩
-      obtain ⟨q', hq1⟩ := P.hc q hq' s hlt hch1
+      have hq1 := P.hc q hq' s hlt hch1
       obtain ⟨_, hs1, hsx⟩ := succ_facts hp.2
-      refine ⟨q', spread_clo _ (s + 1) _ now gc (by rw [put_root]; exact UInt64.lt_trans hlt (lt_succ _ (succ_facts hp.2).1))
-        hsx (fun y h1 h2 => ?_) (by have := hch.2.2; have := UInt64.lt_iff_toNat_lt.mp hp.1; rw [hs1]; omega) q' hq1⟩
+      refine spread_clo _ (s + 1) _ now gc (by rw [put_root]; exact UInt64.lt_trans hlt (lt_succ _ (succ_facts hp.2).1))
+        hsx (fun y h1 h2 => ?_) (by have := hch.2.2; have := UInt64.lt_iff_toNat_lt.mp hp.1; rw [hs1]; omega) q hq1
       have hy : s < y := UInt64.lt_of_lt_of_le (lt_succ _ (succ_facts hp.2).1) h1
       have hsk := (add_skip (hch.2.1 y (UInt64.lt_trans hp.1 hy) h2)).resolve_right
         (fun ⟨_, e⟩ => absurd hy (by rw [e]; exact UInt64.lt_irrefl _))
@@ -2277,8 +2296,7 @@ theorem comp_k11 (P : Pre r0 sn st0) (hlt : st0.root < s) (hn : (st0.about s).sk
         (P.h5.skip y (UInt64.lt_trans hlt hy) hsk)
     · have hch0 : Chain sn q x := ⟨hch.1, fun y h1 h2 => (add_skip (hch.2.1 y h1 h2)).resolve_right
           (fun ⟨_, e⟩ => hp ⟨e ▸ h1, e ▸ h2⟩), hch.2.2⟩
-      obtain ⟨q', hq1⟩ := P.hc q hq' x hx hch0
-      exact ⟨q', (E.recs x (by rw [hr]; exact UInt64.le_of_lt hx)).ready q' hq1⟩
+      exact (E.recs x (by rw [hr]; exact UInt64.le_of_lt hx)).ready q (P.hc q hq' x hx hch0)
 
 end
 
@@ -2662,8 +2680,8 @@ theorem comp_tick (P : Pre r0 sn st0) (now : UInt64) : Post sn (st0.tick now) :=
       · right; rw [q1] at h; exact h
     intro x hx hc
     rw [q1] at hx
-    obtain ⟨q', hq1⟩ := P.hc q hq' x hx hc
-    exact ⟨q', by rw [(q7 x).1]; exact hq1⟩
+    have hq1 := P.hc q hq' x hx hc
+    rw [(q7 x).1]; exact hq1
 
 end
 
@@ -2960,7 +2978,11 @@ theorem post_zero : Post (R.sn 0) (R.st 0) := by
         · exact h.symm
       rw [hx1, hq0, e]
       have hne' : R.r0.slot + 1 ≠ 0 := by rw [← hq0]; exact hne
-      exact ⟨R.r0, parentReady_ready a _ _ _ g0 (show a.root < R.r0.slot + 1 from lt_succ R.r0.slot hne')⟩
+      have hid : (R.st 0).rootId = R.r0.id := by
+        rw [e]; exact ((step_parentReady a _ _ _) g0).1.rootId (parentReady_root _ _ _ _)
+      have hqr : q = R.r0 := by rw [hq, st0_root, hid]
+      rw [hqr]
+      exact parentReady_ready a _ _ _ g0 (show a.root < R.r0.slot + 1 from lt_succ R.r0.slot hne')
     · rcases hc with h | h | h <;> simp [Seen.none] at h
   · rcases hb with h | ⟨_, h⟩ <;> simp [Seen.none] at h
 
@@ -3069,8 +3091,7 @@ theorem ready_covers (R : Run) (hids : R.Ids) {i : Nat} {w : UInt64} {p : Block}
         show w.toNat - (R.st i).root.toNat ≤ 18446744073709551612
         omega
     obtain ⟨q, hsq, hch⟩ := src
-    obtain ⟨q', hq'⟩ := hc q hsq w hrt hch
-    exact (Run.ri hids i).ready w q' hw hrt hq'
+    exact (Run.ri hids i).ready w q hw hrt (hc q hsq w hrt hch)
 
 /-- **The rule for a final block** (`final`). A block final at some point of the run, after the block the
 validator started from, and held at some point: every slot of its window from it on has a deadline at some
