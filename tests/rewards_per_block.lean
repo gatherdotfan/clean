@@ -34,7 +34,7 @@ def main : IO Unit := do
   report "350 ms on in epoch 2" turned 1295999
   report "350 ms on in epoch 2" turned 1296000
   -- a snapshot at slot 5,000,000 with 300 ms in force (turned on in epoch 1): genesis's baseline, then 300 ms
-  let restored := SlotTime.restored 300000000 0x41991445e53f7cee 5000000 #[none, some 500000, none, none] 432000 0 0
+  let restored := SlotTime.restored SlotTime.legacy 300000000 0x41991445e53f7cee 5000000 #[none, some 500000, none, none] 432000 0 0
   report "restored, 300 ms" restored 863999
   report "restored, 300 ms" restored 864000
   report "restored, 300 ms" restored 5000000

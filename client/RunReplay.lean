@@ -79,7 +79,10 @@ def usage : String :=
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
-  "  --trace N      print the log of transaction N of the first block\n"
+  "  --trace N      print the log of transaction N of the first block\n" ++
+  "  --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted\n" ++
+  "                 before a slot-time feature shortened them (default 400 ms, mainnet's, as any genesis\n" ++
+  "                 made with the defaults); give it on every run for a cluster whose genesis differs\n"
 
 def fail (message : String) : IO Unit := do
   IO.eprintln s!"leansol replay: {message}"
@@ -890,6 +893,8 @@ structure Options where
   /-- the status cache of the slots before the snapshot (`StatusCache`): asked while the chain's own holds fewer
   than 151 blocks (empty on a run that goes on from a saved state, whose own holds them) -/
   snapshot : StatusCache.Cache
+  /-- the regime the cluster's genesis starts its slots in (`SlotTime.ofGenesis`; `--genesis`, else `legacy`) -/
+  genesis : SlotTime.Regime
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -1073,9 +1078,10 @@ def activationsOf (w : World) (keys : Array ByteArray) : IO (Array (Option UInt6
 def slotTimeActivations (w : World) : IO (Array (Option UInt64)) :=
   activationsOf w SlotTime.keys
 
-/-- How long slots last, by the manifest and the slot-time features as `w` has them (`SlotTime.restored`). -/
-def slotRegimes (w : World) (m : Snapshot.Manifest) : IO (Array SlotTime.Regime) := do
-  return SlotTime.restored m.nsPerSlot m.perYear m.slot (← slotTimeActivations w) m.slotsPerEpoch m.firstNormalEpoch m.firstNormalSlot
+/-- How long slots last, by the genesis's slots, the manifest and the slot-time features as `w` has them
+(`SlotTime.restored`). -/
+def slotRegimes (genesis : SlotTime.Regime) (w : World) (m : Snapshot.Manifest) : IO (Array SlotTime.Regime) := do
+  return SlotTime.restored genesis m.nsPerSlot m.perYear m.slot (← slotTimeActivations w) m.slotsPerEpoch m.firstNormalEpoch m.firstNormalSlot
 
 /-- The slot inflation's years are counted from, by the features as `w` has them (`Epoch.inflationFrom`). -/
 def inflationFromIn (w : World) (m : Snapshot.Manifest) : IO UInt64 := do
@@ -1452,7 +1458,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         touched := touched.push was
         touchedHashes := touchedHashes.push (world.hashOf was.key)
         world := world.keep a true
-      manifest := { manifest with regimes := ← slotRegimes world manifest }
+      manifest := { manifest with regimes := ← slotRegimes o.genesis world manifest }
       let next := SlotTime.at_ manifest.regimes (slot + manifest.slotsPerEpoch)
       IO.println s!"slot {slot}: turned on {timeWrites.size} slot-time feature(s): from slot {next.from_}, slots last {next.ns / 1000000} ms"
   -- (what an account must hold is asked of the machine below: it needs the chain's rent from the start)
@@ -2324,6 +2330,7 @@ def main : IO Unit := do
   let mut identityFile := ""
   let mut shadow : UInt64 := 0
   let mut transactions := ""
+  let mut genesisFile := ""
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -2383,11 +2390,27 @@ def main : IO Unit := do
         shadow := RunBlock.number v
       else if a == "--transactions" then
         transactions := v
+      else if a == "--genesis" then
+        genesisFile := v
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
   if stateDir == "" || blocksDir == "" then
     fail usage
+  -- how long the genesis made slots (`SlotTime.genesis`): mainnet's, 400 ms, unless given
+  let mut genesisTicks : UInt64 := 0
+  let mut genesis := SlotTime.legacy
+  if genesisFile != "" then
+    let (why, file) ← Sys.readFileOrWhy genesisFile (0x4000000 + 1)
+    if why != 0 || file.size > 0x4000000 then
+      fail s!"cannot read the genesis {genesisFile}{if why != 0 then s!" (error {why})" else ": over 64 MiB"}"
+      return
+    let (wrong, ticks, r) := SlotTime.genesis file
+    if wrong != "" then
+      fail s!"the genesis {genesisFile}: {wrong}"
+      return
+    genesisTicks := ticks
+    genesis := r
   if live then
     checkers := 0
   else if count == 0 then
@@ -2591,10 +2614,15 @@ def main : IO Unit := do
   if features &&& Features.missing != 0 then
     stopAt stopFile slot s!"the chain has turned on features this client does not have the rules of yet: {Features.names (features &&& Features.missing)}"
   -- how long slots last: the regime the manifest has, and those the slot-time features bring (`SlotTime`);
-  -- (once one is in force, the manifest holds the shortened length, and what came before is genesis's: Agave
-  -- then counts from genesis, which for mainnet, as for any cluster made with the defaults, is 400 ms. Asked
-  -- at the snapshot's slot: a run that resumes later has the snapshot's manifest, and the features since.)
-  let regimes ← slotRegimes world manifest
+  -- (once one is in force, what came before is genesis's: `--genesis`, or else 400 ms, mainnet's, as any
+  -- cluster made with the defaults. Asked at the snapshot's slot: a run that resumes later has the snapshot's
+  -- manifest, and the features since. A bank keeps its genesis's ticks a slot: a genesis with others is
+  -- another cluster's.)
+  if genesisTicks != 0 && genesisTicks != manifest.ticksPerSlot then
+    stopAt stopFile slot s!"the genesis {genesisFile} makes slots of {genesisTicks} ticks, but this cluster's have {manifest.ticksPerSlot}: it is another cluster's"
+  if genesisFile != "" then
+    IO.println s!"genesis      slots of {genesis.ns / 1000000} ms ({genesis.ns} ns), by {genesisFile}"
+  let regimes ← slotRegimes genesis world manifest
   let now := SlotTime.at_ regimes manifest.slot
   if now.ns != manifest.nsPerSlot || now.perYear != manifest.perYear then
     stopAt stopFile slot s!"slots last {manifest.nsPerSlot} ns here, by the manifest, but {now.ns} ns by the features: this client cannot tell how long they lasted before"
@@ -2667,7 +2695,7 @@ def main : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache⟩
+  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache, genesis⟩
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)

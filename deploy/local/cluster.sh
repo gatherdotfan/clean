@@ -20,7 +20,9 @@
 #  - Alpenglow from the first slot;
 #  - every feature Agave knows on, except those lib/Solana/Features.lean lists as not on mainnet;
 #  - 64 ticks of 3.125 ms a slot, so slots are 200 ms from slot 0, as on mainnet (where a feature
-#    made them so; a feature turned on at genesis takes effect only from epoch 1, 432,000 slots on);
+#    made them so; a feature turned on at genesis takes effect only from epoch 1, 432,000 slots on).
+#    Mainnet's genesis made them 400 ms, which the client assumes unless told otherwise: the replay
+#    is given this genesis (--genesis), for the time slots took before the feature took effect;
 #  - epochs of 432,000 slots and a fee of 5,000 lamports a signature, as on mainnet (and as this
 #    client assumes: lib/Solana/VoteService.lean, client/RunReplay.lean);
 #  - two validators: Agave's with 9/10 of the stake and this client's with 1/10, so the cluster
@@ -144,7 +146,8 @@ cmd_snapshot() {
 
 cmd_replay() {
   started replay "$BIN" replay --state "$DATA/state" --blocks "$SPOOL" --live --node $METRICS \
-    --transactions $RING --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2
+    --transactions $RING --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2 \
+    --genesis "$DATA/ledger/genesis.bin"
 }
 
 cmd_vote() {
