@@ -1,0 +1,7 @@
+unit, virtiofs (bsize 1 MiB, frsize 4 KiB): 4096
+unit, ext4 (both 4 KiB): 4096
+unit, no fragment size given: 4096
+the disk has a size: true
+free is no more than the whole disk: true
+freeSpace agrees: true
+no such path: free 0 of 0, freeSpace 0
