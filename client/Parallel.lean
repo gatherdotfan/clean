@@ -808,8 +808,9 @@ def slotOf (keys : Array UInt64) (k : UInt64) : Nat := Id.run do
 transactions it must wait for: the last to write an account it uses, and if it writes one, those that read
 it since. Accounts are told apart by the first eight bytes of their addresses (two that share them count as
 one, which can only make a transaction wait for more than it must). Also the place of each account in the
-table it keeps, and the address first entered at each place. -/
-def plan (uses : Array (Array (ByteArray × Bool))) : Array (Array Nat) × Array (Array Nat) × Array ByteArray := Id.run do
+table it keeps, the address first entered at each place, and at each place one more than the last transaction
+that may write it (0: none). -/
+def plan (uses : Array (Array (ByteArray × Bool))) : Array (Array Nat) × Array (Array Nat) × Array ByteArray × Array UInt64 := Id.run do
   let mut total : UInt64 := 0
   for u in uses do
     total := total + u.size.toUInt64
@@ -828,9 +829,18 @@ def plan (uses : Array (Array (ByteArray × Bool))) : Array (Array Nat) × Array
   for h : i in [0:uses.size] do
     let mut deps : Array Nat := Array.emptyWithCapacity 4
     let mark := i.toUInt64 + 1
-    -- (what it waits for is read before it is entered: an account named twice must not make it wait for itself)
+    -- (what it waits for is read before it is entered: an account named twice must not make it wait for itself.
+    -- An address not seen before takes its place now, as it would when entered, in the order named; nothing has
+    -- written or read it yet)
+    let mut mine : Array Nat := Array.emptyWithCapacity uses[i].size
     for use in uses[i] do
-      let at_ := slotOf keys (Wire.u64 use.1 0 ||| 1)
+      let k := Wire.u64 use.1 0 ||| 1
+      let at_ := slotOf keys k
+      mine := mine.push at_
+      if h : at_ < keys.size ∧ at_ < firsts.size then
+        if keys[at_] == 0 then
+          keys := keys.set at_ k h.1
+          firsts := firsts.set at_ use.1 h.2
       if h : at_ < writer.size ∧ at_ < readers.size then
         let w := writer[at_]'h.1
         if use.2 then
@@ -845,27 +855,22 @@ def plan (uses : Array (Array (ByteArray × Bool))) : Array (Array Nat) × Array
             if stamp[d] != mark then
               stamp := stamp.set d mark hs
               deps := deps.push d
-    let mut mine : Array Nat := Array.emptyWithCapacity uses[i].size
-    for use in uses[i] do
-      let k := Wire.u64 use.1 0 ||| 1
-      let at_ := slotOf keys k
-      mine := mine.push at_
-      if h : at_ < keys.size ∧ at_ < writer.size ∧ at_ < readers.size ∧ at_ < firsts.size then
-        if keys[at_] == 0 then
-          firsts := firsts.set at_ use.1 h.2.2.2
-        keys := keys.set at_ k h.1
-        if use.2 then
-          writer := writer.set at_ (i.toUInt64 + 1) h.2.1
-          readers := readers.set at_ (Array.emptyWithCapacity 0) h.2.2.1
+    for hj : j in [0:uses[i].size] do
+      let writes := uses[i][j].2
+      let at_ := if hm : j < mine.size then mine[j] else writer.size
+      if h : at_ < writer.size ∧ at_ < readers.size then
+        if writes then
+          writer := writer.set at_ (i.toUInt64 + 1) h.1
+          readers := readers.set at_ (Array.emptyWithCapacity 0) h.2
         else
           -- (taken out before it grows, or the push would copy it: it is in `readers` too)
-          let list := readers[at_]'h.2.2.1
-          readers := readers.set at_ (Array.emptyWithCapacity 0) h.2.2.1
+          let list := readers[at_]'h.2
+          readers := readers.set at_ (Array.emptyWithCapacity 0) h.2
           if h2 : at_ < readers.size then
             readers := readers.set at_ (list.push i) h2
     out := out.push deps
     places := places.push mine
-  return (out, places, firsts)
+  return (out, places, firsts, writer)
 
 /-- From what each transaction waits for (`plan`): how many each waits for, whom each frees once kept, and those
 free to go at once (in order). -/
