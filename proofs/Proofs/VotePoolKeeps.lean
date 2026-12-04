@@ -728,5 +728,175 @@ theorem HI_vote {e : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {t : Ta
         rw [wk.1, wk.2] at this; exact this
     · exact hI.got w hw k r o
 
+/-! ## The Pool -/
+
+/-- **The Pool's invariant** for `slot`, whose epoch is `e`: one tally for each slot, and the tally of `slot` as
+`HI` says. -/
+structure Inv (e : Epoch) (got : Nat → UInt8 → ByteArray → Prop) (slot : UInt64) (p : Pool) : Prop where
+  slots : (p.tallies.toList.map Tally.slot).Nodup
+  tally : ∀ t ∈ p.tallies.toList, t.slot = slot → HI e got t.marks t.heard
+
+theorem inv_empty (e : Epoch) (got : Nat → UInt8 → ByteArray → Prop) (slot : UInt64) : Inv e got slot Pool.empty :=
+  ⟨List.nodup_nil, fun t ht => absurd ht List.not_mem_nil⟩
+
+/-- Where `Pool.vote` finds the tally of a slot: one of that slot, or past the end if there is none. -/
+def AtP (ts : Array Tally) (sl : UInt64) (rest : List Nat) (a : Nat) : Prop :=
+  (∀ k ∈ rest, k < ts.size) ∧ (∀ h : a < ts.size, (ts[a]'h).slot = sl) ∧
+  (ts.size ≤ a → ∀ k (hk : k < ts.size), k ∉ rest → (ts[k]'hk).slot ≠ sl)
+
+theorem prune_tallies (p : Pool) (root : UInt64) :
+    (p.prune root).tallies.toList = p.tallies.toList.filter (fun t => decide (t.slot + rewardDelay > root)) := by
+  have loop : ∀ (l : List Tally) (acc : Array Tally),
+      (forIn (m := Id) l acc (fun t r => if t.slot + rewardDelay > root then pure (ForInStep.yield (r.push t))
+        else pure (ForInStep.yield r))).toList = acc.toList ++ l.filter (fun t => decide (t.slot + rewardDelay > root)) := by
+    intro l
+    induction l with
+    | nil => intro acc; simp; rfl
+    | cons a l ih =>
+      intro acc
+      rw [List.forIn_cons]
+      by_cases h : a.slot + rewardDelay > root
+      · rw [if_pos h]
+        show (forIn (m := Id) l (acc.push a) _).toList = _
+        rw [ih]; simp [h]
+      · rw [if_neg h]
+        show (forIn (m := Id) l acc _).toList = _
+        rw [ih]; simp [h]
+  have e : (p.prune root).tallies = forIn (m := Id) p.tallies (Array.emptyWithCapacity p.tallies.size)
+      (fun t r => if t.slot + rewardDelay > root then pure (ForInStep.yield (r.push t)) else pure (ForInStep.yield r)) :=
+    rfl
+  rw [e, ← Array.forIn_toList, loop]
+  rfl
+
+theorem inv_prune {e : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {slot : UInt64} {p : Pool} (h : Inv e got slot p)
+    (root : UInt64) : Inv e got slot (p.prune root) := by
+  refine ⟨?_, fun t ht hs => ?_⟩
+  · rw [prune_tallies]; exact (List.Sublist.map _ List.filter_sublist).nodup h.slots
+  · rw [prune_tallies] at ht; exact h.tally t (List.mem_filter.mp ht).1 hs
+
+theorem inv_certificate {e : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {slot : UInt64} {p : Pool}
+    (h : Inv e got slot p) (schedule : EpochSchedule.Schedule) (epochs : Array Epoch) (m : Votes.Message)
+    (version : UInt64) : Inv e got slot (p.certificate schedule epochs m version).1 := by
+  unfold Pool.certificate
+  split
+  · exact h
+  · split
+    · exact h
+    · split
+      · exact ⟨h.slots, h.tally⟩
+      · exact h
+
+theorem vote_keeps {es : Epoch} {got : Nat → UInt8 → ByteArray → Prop} {slot : UInt64} {p : Pool}
+    (hI : Inv es got slot p) (e : Epoch) (rank : Nat) (m : Votes.Message) (version : UInt64)
+    (he : m.slot = slot → e = es) (hg : m.slot = slot → (m.kind = 1 ∨ m.kind = 3) → got rank m.kind m.block) :
+    Inv es got slot (p.vote e rank m version).1 := by
+  unfold Pool.vote
+  unfold Id.run
+  extract_lets count at0 made0 known0 total sk
+  split
+  · exact hI
+  split
+  · exact hI
+  rename_i hrank
+  refine bind_inv (AtP p.tallies m.slot []) _ _ (fun (r : Pool × Option Votes.Message) => Inv es got slot r.1) ?_ ?_
+  · sorry
+  · intro a ha
+    extract_lets at2 t mark marks was ranks stake heard heards jp nf block cKind jp2
+    have hr : rank < e.members.size := by omega
+    have tslot : t.slot = m.slot := by
+      show (if h : a < p.tallies.size then p.tallies[a] else _).slot = m.slot
+      split
+      · rename_i h; exact ha.2.1 h
+      · rfl
+    have tHI : m.slot = slot → HI es got t.marks t.heard := by
+      intro hc
+      show HI es got (if h : a < p.tallies.size then p.tallies[a] else _).marks
+        (if h : a < p.tallies.size then p.tallies[a] else _).heard
+      split
+      · rename_i h
+        exact hI.tally _ (Array.mem_def.mp (Array.getElem_mem h)) ((ha.2.1 h).trans hc)
+      · exact HI_fresh es got count (by show e.members.size = _; rw [he hc])
+    have hjp : ∀ u hd hs mk kn, (m.slot = slot → HI es got marks hs) → Inv es got slot (jp u hd hs mk kn).1 := by
+      intro u hd hs mk kn hc
+      show Inv es got slot ⟨p.root, if h : a < p.tallies.size then p.tallies.set a ⟨t.slot, marks, hs⟩ h
+        else p.tallies.push ⟨t.slot, marks, hs⟩, kn⟩
+      split
+      · rename_i h
+        refine ⟨?_, ?_⟩
+        · show ((p.tallies.set a ⟨t.slot, marks, hs⟩ h).toList.map Tally.slot).Nodup
+          rw [Array.toList_set, List.map_set]
+          have hl : a < (p.tallies.toList.map Tally.slot).length := by simp; exact h
+          have : t.slot = (p.tallies.toList.map Tally.slot)[a]'hl := by
+            rw [tslot]; simp; exact (ha.2.1 h).symm
+          rw [this, List.set_getElem_self]; exact hI.slots
+        · intro t' ht' hs'
+          have ht'' : t' ∈ (p.tallies.toList.set a ⟨t.slot, marks, hs⟩) := by
+            rw [← Array.toList_set (h := h)]; exact ht'
+          rcases List.mem_or_eq_of_mem_set ht'' with ht' | rfl
+          · exact hI.tally t' ht' hs'
+          · exact hc (tslot.symm.trans hs')
+      · rename_i h
+        refine ⟨?_, ?_⟩
+        · show ((p.tallies.push ⟨t.slot, marks, hs⟩).toList.map Tally.slot).Nodup
+          rw [Array.toList_push, List.map_append, List.nodup_append]
+          refine ⟨hI.slots, List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩, ?_⟩
+          intro u hu v hv ee
+          simp only [List.map_cons, List.map_nil, List.mem_singleton] at hv
+          subst hv; subst ee
+          obtain ⟨t', ht', e1⟩ := List.mem_map.mp hu
+          obtain ⟨k, hk, e2⟩ := List.mem_iff_getElem.mp ht'
+          have hk' : k < p.tallies.size := by simpa using hk
+          refine ha.2.2 (by omega) k hk' List.not_mem_nil ?_
+          rw [← tslot, ← e1, ← e2, Array.getElem_toList]
+        · intro t' ht' hs'
+          have ht'' : t' ∈ p.tallies.toList ++ [⟨t.slot, marks, hs⟩] := by
+            rw [← Array.toList_push]; exact ht'
+          rcases List.mem_append.mp ht'' with ht' | ht'
+          · exact hI.tally t' ht' hs'
+          · simp only [List.mem_singleton] at ht'; subst ht'; exact hc (tslot.symm.trans hs')
+    split
+    · exact hI
+    rename_i hadm0
+    have hadm : t.admits rank m = true := by simpa using hadm0
+    have hwas : m.slot = slot → findHeard t.heard m.kind m.block = some was ∨
+        (findHeard t.heard m.kind m.block = none ∧ was = ⟨m.kind, m.block, Fast.zeroed es.members.size es.members.size,
+          Bls12381.Point.infinity, 0, 0, Array.emptyWithCapacity 4⟩) := by
+      intro hc
+      have ee := he hc; subst ee
+      rcases hf : findHeard t.heard m.kind m.block with _ | x
+      · exact Or.inr ⟨rfl, by simp only [was, hf]; rfl⟩
+      · exact Or.inl (by simp only [was, hf])
+    have h0 : m.slot = slot → HI es got marks heards := by
+      intro hc
+      have h1 := tHI hc
+      have h2 := hwas hc
+      have h3 := hg hc
+      have ee := he hc; subst ee
+      exact HI_vote h1 hr hadm h3 was h2 _
+    have hmem0 : heard ∈ heards.toList := self_mem_put _ _
+    have hjp2 : ∀ u hd hs mk kn, (m.slot = slot → HI es got marks hs) → Inv es got slot (jp2 u hd hs mk kn).1 := by
+      intro u hd hs mk kn hc
+      sorry
+    split
+    · split
+      · refine bind_inv (fun (st : Heard × Option Votes.Message × Array Voter.Act) => m.slot = slot → Below es heard st.1)
+          _ _ (fun (r : Pool × Option Votes.Message) => Inv es got slot r.1) ?_ ?_
+        · refine forIn_range_inv (fun (st : Heard × Option Votes.Message × Array Voter.Act) =>
+            m.slot = slot → Below es heard st.1) _ _ ?_ _ (fun _ => below_refl es heard)
+          intro i st hst hc
+          specialize hst hc
+          dsimp only
+          have ee := he hc; subst ee
+          repeat' split
+          all_goals first
+            | exact hst
+            | exact below_trans hst (below_made _ _ _)
+            | exact below_trans hst (cleanHeard_below _ _ _ _)
+        · intro st hst
+          dsimp only
+          exact hjp2 () st.1 (putHeard heards st.1) st.2.1 st.2.2 (fun hc => HI_put (h0 hc) hmem0 (hst hc))
+      · exact hjp2 () heard heards made0 known0 h0
+    · exact hjp () heard heards made0 known0 h0
+
 end Keeps
 end VoteService
