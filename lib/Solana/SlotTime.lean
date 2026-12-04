@@ -1,5 +1,6 @@
 import Double
 import Encoding.Base58
+import Solana.Wire
 
 /-!
 # How long a slot lasts
@@ -133,16 +134,103 @@ def years (rs : Array Regime) (start stop : UInt64) : UInt64 := Id.run do
       cursor := r.from_
   return Double.add duration (Double.div (Double.ofU64 (stop - cursor)) (perYearAt rs cursor))
 
+/-- Seconds in a year, as Agave counts them (`SECONDS_PER_YEAR`, 365.242199 · 24 · 60 · 60, a double). -/
+def secondsPerYear : UInt64 := 0x417e1853dfe5c91d
+
+/-- The regime a genesis starts its slots in, from its ticks per slot and a tick's length in nanoseconds
+(Agave's `genesis_config_slot_params`): a slot lasts the two multiplied (`ns_per_slot`), and a year holds
+`years_as_slots(1.0, …)`, seconds a year · (10⁹ / a tick's nanoseconds) / ticks a slot, in that order. -/
+def ofGenesis (ticksPerSlot tickNs : UInt64) : Regime :=
+  ⟨0, ticksPerSlot * tickNs,
+    Double.div (Double.mul secondsPerYear (Double.div (Double.ofU64 1000000000) (Double.ofU64 tickNs))) (Double.ofU64 ticksPerSlot)⟩
+
+/-- The offset after a map of accounts in a genesis (a count, then each: address, lamports, data with its
+length, owner, executable, rent epoch), or `Wire.bad`. -/
+def skipAccounts (b : ByteArray) (start : Nat) : Nat := Id.run do
+  if start > b.size || start + 8 > b.size then
+    return Wire.bad
+  -- (each takes 89 bytes at least: no more of them than bytes)
+  let n := (Wire.u64 b start).toNat
+  if n > b.size then
+    return Wire.bad
+  let mut o := start + 8
+  for _ in [0:n] do
+    if o > b.size || o + 48 > b.size then
+      return Wire.bad
+    let len := (Wire.u64 b (o + 40)).toNat
+    if len > b.size then
+      return Wire.bad
+    o := Wire.adv b o (48 + len + 41)
+    if !Wire.ok o then
+      return Wire.bad
+  return o
+
+/-- From a cluster's genesis (`genesis.bin` in an Agave ledger: Agave's `GenesisConfig`, bincode), "", its
+ticks per slot and the regime its slots start in (`ofGenesis`); or why it cannot be read. After the creation
+time come the accounts, the built-in programs (a name and an address each), the rewards pools, the ticks
+per slot, a field unused, and the PoH settings, which begin with a tick's length (seconds, nanoseconds).
+A genesis whose ticks or slots would last an hour or more, or no time at all, is refused. -/
+def genesis (b : ByteArray) : String × UInt64 × Regime := Id.run do
+  let o := skipAccounts b 8
+  if !Wire.ok o then
+    return ("its accounts run past its end", 0, legacy)
+  if o > b.size || o + 8 > b.size then
+    return ("it ends before its built-in programs", 0, legacy)
+  -- (each takes 40 bytes at least: no more of them than bytes)
+  let n := (Wire.u64 b o).toNat
+  if n > b.size then
+    return ("its built-in programs run past its end", 0, legacy)
+  let mut p := o + 8
+  for _ in [0:n] do
+    if p > b.size || p + 8 > b.size then
+      return ("its built-in programs run past its end", 0, legacy)
+    let len := (Wire.u64 b p).toNat
+    if len > b.size then
+      return ("its built-in programs run past its end", 0, legacy)
+    p := Wire.adv b p (8 + len + 32)
+    if !Wire.ok p then
+      return ("its built-in programs run past its end", 0, legacy)
+  let q := skipAccounts b p
+  if !Wire.ok q then
+    return ("its rewards pools run past its end", 0, legacy)
+  if q > b.size || q + 28 > b.size then
+    return ("it ends before its PoH settings", 0, legacy)
+  let ticks := Wire.u64 b q
+  let secs := Wire.u64 b (q + 16)
+  let nanos := Wire.u32 b (q + 24)
+  if secs >= 3600 || nanos >= 1000000000 then
+    return (s!"its ticks last {secs} s and {nanos} ns: refused", 0, legacy)
+  let tickNs := secs * 1000000000 + nanos
+  if ticks == 0 || tickNs == 0 || ticks > 3600000000000 / tickNs then
+    return (s!"its slots of {ticks} ticks of {tickNs} ns: refused", 0, legacy)
+  return ("", ticks, ofGenesis ticks tickNs)
+
+/-- Whether a reduction no longer than `genesisNs` has taken effect by `slot` (Agave's
+`any_slot_time_reduction_effective`, asked with the genesis's length). -/
+def anyEffective (genesisNs slot : UInt64) (activated : Array (Option UInt64)) (slotsPerEpoch firstNormalEpoch firstNormalSlot : UInt64) :
+    Bool := Id.run do
+  for hi : i in [0:reductions.size] do
+    let r := reductions[i]'hi.upper
+    let a : Option UInt64 := if h : i < activated.size then activated[i] else none
+    if r.2.1 <= genesisNs then
+      match a with
+      | some at_ =>
+        if effective slotsPerEpoch firstNormalEpoch firstNormalSlot at_ <= slot then
+          return true
+      | none => pure ()
+  return false
+
 /-- The regimes as Agave rebuilds them from a bank restored at `restoredAt`, whose fields say slots last
-`ns` and a year holds `perYear` (`snapshot_restore_slot_params_baseline`): from those, unless a reduction
-was in force there already; then what came before it is genesis's, which for mainnet, as for any cluster
-made with the defaults, is `legacy`. After a reduction is turned on later, at an epoch's first block, the
-same call gives what Agave's `refresh_slot_params` keeps: the baseline does not move. -/
-def restored (ns perYear restoredAt : UInt64) (activated : Array (Option UInt64)) (slotsPerEpoch firstNormalEpoch firstNormalSlot : UInt64) :
-    Array Regime :=
-  let reduced := regimes ⟨0, ns, perYear⟩ activated slotsPerEpoch firstNormalEpoch firstNormalSlot
-  if (at_ reduced restoredAt).from_ == 0 then reduced
-  else regimes legacy activated slotsPerEpoch firstNormalEpoch firstNormalSlot
+`ns` and a year holds `perYear` (`snapshot_restore_slot_params_baseline`), on a cluster whose genesis starts
+its slots in `genesis` (`ofGenesis`; `legacy` for mainnet, as for any cluster made with the defaults): from
+the bank's fields, unless a reduction no longer than the genesis's slots has taken effect there already;
+then from the genesis's. After a reduction is turned on later, at an epoch's first block, the same call
+gives what Agave's `refresh_slot_params` keeps: the baseline does not move. -/
+def restored (genesis : Regime) (ns perYear restoredAt : UInt64) (activated : Array (Option UInt64))
+    (slotsPerEpoch firstNormalEpoch firstNormalSlot : UInt64) : Array Regime :=
+  if anyEffective genesis.ns restoredAt activated slotsPerEpoch firstNormalEpoch firstNormalSlot then
+    regimes { genesis with from_ := 0 } activated slotsPerEpoch firstNormalEpoch firstNormalSlot
+  else regimes ⟨0, ns, perYear⟩ activated slotsPerEpoch firstNormalEpoch firstNormalSlot
 
 /-- Mainnet's regimes: 400 ms from genesis, then 350, 300, 250 and 200 ms from the epochs 1,020, 1,024,
 1,037 and 1,053. -/

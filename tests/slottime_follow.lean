@@ -31,7 +31,7 @@ def main : IO Unit := do
   let mut on : Array (Option UInt64) := Array.emptyWithCapacity 4
   for a in accounts do
     on := on.push (Features.activatedAt a)
-  let before := SlotTime.restored 400000000 0x4192cf346bef9db2 2000000 on 432000 0 0
+  let before := SlotTime.restored SlotTime.legacy 400000000 0x4192cf346bef9db2 2000000 on 432000 0 0
   IO.println s!"before epoch 5: {describe before}"
   -- the first block of epoch 5 turns it on
   let (_, writes) := Features.activate (Features.slots accounts 2160000) accounts 2160000
@@ -49,18 +49,18 @@ def main : IO Unit := do
   on := Array.emptyWithCapacity 4
   for a in after do
     on := on.push (Features.activatedAt a)
-  let regimes := SlotTime.restored 400000000 0x4192cf346bef9db2 2000000 on 432000 0 0
+  let regimes := SlotTime.restored SlotTime.legacy 400000000 0x4192cf346bef9db2 2000000 on 432000 0 0
   IO.println s!"after: {describe regimes}"
   IO.println s!"the three slots from the end of epoch 5 take {SlotTime.span regimes 2591999 2592001 / 1000000} ms (400 + 200 + 200)"
   -- a second block of the epoch, or a later epoch's first, writes nothing more
   let (_, again) := Features.activate (Features.slots after 2592000) after 2592000
   IO.println s!"the first block of epoch 6 rewrites {again.size}"
   -- resumed later, with the same snapshot's manifest: the same regimes (asked at the snapshot's slot)
-  IO.println s!"resumed at slot 3,000,000 from the same snapshot: {describe (SlotTime.restored 400000000 0x4192cf346bef9db2 2000000 on 432000 0 0)}"
+  IO.println s!"resumed at slot 3,000,000 from the same snapshot: {describe (SlotTime.restored SlotTime.legacy 400000000 0x4192cf346bef9db2 2000000 on 432000 0 0)}"
   -- from a snapshot taken after the change (its bank says 200 ms): what came before is genesis's, 400 ms
-  IO.println s!"from a snapshot at slot 3,000,000: {describe (SlotTime.restored 200000000 0x41a2cf346bef9db2 3000000 on 432000 0 0)}"
+  IO.println s!"from a snapshot at slot 3,000,000: {describe (SlotTime.restored SlotTime.legacy 200000000 0x41a2cf346bef9db2 3000000 on 432000 0 0)}"
   -- a cluster already at 300 ms whose 350 ms feature is turned on: passed over, it would lengthen slots
   let mut on350 : Array (Option UInt64) := #[some 2160000, none, none, none]
-  IO.println s!"300 ms genesis, the 350 ms feature on: {describe (SlotTime.restored 300000000 0x41991445e53f7cee 2000000 on350 432000 0 0)}"
+  IO.println s!"300 ms genesis, the 350 ms feature on: {describe (SlotTime.restored (SlotTime.ofGenesis 64 4687500) 300000000 0x41991445e53f7cee 2000000 on350 432000 0 0)}"
   on350 := #[none, none, none, none]
-  IO.println s!"  and with none on: {describe (SlotTime.restored 300000000 0x41991445e53f7cee 2000000 on350 432000 0 0)}"
+  IO.println s!"  and with none on: {describe (SlotTime.restored (SlotTime.ofGenesis 64 4687500) 300000000 0x41991445e53f7cee 2000000 on350 432000 0 0)}"

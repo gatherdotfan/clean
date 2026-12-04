@@ -1,0 +1,13 @@
+local cluster's genesis: 64 ticks a slot, slots of 200000000 ns, 4729570382748556722 slots a year (bits)
+  its year is the 200 ms feature's: true
+a genesis like mainnet's is legacy: true
+a 300 ms genesis: 64 ticks a slot, slots of 300000000 ns, 4726831574333488366 slots a year (bits)
+cut short: refused: it ends before its PoH settings
+cut in its accounts: refused: its accounts run past its end
+ticks of no time: refused: its slots of 64 ticks of 0 ns: refused
+ticks of an hour: refused: its ticks last 3600 s and 0 ns: refused
+no ticks a slot: refused: its slots of 0 ticks of 3125000 ns: refused
+restored at 216, by the genesis: [from 0: 200 ms] [from 32: 200 ms] 
+restored at 216, taking 400 ms (as before): [from 0: 400 ms] [from 32: 200 ms] 
+years to slot 224, in 200 ms slots: 224 by the genesis, 256 as before
+mainnet, restored at epoch 1,060: [from 0: 400 ms] [from 440640000: 350 ms] [from 442368000: 300 ms] [from 447984000: 250 ms] [from 454896000: 200 ms] 
