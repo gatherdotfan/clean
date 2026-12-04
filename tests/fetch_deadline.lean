@@ -95,7 +95,9 @@ def main : IO Unit := do
   let pubkey := Ed25519.publicKey seed
 
   -- 1. a flood of datagrams that are no use, and more peers to ask than there is time to sign requests to
-  -- (each request is signed: 6,000 take seconds, the old code sent them all before it looked at the clock)
+  -- (each request is signed, and the old code sent them all before it looked at the clock. 6,000 used to take
+  -- seconds, but since Ed25519's field arithmetic got faster (#136) a GitHub runner signs them all within the
+  -- budget, and the check failed with the code right; 60,000 leave ten times the room)
   let port ← Udp.bind loopback 0 20
   let (peerFd, peerPort) ← socket
   let to ← Sys.localPort port.sock
@@ -104,15 +106,19 @@ def main : IO Unit := do
     Sys.dieWithParent
     flood peerFd to shreds
     Sys.exit 0
-  let mut peers : Array RunBlock.Peer := Array.emptyWithCapacity 6000
-  for _ in [0:6000] do
+  let mut peers : Array RunBlock.Peer := Array.emptyWithCapacity 60000
+  for _ in [0:60000] do
     peers := peers.push { key := filled 32 3, ip := loopback, port := peerPort, state := 0 }
-  let t0 ← Sys.nowMs
+  -- (timed on the clock the budget is on, `monoMs`, read before fetchFrom reads its start: a fetch that ran to
+  -- its deadline then reads at least 1000 ms. The deadline is whole milliseconds on that clock, so it can come
+  -- up to 1 ms less than 1000 ms after the start; read on the wall clock, which is a fixed fraction of a
+  -- millisecond off it, that can read 999 ms, often on some machines)
+  let t0 ← Sys.monoMs
   let (got, _) ← RunBlock.fetchFrom port seed pubkey peers (slot + 1) 0 1000 (Array.emptyWithCapacity 0) Shred.maxData leader
-  let took := (← Sys.nowMs) - t0
+  let took := (← Sys.monoMs) - t0
   Sys.kill pid 9
-  IO.println s!"a peer floods the fetch with junk and another slot's shreds, and 6000 peers are to be asked: nothing taken: {got.have_ == 0}"
-  IO.println s!"  the sending stopped at the budget (fewer than 6000 requests): {got.requests < 6000}"
+  IO.println s!"a peer floods the fetch with junk and another slot's shreds, and 60000 peers are to be asked: nothing taken: {got.have_ == 0}"
+  IO.println s!"  the sending stopped at the budget (fewer than 60000 requests): {got.requests < 60000}"
   IO.println s!"  the budget of 1000 ms used up: {took >= 1000}; returned within 1500 ms: {took < 1500}"
 
   -- 2. a peer that answers every request at once: the answers are read while more requests are being signed
@@ -130,9 +136,9 @@ def main : IO Unit := do
   -- (the shreds are asked for as soon as the end is learned, not once the 300 ms of listening for it are up:
   -- an attempt of 250 ms at the last 8 shreds gets them, where it used to spend all of it listening)
   let port8 ← Udp.bind loopback 0 20
-  let t0 ← Sys.nowMs
+  let t0 ← Sys.monoMs
   let (ending8, _) ← RunBlock.fetchFrom port8 seed pubkey peers slot 8 250 (Array.emptyWithCapacity 0) Shred.maxData leader
-  let took := (← Sys.nowMs) - t0
+  let took := (← Sys.monoMs) - t0
   Sys.kill pid 9
   IO.println s!"  an attempt of 250 ms at the last 8 shreds gets them: {ending8.complete && ending8.have_ == 8}, before the 250 ms are up: {took < 250}"
 
