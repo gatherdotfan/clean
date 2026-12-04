@@ -30,7 +30,7 @@ namespace RunSnapshot
 def usage : String :=
   "usage: leansol snapshot (--file ARCHIVE | --from HOST:PORT | --url URL) [options]\n" ++
   "       leansol snapshot (--incremental-file ARCHIVE | --incremental-url URL) [--accounts DIR] [--expect HASH]\n" ++
-  "       leansol snapshot --find [--nodes HOST:PORT]\n" ++
+  "       leansol snapshot --find [--base SLOT] [--private] [--nodes HOST:PORT]\n" ++
   "       leansol account ADDRESS [--accounts DIR] [--data FILE]\n" ++
   "\n" ++
   "  snapshot            load a snapshot into an accounts store, verifying every account against\n" ++
@@ -45,7 +45,10 @@ def usage : String :=
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
   "    --nodes HOST:PORT a running leansol node (default 127.0.0.1:9184): its view of gossip says\n" ++
   "                      how many validators announce the snapshot being loaded\n" ++
-  "    --find            list the full snapshots validators announce in gossip, and who serves them\n" ++
+  "    --find            list the full snapshots validators announce in gossip, each with the newest\n" ++
+  "                      incremental snapshot on it, and who serves them\n" ++
+  "      --base SLOT     only the full snapshot of SLOT (an incremental for a store loaded from it)\n" ++
+  "      --private       ask sources at private addresses too (a test cluster)\n" ++
   "    --incremental-file ARCHIVE, --incremental-url URL\n" ++
   "                      apply an incremental snapshot to the store in DIR, which must hold the full\n" ++
   "                      snapshot it is built on (incremental-snapshot-<base>-<slot>-<hash>.tar.zst;\n" ++
@@ -230,15 +233,25 @@ def nodeList (nodes : String) : IO ByteArray := do
     return ByteArray.empty
   RunBlock.httpGet ip port "/nodes.json"
 
-/-- A full snapshot announced in gossip: its name, by how many, and the RPC addresses of those that have one. -/
+/-- A full snapshot announced in gossip: its name, by how many, and the RPC addresses of those that have one;
+and the newest incremental snapshot announced on it (`<slot>-<hash>`, "" if none), by how many. -/
 structure Announced where
   name : String
   count : UInt64
   sources : String
+  incr : String
+  incrSlot : UInt64
+  incrCount : UInt64
   deriving Inhabited
 
-/-- `leansol snapshot --find`: which full snapshots validators announce, and who serves them. -/
-def find (nodes : String) : IO Unit := do
+/-- Whether a redirect status. -/
+def redirected (status : Nat) : Bool :=
+  status == 303 || status == 302 || status == 301 || status == 307
+
+/-- `leansol snapshot --find`: which full snapshots validators announce, with the newest incremental snapshot on
+each, and who serves them. With `base`, only the full snapshot of that slot (to find an incremental for a store
+loaded from it). Sources at addresses that are not public are asked only with `allowPrivate`. -/
+def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
   let list ← nodeList nodes
   if list.size == 0 then
     fail s!"no leansol node answers at {nodes} (start one, or name another with --nodes)"
@@ -250,12 +263,19 @@ def find (nodes : String) : IO Unit := do
   let mut o := RunBlock.findAt list key 0
   while o < list.size do
     let name := RunBlock.jsonField list "fullSnapshot" o
-    -- the node's RPC address comes just before, on the same line
+    -- the node's RPC address comes just before, on the same line, and its incremental snapshot just after
     let mut lineStart := o
     while lineStart > 0 && Wire.u8 list (lineStart - 1) != 10 do
       lineStart := lineStart - 1
+    let lineEnd := RunBlock.findAt list "\n".toUTF8 o
     let rpcAt := RunBlock.findAt list "\"rpc\": \"".toUTF8 lineStart
     let rpc := if rpcAt < o then RunBlock.jsonField list "rpc" lineStart else ""
+    let incrAt := RunBlock.findAt list "\"incrementalSnapshot\": \"".toUTF8 o
+    let incrName := if incrAt < lineEnd then RunBlock.jsonField list "incrementalSnapshot" o else ""
+    -- (named as its archive is: the full snapshot's slot, then its own slot and hash)
+    let (incrBase, incrSlot, incrHash) := Snapshot.incrementalParts s!"incremental-snapshot-{incrName}.tar.zst"
+    let (fullSlot, _) := Snapshot.nameParts s!"snapshot-{name}.tar.zst"
+    let incr := if incrSlot != 0 && incrBase == fullSlot then s!"{incrSlot}-{incrHash}" else ""
     announcing := announcing + 1
     let mut found := seen.size
     for h : i in [0:seen.size] do
@@ -263,23 +283,31 @@ def find (nodes : String) : IO Unit := do
         found := i
     if h : found < seen.size then
       let e := seen[found]'h
-      seen := seen.set found { e with count := e.count + 1, sources := if rpc == "" then e.sources else if e.sources == "" then rpc else e.sources ++ " " ++ rpc }
+      let sources := if rpc == "" then e.sources else if e.sources == "" then rpc else e.sources ++ " " ++ rpc
+      -- the newest incremental on it that any validator announces, and how many announce that one
+      let newer := incr != "" && incrSlot > e.incrSlot
+      let same := incr != "" && incr == e.incr
+      let newest := if newer then incr else e.incr
+      let newestSlot := if newer then incrSlot else e.incrSlot
+      let newestCount := if newer then 1 else if same then e.incrCount + 1 else e.incrCount
+      seen := seen.set found ⟨e.name, e.count + 1, sources, newest, newestSlot, newestCount⟩
     else
-      seen := seen.push ⟨name, 1, rpc⟩
+      seen := seen.push ⟨name, 1, rpc, incr, if incr == "" then 0 else incrSlot, if incr == "" then 0 else 1⟩
     o := RunBlock.findAt list key (o + key.size)
   IO.println s!"{announcing} validators announce a full snapshot in gossip: {seen.size} different ones. The chain is at slot {tip}."
-  IO.println "Those that some validator offers over HTTP, newest first:\n"
+  let which := if base != 0 then s!"The one of slot {base}, if" else "Those that"
+  IO.println s!"{which} some validator offers over HTTP, newest first, each with the newest incremental snapshot on it:\n"
   -- newest first, among those with a source
   let mut shown := 0
   let mut last : UInt64 := 0xFFFFFFFFFFFFFFFF
   while shown < 6 do
     let mut best := seen.size
     let mut bestSlot : UInt64 := 0
-    let mut e : Announced := ⟨"", 0, ""⟩
+    let mut e : Announced := ⟨"", 0, "", "", 0, 0⟩
     for h : i in [0:seen.size] do
       let entry := seen[i]'h.upper
       let (slot, _) := Snapshot.nameParts s!"snapshot-{entry.name}.tar.zst"
-      if entry.sources != "" && slot < last && slot >= bestSlot then
+      if entry.sources != "" && slot < last && slot >= bestSlot && (base == 0 || slot == base) then
         best := i
         bestSlot := slot
         e := entry
@@ -289,19 +317,27 @@ def find (nodes : String) : IO Unit := do
     shown := shown + 1
     let (_, hash) := Snapshot.nameParts s!"snapshot-{e.name}.tar.zst"
     IO.println s!"slot {bestSlot} ({Fmt.thousands (tip - bestSlot)} slots ago) · hash {hash} · announced by {e.count} validators"
+    if e.incrSlot != 0 then
+      let (_, incrHash) := Snapshot.nameParts s!"snapshot-{e.incr}.tar.zst"
+      IO.println s!"  incremental on it: slot {e.incrSlot} ({Fmt.thousands (tip - e.incrSlot)} slots ago) · hash {incrHash} · announced by {e.incrCount} validators"
+    else
+      IO.println "  incremental on it: none announced"
     -- ask a few of its sources what they would send (the headers only)
     let mut asked := 0
     let mut serving := 0
     let mut silent : UInt64 := 0
+    let mut hidden : UInt64 := 0
     for source in RunProgram.split e.sources 32 do
       let (ip, port) := RunBlock.parseAddr source
       let mut note := ""
-      if ip != 0 && Ip.isPublic ip && asked < 12 && serving < 2 then
+      if ip != 0 && !(Ip.isPublic ip) && !allowPrivate then
+        hidden := hidden + 1
+      if ip != 0 && (Ip.isPublic ip || allowPrivate) && asked < 12 && serving < 2 then
         asked := asked + 1
         let r ← httpOpen "HEAD" ip port "/snapshot.tar.bz2" 0 3000
         if r.fd != 0 then
           Sys.close r.fd
-        if r.status == 303 || r.status == 302 || r.status == 301 || r.status == 307 then
+        if redirected r.status then
           if baseName r.location == s!"snapshot-{e.name}.tar.zst" then
             let file ← httpOpen "HEAD" ip port r.location 0 3000
             if file.fd != 0 then
@@ -309,6 +345,21 @@ def find (nodes : String) : IO Unit := do
             if file.status == 200 then
               serving := serving + 1
               note := s!"serves it, {size file.length}:\n      leansol snapshot --url http://{source}{r.location}"
+              -- and the newest incremental it has on it (Agave's RPC: on its newest full snapshot, this one)
+              let ri ← httpOpen "HEAD" ip port "/incremental-snapshot.tar.bz2" 0 3000
+              if ri.fd != 0 then
+                Sys.close ri.fd
+              let (incrBase, incrSlot, _) := Snapshot.incrementalParts (baseName ri.location)
+              if redirected ri.status && incrBase == bestSlot && incrSlot != 0 then
+                let fi ← httpOpen "HEAD" ip port ri.location 0 3000
+                if fi.fd != 0 then
+                  Sys.close fi.fd
+                if fi.status == 200 then
+                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.thousands (tip - incrSlot)} slots ago), {size fi.length}:\n      leansol snapshot --incremental-url http://{source}{ri.location}"
+                else
+                  note := note ++ s!"\n    (its incremental {baseName ri.location}: answers {fi.status})"
+              else
+                note := note ++ s!"\n    (no incremental on it: {if ri.status == 0 then "no answer" else if redirected ri.status then baseName ri.location else s!"answers {ri.status}"})"
             else
               note := s!"answers {file.status}"
           else
@@ -321,8 +372,11 @@ def find (nodes : String) : IO Unit := do
         IO.println s!"    {source} {note}"
     if silent != 0 then
       IO.println s!"    ({silent} more advertise an RPC port that does not answer from here)"
+    if hidden != 0 then
+      IO.println s!"    ({hidden} advertise an RPC port at an address that is not public, not asked: --private asks those too)"
   if shown == 0 then
-    IO.println "  (none: no validator announcing a full snapshot advertises an RPC port)"
+    let what := if base != 0 then s!"the full snapshot of slot {base}" else "a full snapshot"
+    IO.println s!"  (none: no validator announcing {what} advertises an RPC port{if allowPrivate then "" else " at a public address"})"
 
 -- ------------------------------------------------------------------- workers
 
@@ -501,6 +555,8 @@ def main : IO Unit := do
   let mut peek := false
   let mut nodes := "127.0.0.1:9184"
   let mut finding := false
+  let mut findBase : UInt64 := 0
+  let mut allowPrivate := false
   let mut incrFile := ""
   let mut incrUrl := ""
   let mut i := 2
@@ -514,6 +570,9 @@ def main : IO Unit := do
       i := i + 1
     else if a == "--find" then
       finding := true
+      i := i + 1
+    else if a == "--private" then
+      allowPrivate := true
       i := i + 1
     else if a == "--help" || a == "-h" then
       IO.print usage
@@ -539,13 +598,15 @@ def main : IO Unit := do
         expect := v
       else if a == "--nodes" then
         nodes := v
+      else if a == "--base" then
+        findBase := RunBlock.number v
       else if a == "--workers" then
         workers := (RunBlock.number v).toNat
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
   if finding then
-    find nodes
+    find nodes findBase allowPrivate
     return
   let incremental := incrFile != "" || incrUrl != ""
   if (if file == "" then 0 else 1) + (if from_ == "" then 0 else 1) + (if url == "" then 0 else 1) +
@@ -617,6 +678,15 @@ def main : IO Unit := do
       announced := if slotOnly == 0 then s!"no validator in gossip announces a full snapshot at slot {namedSlot} (node at {nodes})"
         else if same == slotOnly then s!"{same} validators in gossip announce this snapshot, slot and hash; none announces another for the slot"
         else s!"{same} validators in gossip announce this snapshot; {slotOnly - same} ANNOUNCE ANOTHER HASH FOR THE SAME SLOT"
+  if namedSlot != 0 && incremental then
+    let list ← nodeList nodes
+    if list.size != 0 then
+      -- (a validator announces only its newest incremental: one that has made a newer one no longer counts)
+      let same := occurrences list s!"\"incrementalSnapshot\": \"{namedBase}-{namedSlot}-{expect}\"".toUTF8
+      let slotOnly := occurrences list s!"\"incrementalSnapshot\": \"{namedBase}-{namedSlot}-".toUTF8
+      announced := if slotOnly == 0 then s!"no validator in gossip announces this incremental snapshot as its newest (node at {nodes})"
+        else if same == slotOnly then s!"{same} validators in gossip announce this incremental snapshot as their newest, slot and hash"
+        else s!"{same} validators in gossip announce this incremental snapshot; {slotOnly - same} ANNOUNCE ANOTHER HASH FOR THE SAME SLOTS"
   IO.println s!"snapshot     {name}{if src.total != 0 then s!" · {size src.total}" else ""}{if src.http then s!" · from {Ip.toString src.ip}:{src.port}" else ""}"
   if announced != "" then
     IO.println s!"announced    {announced}"

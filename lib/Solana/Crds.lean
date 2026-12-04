@@ -296,6 +296,25 @@ def snapshotSlot (b : ByteArray) (p : Nat) : UInt64 := Id.run do
 def fullSnapshotSlot (b : ByteArray) (p : Nat) : UInt64 :=
   if p < b.size && p + 72 <= b.size then u64 b (p + 32) else 0
 
+/-- The newest incremental snapshot a `SnapshotHashes` record (body at `p`) announces, built on its full
+snapshot: its slot, and where its 32-byte hash is; slot 0 if it announces none. (Agave announces at most
+one: the newest it made on the full snapshot it announces, `SnapshotGossipManager`.) -/
+def incrementalSnapshot (b : ByteArray) (p : Nat) : UInt64 × Nat := Id.run do
+  if p >= b.size || p + 80 > b.size then
+    return (0, 0)
+  let full := u64 b (p + 32)
+  let n := u64 b (p + 72)
+  if n > 64 || p + 80 + 40 * n.toNat > b.size then
+    return (0, 0)
+  let mut best : UInt64 := 0
+  let mut at_ := 0
+  for i in [0:n.toNat] do
+    let s := u64 b (p + 80 + 40 * i)
+    if s > full && s > best then
+      best := s
+      at_ := p + 88 + 40 * i
+  return (best, at_)
+
 /-- Human-readable name for the client id in a node's version. -/
 def clientName (id : UInt64) : String :=
   if id == 0 then "SolanaLabs"
