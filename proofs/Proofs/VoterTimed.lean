@@ -48,12 +48,16 @@ Proven of `Voter`'s code here:
 
 Not proven here: `one` and `produce`, the leader's, not `Voter`'s.
 
-What `TEnv` takes as given, and whether it could be proven of our code:
-* `Fires`: half is `Voter`'s code (`deadline_exact` gives each deadline as its set time plus a wait of at
-  least 400 ms plus `(k - k0 + 1)` slot times), half the environment (the `now` an event tells is the model's
-  time, Δtimeout ≤ 400 ms, Δblock ≤ the slot time);
-* `RepTrue`: a property of the vote service (its reports count the Pool's votes), whose code these proofs do
-  not cover; with a model of the Pool it could be proven of `VoteService`.
+What `TEnv` takes as given:
+* `Time` (`TEnv.time`), the clock only: each event that tells a time tells the model's time at the boundary
+  after it, the run starts at the model's time, times fit in `UInt64` with an hour and four slot times to
+  spare, `Δt ≤ 400` ms and `Δb ≤` the slot time. `Fires` follows (`fires_of_time`), from `Voter`'s code: each
+  deadline is set at an event's time, no earlier than `400 + (k - k0 + 1) · slotTime` after it, and never
+  moved (`timer_origin`, `Proofs.VoterArms`).
+* `PoolRep` (`TEnv.pool`): each stake report is `Pool.weights` of a Pool that counts as `VoteService.Counts`
+  says, of a total no less than the network's stake, its counted votes in the node's Pool by then. `RepTrue`
+  follows (`rep_true`), from `Pool.weights`'s code (`Proofs.VotePool`). Not proven: that `Pool.vote` keeps
+  `Counts`, that `RunVote` reports as `Side.weighed` does, and that the epoch's validators are the network's.
 -/
 
 namespace Voter.Stream
