@@ -33,6 +33,8 @@ jobs:
         run: tests/snapshot_load.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
+      - name: the systemd units in deploy/ are wired to one another, and the executor's tells the vote service
+        run: tests/deploy_units.sh
       - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
         run: tests/snapshot_clock.sh
       - name: timeouts run on a clock that only moves forward, with the wall clock set back

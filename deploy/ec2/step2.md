@@ -37,18 +37,23 @@ deploy/ec2/step2-follow.sh run        # node, executor, and a sample line every 
 up: on 2026-12-04, 24 fetchers back-filled 0.6–1.5 blocks a second, below mainnet's 4.66 slots a second,
 and 96 kept it above that.
 
-What it starts, as [`deploy/leansol.service`](../leansol.service) and
-[`deploy/leansol-replay.service`](../leansol-replay.service) do:
+What it starts (`step2-follow.sh run`):
 
 ```
-leansol --plain --identity /var/lib/leansol/identity.key --port 8001 --tvu-port 8001 \
-        --state /var/lib/leansol/state --spool /var/lib/leansol/spool --metrics 127.0.0.1:9184
+leansol --plain --identity /var/lib/leansol/identity.key --port 8001 --metrics 127.0.0.1:9184 \
+        --tvu-port 8001 --state /var/lib/leansol/state --spool /var/lib/leansol/spool
 leansol replay --state /var/lib/leansol/state --blocks /var/lib/leansol/spool --live \
         --node 127.0.0.1:9184 --workers 8
 ```
 
+These are the node and the executor of [`deploy/leansol.service`](../leansol.service) and
+[`deploy/leansol-replay.service`](../leansol-replay.service), less what only voting needs: the units
+also give the node `--vote-port 8004` and the executor `--votes 8005`, for the vote service of
+[`deploy/leansol-vote.service`](../leansol-vote.service) (step 3). The units also differ in this: the
+node unit runs `--tiles 4 --fanout 3`, and the executor unit has no `--workers` (so none, its default).
+
 These are left out on purpose: `--identity` on the executor (with it, the executor would make blocks
-in that identity's leader slots), `--votes`, `leansol vote`, `--tpu-port` and `--transactions`.
+in that identity's leader slots), `--votes`, `--vote-port`, `leansol vote`, `--tpu-port` and `--transactions`.
 
 Logs: `/var/lib/leansol/step2/{node,replay,watch}.log`, and the machine samples below.
 
