@@ -888,7 +888,6 @@ function bars(target, entries, total) {
     return row;
   }));
 }
-const VOTING_FROM = 1102; // the first epoch the live node's stake admits it to (decided at the start of 1101)
 let lastVote = null;
 function span(seconds) {
   const h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60;
@@ -901,28 +900,31 @@ async function validator() {
     const v = await res.json();
     const sol = (l) => (l / 1e9).toLocaleString('en-US', { maximumFractionDigits: 3 }) + ' SOL';
     const left = v.slotsInEpoch - v.slotIndex;
-    const toVoting = left + v.slotsInEpoch * Math.max(0, VOTING_FROM - v.epoch - 1);
     $('v-epoch').textContent = `${fmt(v.epoch)} · ${(100 * v.slotIndex / v.slotsInEpoch).toFixed(1)}% through`;
     const activating = Math.max(0, (v.totalDelegated || v.delegated) - v.activeStake);
     $('v-stake').textContent = (v.activeStake > 0 ? `${sol(v.activeStake)} active` : '') + (activating > 1e6
       ? `${v.activeStake > 0 ? ' · ' : ''}${sol(activating)} activating at epoch ${fmt(v.epoch + 1)}, in about ${span(left * 0.212)}` : (v.activeStake > 0 ? '' : `${sol(v.delegated)} delegated`));
     $('v-balance').textContent = sol(v.voteBalance);
     $('v-commission').textContent = v.commission == null ? '—' : v.commission + '%';
-    if (v.epoch < VOTING_FROM) {
-      $('v-status').firstChild.textContent = v.activeStake > 0 ? 'Stake active' : 'Staked';
-      $('v-when').textContent = `admitted to vote from epoch ${VOTING_FROM}, in about ${span(toVoting * 0.212)}`;
-    } else if (lastVote && lastVote.sending && lastVote.cast > 0) {
+    // Whether it is in the validator set is the vote service's to say (`member`, from the validators the executor
+    // records for each epoch); without its word the page claims nothing about it.
+    const member = lastVote ? lastVote.member : null;
+    if (lastVote && lastVote.sending && lastVote.cast > 0) {
       $('v-status').firstChild.textContent = 'Voting';
       $('v-when').textContent = `epoch ${fmt(v.epoch)}: its votes go to ${fmt(lastVote.connected)} of mainnet's ${fmt(lastVote.peers)} validators`;
-    } else if (lastVote && !lastVote.sending) {
+    } else if (member === false) {
       // not in this epoch's set: admission is decided at the boundary before, and needs the vote account to
       // hold at least 0.8198 SOL then (0.8 SOL is charged for each epoch a validator is in the set)
       $('v-status').firstChild.textContent = 'Not voting';
-      $('v-when').textContent = `epoch ${fmt(v.epoch)}: not in mainnet's validator set` + (v.voteBalance < 819800000
+      $('v-when').textContent = `epoch ${fmt(lastVote.epoch)}: not in mainnet's validator set` + (v.voteBalance < 819800000
         ? `: the vote account holds ${sol(v.voteBalance)}, and admission needs 0.8198 SOL at an epoch's start (0.8 SOL is charged each epoch)` : '; admitted from the next epoch if it still qualifies at the boundary');
-    } else {
+    } else if (member === true) {
       $('v-status').firstChild.textContent = 'Admitted';
-      $('v-when').textContent = `epoch ${fmt(v.epoch)}: in the validator set; its vote service is connecting`;
+      $('v-when').textContent = `epoch ${fmt(lastVote.epoch)}: in the validator set` + (lastVote.sending ? '; its vote service is connecting' : '');
+    } else {
+      $('v-status').firstChild.textContent = v.activeStake > 0 ? 'Stake active' : 'Staked';
+      $('v-when').textContent = lastVote ? 'the vote service does not know this epoch\'s validators yet'
+        : 'the vote service is not reporting, so whether it is in the validator set is not known here';
     }
   } catch (err) {
     $('v-when').textContent = 'mainnet did not answer; trying again';
@@ -969,7 +971,7 @@ async function tick() {
       $('v-votes').textContent = v.sending
         ? `Voting: connected to ${fmt(v.connected)} of ${fmt(v.peers)} validators, ${fmt(v.inward)} connected to it; ` +
           `${fmt(v.cast)} votes cast, ${fmt(v.heard)} heard. Over ${span(v.forMs / 1000)}, ${record}.`
-        : `Not sending yet: its stake admits it from epoch ${VOTING_FROM}. Following the chain as it would vote, ` +
+        : `Not sending${v.member === false ? `: not among epoch ${fmt(v.epoch)}'s validators` : ''}. Following the chain as it would vote, ` +
           `for ${span(v.forMs / 1000)}: ${record}.`;
     }
     $('f-uptime').textContent = clock(d.uptimeSeconds);
