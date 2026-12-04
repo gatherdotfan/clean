@@ -793,6 +793,19 @@ def mapFile (fd len : UInt64) : IO UInt64 := do
   let p ← syscall 9 0 len 1 2 fd 0
   return if isErr p then 0 else p
 
+/-- Maps a whole file as a private copy, readable and writable: what is written changes the memory, never the
+file. Returns 0 on failure. -/
+def mapPrivate (fd len : UInt64) : IO UInt64 := do
+  let p ← syscall 9 0 len 3 2 fd 0
+  return if isErr p then 0 else p
+
+/-- Renames `src` to `dst`, replacing what is at `dst`. -/
+def rename (src dst : String) : IO Bool := do
+  let s := src.toUTF8.push 0
+  let d := dst.toUTF8.push 0
+  let r ← syscall 82 (Unsafe.addr s + 24) (Unsafe.addr d + 24) 0 0 0 0
+  return !(isErr r)
+
 def unmap (addr len : UInt64) : IO Unit := do
   let _ ← syscall 11 addr len 0 0 0 0
   pure ()

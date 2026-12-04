@@ -25,4 +25,10 @@ a file's name altered: bad header at 87040
 the newest account file missing: the accounts are not the ones the manifest describes
 300 damaged manifests: 59 refused, 241 read, digest 8163432141824223669
 2000 records read at arbitrary offsets: 488 looked whole, none read past the end
+archive names: 1200 9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs, 0 ""
+  incremental-snapshot-100-200-AvFf9oS8A8U78HdjT9YG2sTTThLHJZmhaMn2g8vkWYnr.tar.zst: 100 200 "AvFf9oS8A8U78HdjT9YG2sTTThLHJZmhaMn2g8vkWYnr"
+  snapshot-100-Hash.tar.zst: 0 0 ""
+  incremental-snapshot-100-Hash.tar.zst: 0 0 ""
+  incremental-snapshot-x-200-Hash.tar.zst: 0 0 ""
+  incremental-snapshot-100-200-.tar.zst: 0 0 ""
 file names: true false false false false

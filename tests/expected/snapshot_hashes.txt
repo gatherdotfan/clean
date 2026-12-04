@@ -1,0 +1,8 @@
+none: kind 10, ends at the record's end true, full 1000, newest slot 1000, incremental 0 (its hash found: -)
+one: kind 10, ends at the record's end true, full 1000, newest slot 1100, incremental 1100 (its hash found: true)
+two: kind 10, ends at the record's end true, full 1000, newest slot 1300, incremental 1300 (its hash found: true)
+two, newest first: kind 10, ends at the record's end true, full 1000, newest slot 1300, incremental 1300 (its hash found: true)
+not above the full snapshot: kind 10, ends at the record's end true, full 1000, newest slot 1000, incremental 0 (its hash found: -)
+below it: kind 10, ends at the record's end true, full 1000, newest slot 1000, incremental 0 (its hash found: -)
+cut short: kind 10, ends at the record's end false, full 1000, newest slot 1100, incremental 0 (its hash found: -)
+a count of 1000: incremental 0

@@ -173,6 +173,15 @@ def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
         s := s ++ s!"\"fullSnapshot\": \"{full}-{Base58.encode hash}\", "
       else
         s := s ++ "\"fullSnapshot\": null, "
+      -- the newest incremental snapshot on it, named as its archive is: base, slot, hash
+      let incr := snap.field row Nodes.fIncrSlot
+      if full != 0 && incr != 0 then
+        let mut hash := ByteArray.emptyWithCapacity 32
+        for i in [0:4] do
+          hash := Wire.putU64 hash (snap.field row (Nodes.fIncrHash + i))
+        s := s ++ s!"\"incrementalSnapshot\": \"{full}-{incr}-{Base58.encode hash}\", "
+      else
+        s := s ++ "\"incrementalSnapshot\": null, "
       s := s ++ (if snapshot == 0 then "\"snapshotSlot\": null}" else s!"\"snapshotSlot\": {snapshot}}")
       first := false
   s := s ++ "\n  ]\n}\n"

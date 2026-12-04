@@ -29,7 +29,8 @@ namespace RunSnapshot
 
 def usage : String :=
   "usage: leansol snapshot (--file ARCHIVE | --from HOST:PORT | --url URL) [options]\n" ++
-  "       leansol snapshot --find [--nodes HOST:PORT]\n" ++
+  "       leansol snapshot (--incremental-file ARCHIVE | --incremental-url URL) [--accounts DIR] [--expect HASH]\n" ++
+  "       leansol snapshot --find [--base SLOT] [--private] [--nodes HOST:PORT]\n" ++
   "       leansol account ADDRESS [--accounts DIR] [--data FILE]\n" ++
   "\n" ++
   "  snapshot            load a snapshot into an accounts store, verifying every account against\n" ++
@@ -44,7 +45,16 @@ def usage : String :=
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
   "    --nodes HOST:PORT a running leansol node (default 127.0.0.1:9184): its view of gossip says\n" ++
   "                      how many validators announce the snapshot being loaded\n" ++
-  "    --find            list the full snapshots validators announce in gossip, and who serves them\n" ++
+  "    --find            list the full snapshots validators announce in gossip, each with the newest\n" ++
+  "                      incremental snapshot on it, and who serves them\n" ++
+  "      --base SLOT     only the full snapshot of SLOT (an incremental for a store loaded from it)\n" ++
+  "      --private       ask sources at private addresses too (a test cluster)\n" ++
+  "    --incremental-file ARCHIVE, --incremental-url URL\n" ++
+  "                      apply an incremental snapshot to the store in DIR, which must hold the full\n" ++
+  "                      snapshot it is built on (incremental-snapshot-<base>-<slot>-<hash>.tar.zst;\n" ++
+  "                      a URL of only http://HOST:PORT asks the validator for its newest). The store\n" ++
+  "                      becomes that of the incremental's slot, verified as a full load is; if anything\n" ++
+  "                      does not check out it is put back as it was\n" ++
   "  account ADDRESS     look an account up in a store\n"
 
 def fail (message : String) : IO Unit := do
@@ -190,29 +200,9 @@ def baseName (path : String) : String := Id.run do
       start := i + 1
   return String.fromUTF8! (b.extract start b.size)
 
-/-- The slot and hash in an archive's name, `snapshot-<slot>-<hash>.tar.zst`; slot 0 and "" if it is not named so. -/
-def nameParts (name : String) : UInt64 × String := Id.run do
-  let b := name.toUTF8
-  let front := "snapshot-".toUTF8
-  if b.size < 20 || !(Wire.eqAt b 0 front 0 9) then
-    return (0, "")
-  let mut o := 9
-  let mut slot : UInt64 := 0
-  for h : k in [9:b.size] do
-    let c := b[k]'h.upper
-    if c < 48 || c > 57 then
-      break
-    slot := slot * 10 + (c - 48).toUInt64
-    o := k + 1
-  if h : o ≠ 9 ∧ o < b.size then
-    if b[o]'h.right == 45 then
-      let mut stop := o + 1
-      for h : k in [o + 1:b.size] do
-        if b[k]'h.upper == 46 then
-          break
-        stop := k + 1
-      return (slot, String.fromUTF8! (b.extract (o + 1) stop))
-  return (0, "")
+/-- A count that may have gone below zero, wrapping around, as a signed number. -/
+def signed (d : UInt64) : String :=
+  if d >= 0x8000000000000000 then s!"-{Fmt.thousands (0 - d)}" else s!"+{Fmt.thousands d}"
 
 def sol (lamports : UInt64) : String := Id.run do
   let mut fraction := toString (lamports % 1000000000)
@@ -243,15 +233,25 @@ def nodeList (nodes : String) : IO ByteArray := do
     return ByteArray.empty
   RunBlock.httpGet ip port "/nodes.json"
 
-/-- A full snapshot announced in gossip: its name, by how many, and the RPC addresses of those that have one. -/
+/-- A full snapshot announced in gossip: its name, by how many, and the RPC addresses of those that have one;
+and the newest incremental snapshot announced on it (`<slot>-<hash>`, "" if none), by how many. -/
 structure Announced where
   name : String
   count : UInt64
   sources : String
+  incr : String
+  incrSlot : UInt64
+  incrCount : UInt64
   deriving Inhabited
 
-/-- `leansol snapshot --find`: which full snapshots validators announce, and who serves them. -/
-def find (nodes : String) : IO Unit := do
+/-- Whether a redirect status. -/
+def redirected (status : Nat) : Bool :=
+  status == 303 || status == 302 || status == 301 || status == 307
+
+/-- `leansol snapshot --find`: which full snapshots validators announce, with the newest incremental snapshot on
+each, and who serves them. With `base`, only the full snapshot of that slot (to find an incremental for a store
+loaded from it). Sources at addresses that are not public are asked only with `allowPrivate`. -/
+def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
   let list ← nodeList nodes
   if list.size == 0 then
     fail s!"no leansol node answers at {nodes} (start one, or name another with --nodes)"
@@ -263,12 +263,19 @@ def find (nodes : String) : IO Unit := do
   let mut o := RunBlock.findAt list key 0
   while o < list.size do
     let name := RunBlock.jsonField list "fullSnapshot" o
-    -- the node's RPC address comes just before, on the same line
+    -- the node's RPC address comes just before, on the same line, and its incremental snapshot just after
     let mut lineStart := o
     while lineStart > 0 && Wire.u8 list (lineStart - 1) != 10 do
       lineStart := lineStart - 1
+    let lineEnd := RunBlock.findAt list "\n".toUTF8 o
     let rpcAt := RunBlock.findAt list "\"rpc\": \"".toUTF8 lineStart
     let rpc := if rpcAt < o then RunBlock.jsonField list "rpc" lineStart else ""
+    let incrAt := RunBlock.findAt list "\"incrementalSnapshot\": \"".toUTF8 o
+    let incrName := if incrAt < lineEnd then RunBlock.jsonField list "incrementalSnapshot" o else ""
+    -- (named as its archive is: the full snapshot's slot, then its own slot and hash)
+    let (incrBase, incrSlot, incrHash) := Snapshot.incrementalParts s!"incremental-snapshot-{incrName}.tar.zst"
+    let (fullSlot, _) := Snapshot.nameParts s!"snapshot-{name}.tar.zst"
+    let incr := if incrSlot != 0 && incrBase == fullSlot then s!"{incrSlot}-{incrHash}" else ""
     announcing := announcing + 1
     let mut found := seen.size
     for h : i in [0:seen.size] do
@@ -276,23 +283,31 @@ def find (nodes : String) : IO Unit := do
         found := i
     if h : found < seen.size then
       let e := seen[found]'h
-      seen := seen.set found { e with count := e.count + 1, sources := if rpc == "" then e.sources else if e.sources == "" then rpc else e.sources ++ " " ++ rpc }
+      let sources := if rpc == "" then e.sources else if e.sources == "" then rpc else e.sources ++ " " ++ rpc
+      -- the newest incremental on it that any validator announces, and how many announce that one
+      let newer := incr != "" && incrSlot > e.incrSlot
+      let same := incr != "" && incr == e.incr
+      let newest := if newer then incr else e.incr
+      let newestSlot := if newer then incrSlot else e.incrSlot
+      let newestCount := if newer then 1 else if same then e.incrCount + 1 else e.incrCount
+      seen := seen.set found ⟨e.name, e.count + 1, sources, newest, newestSlot, newestCount⟩
     else
-      seen := seen.push ⟨name, 1, rpc⟩
+      seen := seen.push ⟨name, 1, rpc, incr, if incr == "" then 0 else incrSlot, if incr == "" then 0 else 1⟩
     o := RunBlock.findAt list key (o + key.size)
   IO.println s!"{announcing} validators announce a full snapshot in gossip: {seen.size} different ones. The chain is at slot {tip}."
-  IO.println "Those that some validator offers over HTTP, newest first:\n"
+  let which := if base != 0 then s!"The one of slot {base}, if" else "Those that"
+  IO.println s!"{which} some validator offers over HTTP, newest first, each with the newest incremental snapshot on it:\n"
   -- newest first, among those with a source
   let mut shown := 0
   let mut last : UInt64 := 0xFFFFFFFFFFFFFFFF
   while shown < 6 do
     let mut best := seen.size
     let mut bestSlot : UInt64 := 0
-    let mut e : Announced := ⟨"", 0, ""⟩
+    let mut e : Announced := ⟨"", 0, "", "", 0, 0⟩
     for h : i in [0:seen.size] do
       let entry := seen[i]'h.upper
-      let (slot, _) := nameParts s!"snapshot-{entry.name}.tar.zst"
-      if entry.sources != "" && slot < last && slot >= bestSlot then
+      let (slot, _) := Snapshot.nameParts s!"snapshot-{entry.name}.tar.zst"
+      if entry.sources != "" && slot < last && slot >= bestSlot && (base == 0 || slot == base) then
         best := i
         bestSlot := slot
         e := entry
@@ -300,21 +315,29 @@ def find (nodes : String) : IO Unit := do
       break
     last := bestSlot
     shown := shown + 1
-    let (_, hash) := nameParts s!"snapshot-{e.name}.tar.zst"
+    let (_, hash) := Snapshot.nameParts s!"snapshot-{e.name}.tar.zst"
     IO.println s!"slot {bestSlot} ({Fmt.thousands (tip - bestSlot)} slots ago) · hash {hash} · announced by {e.count} validators"
+    if e.incrSlot != 0 then
+      let (_, incrHash) := Snapshot.nameParts s!"snapshot-{e.incr}.tar.zst"
+      IO.println s!"  incremental on it: slot {e.incrSlot} ({Fmt.thousands (tip - e.incrSlot)} slots ago) · hash {incrHash} · announced by {e.incrCount} validators"
+    else
+      IO.println "  incremental on it: none announced"
     -- ask a few of its sources what they would send (the headers only)
     let mut asked := 0
     let mut serving := 0
     let mut silent : UInt64 := 0
+    let mut hidden : UInt64 := 0
     for source in RunProgram.split e.sources 32 do
       let (ip, port) := RunBlock.parseAddr source
       let mut note := ""
-      if ip != 0 && Ip.isPublic ip && asked < 12 && serving < 2 then
+      if ip != 0 && !(Ip.isPublic ip) && !allowPrivate then
+        hidden := hidden + 1
+      if ip != 0 && (Ip.isPublic ip || allowPrivate) && asked < 12 && serving < 2 then
         asked := asked + 1
         let r ← httpOpen "HEAD" ip port "/snapshot.tar.bz2" 0 3000
         if r.fd != 0 then
           Sys.close r.fd
-        if r.status == 303 || r.status == 302 || r.status == 301 || r.status == 307 then
+        if redirected r.status then
           if baseName r.location == s!"snapshot-{e.name}.tar.zst" then
             let file ← httpOpen "HEAD" ip port r.location 0 3000
             if file.fd != 0 then
@@ -322,6 +345,21 @@ def find (nodes : String) : IO Unit := do
             if file.status == 200 then
               serving := serving + 1
               note := s!"serves it, {size file.length}:\n      leansol snapshot --url http://{source}{r.location}"
+              -- and the newest incremental it has on it (Agave's RPC: on its newest full snapshot, this one)
+              let ri ← httpOpen "HEAD" ip port "/incremental-snapshot.tar.bz2" 0 3000
+              if ri.fd != 0 then
+                Sys.close ri.fd
+              let (incrBase, incrSlot, _) := Snapshot.incrementalParts (baseName ri.location)
+              if redirected ri.status && incrBase == bestSlot && incrSlot != 0 then
+                let fi ← httpOpen "HEAD" ip port ri.location 0 3000
+                if fi.fd != 0 then
+                  Sys.close fi.fd
+                if fi.status == 200 then
+                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.thousands (tip - incrSlot)} slots ago), {size fi.length}:\n      leansol snapshot --incremental-url http://{source}{ri.location}"
+                else
+                  note := note ++ s!"\n    (its incremental {baseName ri.location}: answers {fi.status})"
+              else
+                note := note ++ s!"\n    (no incremental on it: {if ri.status == 0 then "no answer" else if redirected ri.status then baseName ri.location else s!"answers {ri.status}"})"
             else
               note := s!"answers {file.status}"
           else
@@ -334,8 +372,11 @@ def find (nodes : String) : IO Unit := do
         IO.println s!"    {source} {note}"
     if silent != 0 then
       IO.println s!"    ({silent} more advertise an RPC port that does not answer from here)"
+    if hidden != 0 then
+      IO.println s!"    ({hidden} advertise an RPC port at an address that is not public, not asked: --private asks those too)"
   if shown == 0 then
-    IO.println "  (none: no validator announcing a full snapshot advertises an RPC port)"
+    let what := if base != 0 then s!"the full snapshot of slot {base}" else "a full snapshot"
+    IO.println s!"  (none: no validator announcing {what} advertises an RPC port{if allowPrivate then "" else " at a public address"})"
 
 -- ------------------------------------------------------------------- workers
 
@@ -349,9 +390,16 @@ def dataEnd (a : Snapshot.Stored) : Nat := (a.data.toUInt64 + a.dataLen.toUInt64
 --   +64 failed   +72 finished   +80 closed accounts (their newest version holds nothing)
 --   +2048 the lattice hash of its accounts
 
-/-- Files the accounts sent down `fd` into shard `id`, keeping the newest version of each and the lattice hash of what it keeps. -/
-def worker (dir : String) (id : Nat) (seed fd page : UInt64) : IO Unit := do
-  let mut shard ← Accounts.Shard.create dir id seed
+/-- Where an update writes a shard's new index, until the update is known to be good. -/
+def newIndex (dir : String) (id : Nat) : String :=
+  s!"{dir}/index-{if id < 10 then "0" else ""}{id}.new"
+
+/-- Files the accounts sent down `fd` into shard `id`, keeping the newest version of each and the lattice hash of what it keeps.
+With `update`, the shard is one a snapshot filled, and these accounts are an incremental snapshot's on top of it. -/
+def worker (dir : String) (id : Nat) (seed fd page : UInt64) (update : Bool) : IO Unit := do
+  -- (updating, the shard has its accounts already, and what is reported is what changed: the counts below
+  -- wrap around below zero, and come right when added to what the store held)
+  let mut shard ← if update then Accounts.Shard.openUpdate dir id seed else Accounts.Shard.create dir id seed
   -- the end of the shard's log, not yet written to disk
   let mut pending := ByteArray.emptyWithCapacity 4300000
   let mut sum := LtHash.zero
@@ -423,7 +471,7 @@ def worker (dir : String) (id : Nat) (seed fd page : UInt64) : IO Unit := do
     Mem.store64 (page + 56) (shard.flushed + pending.size.toUInt64)
     if shard.failed then
       Mem.store64 (page + 64) 1
-  shard ← shard.close pending dir id
+  shard ← shard.closeTo pending (if update then newIndex dir id else Accounts.Shard.path dir "index" id)
   Mem.store64 page received
   Mem.store64 (page + 8) shard.used.toUInt64
   Mem.store64 (page + 16) live
@@ -439,6 +487,29 @@ def worker (dir : String) (id : Nat) (seed fd page : UInt64) : IO Unit := do
   if shard.failed || rest.size != 0 then
     Mem.store64 (page + 64) 1
   Mem.store64 (page + 72) 1
+
+/-- An update that fails puts the store back: each log cut back to its old length (the old index points into no
+more of it), the new files dropped, and state.json as it was. -/
+def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : IO Unit := do
+  for h : id in [0:logLengths.size] do
+    let fd ← Sys.openFile (Accounts.Shard.path dir "accounts" id) 2
+    if !(Sys.isErr fd) then
+      Sys.truncate fd (logLengths[id]'h.upper)
+      Sys.close fd
+    Sys.unlink (newIndex dir id)
+  Sys.unlink s!"{dir}/manifest.new"
+  Sys.unlink s!"{dir}/status_cache.new"
+  if (← Sys.writeFileAtomic s!"{dir}/state.json" existing) then
+    IO.println s!"store        {dir} is back as it was"
+  else
+    IO.println s!"store        {dir}: cannot write state.json back: load the full snapshot again"
+
+/-- Says what went wrong and stops; an update (`updating`) puts the store back first. -/
+def failLoad (updating : Bool) (dir : String) (logLengths : Array UInt64) (existing : ByteArray) (message : String) : IO Unit := do
+  IO.println message
+  if updating then
+    putBack dir logLengths existing
+  Sys.exit 1
 
 -- -------------------------------------------------------------------- report
 
@@ -484,6 +555,10 @@ def main : IO Unit := do
   let mut peek := false
   let mut nodes := "127.0.0.1:9184"
   let mut finding := false
+  let mut findBase : UInt64 := 0
+  let mut allowPrivate := false
+  let mut incrFile := ""
+  let mut incrUrl := ""
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -495,6 +570,9 @@ def main : IO Unit := do
       i := i + 1
     else if a == "--find" then
       finding := true
+      i := i + 1
+    else if a == "--private" then
+      allowPrivate := true
       i := i + 1
     else if a == "--help" || a == "-h" then
       IO.print usage
@@ -510,22 +588,35 @@ def main : IO Unit := do
         from_ := v
       else if a == "--url" then
         url := v
+      else if a == "--incremental-file" then
+        incrFile := v
+      else if a == "--incremental-url" then
+        incrUrl := v
       else if a == "--accounts" then
         dir := v
       else if a == "--expect" then
         expect := v
       else if a == "--nodes" then
         nodes := v
+      else if a == "--base" then
+        findBase := RunBlock.number v
       else if a == "--workers" then
         workers := (RunBlock.number v).toNat
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
   if finding then
-    find nodes
+    find nodes findBase allowPrivate
     return
-  if (if file == "" then 0 else 1) + (if from_ == "" then 0 else 1) + (if url == "" then 0 else 1) != 1 then
-    fail s!"give one of --file, --from and --url\n{usage}"
+  let incremental := incrFile != "" || incrUrl != ""
+  if (if file == "" then 0 else 1) + (if from_ == "" then 0 else 1) + (if url == "" then 0 else 1) +
+      (if incrFile == "" then 0 else 1) + (if incrUrl == "" then 0 else 1) != 1 then
+    fail s!"give one of --file, --from, --url, --incremental-file and --incremental-url\n{usage}"
+  if incremental then
+    file := incrFile
+    url := incrUrl
+  -- what a validator answers with the name of its newest (Agave's `rpc_service`)
+  let generic := if incremental then "/incremental-snapshot.tar.bz2" else "/snapshot.tar.bz2"
   if workers == 0 || workers > 64 then
     fail "--workers must be between 1 and 64"
     return
@@ -540,14 +631,14 @@ def main : IO Unit := do
     name := baseName file
   else
     let mut hostPort := from_
-    let mut path := "/snapshot.tar.bz2"
+    let mut path := generic
     if url != "" then
       let u := url.toUTF8
       if u.size < 8 || !(Wire.eqAt u 0 "http://".toUTF8 0 7) then
         fail "--url must start with http://"
       let slash := RunBlock.findAt u "/".toUTF8 7
       hostPort := String.fromUTF8! (u.extract 7 slash)
-      path := if slash == u.size then "/snapshot.tar.bz2" else String.fromUTF8! (u.extract slash u.size)
+      path := if slash == u.size then generic else String.fromUTF8! (u.extract slash u.size)
     let (ip, port) := RunBlock.parseAddr hostPort
     if ip == 0 || port == 0 then
       fail s!"'{hostPort}' is not an address and port (a numeric address is needed)"
@@ -566,12 +657,20 @@ def main : IO Unit := do
       fail (if r.status == 0 then s!"{hostPort} does not answer" else s!"{hostPort} answers {r.status} for {path}")
     src := { src with http := true, fd := r.fd, ip := ip, port := port, path := path, total := r.length, early := r.body }
     name := baseName path
-  let (namedSlot, namedHash) := nameParts name
+  let (fullNamedSlot, fullNamedHash) := Snapshot.nameParts name
+  let (namedBase, incrNamedSlot, incrNamedHash) := Snapshot.incrementalParts name
+  let namedSlot := if incremental then incrNamedSlot else fullNamedSlot
+  let namedHash := if incremental then incrNamedHash else fullNamedHash
+  if !incremental && incrNamedSlot != 0 then
+    fail s!"{name} is an incremental snapshot: apply it to the store of its full snapshot with --incremental-file or --incremental-url"
+  if incremental && namedSlot == 0 then
+    -- (the archive does not say what it is built on: its name does)
+    fail s!"{name} is not named as an incremental snapshot is (incremental-snapshot-<base>-<slot>-<hash>.tar.zst)"
   if expect == "" then
     expect := namedHash
   -- what gossip says about this snapshot, if a node of ours is listening
   let mut announced := ""
-  if namedSlot != 0 then
+  if namedSlot != 0 && !incremental then
     let list ← nodeList nodes
     if list.size != 0 then
       let same := occurrences list s!"\"fullSnapshot\": \"{namedSlot}-{expect}\"".toUTF8
@@ -579,18 +678,78 @@ def main : IO Unit := do
       announced := if slotOnly == 0 then s!"no validator in gossip announces a full snapshot at slot {namedSlot} (node at {nodes})"
         else if same == slotOnly then s!"{same} validators in gossip announce this snapshot, slot and hash; none announces another for the slot"
         else s!"{same} validators in gossip announce this snapshot; {slotOnly - same} ANNOUNCE ANOTHER HASH FOR THE SAME SLOT"
+  if namedSlot != 0 && incremental then
+    let list ← nodeList nodes
+    if list.size != 0 then
+      -- (a validator announces only its newest incremental: one that has made a newer one no longer counts)
+      let same := occurrences list s!"\"incrementalSnapshot\": \"{namedBase}-{namedSlot}-{expect}\"".toUTF8
+      let slotOnly := occurrences list s!"\"incrementalSnapshot\": \"{namedBase}-{namedSlot}-".toUTF8
+      announced := if slotOnly == 0 then s!"no validator in gossip announces this incremental snapshot as its newest (node at {nodes})"
+        else if same == slotOnly then s!"{same} validators in gossip announce this incremental snapshot as their newest, slot and hash"
+        else s!"{same} validators in gossip announce this incremental snapshot; {slotOnly - same} ANNOUNCE ANOTHER HASH FOR THE SAME SLOTS"
   IO.println s!"snapshot     {name}{if src.total != 0 then s!" · {size src.total}" else ""}{if src.http then s!" · from {Ip.toString src.ip}:{src.port}" else ""}"
   if announced != "" then
     IO.println s!"announced    {announced}"
   -- ---- the store and the processes that fill it
-  if !peek then
-    let existing ← Sys.readFile s!"{dir}/state.json" 65536
+  let existing ← if peek then pure ByteArray.empty else Sys.readFile s!"{dir}/state.json" 65536
+  let mut seedBytes ← IO.getRandomBytes 8
+  -- updating: what the store holds, to which the changes are added
+  let mut fullSlot : UInt64 := 0
+  let mut storeSlot : UInt64 := 0
+  let mut sum0 := LtHash.zero
+  let mut live0 : UInt64 := 0
+  let mut lamports0 : UInt64 := 0
+  let mut data0 : UInt64 := 0
+  -- and each shard's log as it was, to go back to
+  let mut logLengths : Array UInt64 := #[]
+  if !peek && !incremental then
     if existing.size != 0 && !replace then
       fail s!"{dir} already holds a store (slot {RunBlock.jsonField existing "slot" 0}); pass --replace to overwrite it"
     Sys.mkdir dir
     Sys.unlink s!"{dir}/state.json"
+  if !peek && incremental then
+    if existing.size == 0 then
+      fail s!"{dir} holds no store: load the full snapshot of slot {namedBase} first (leansol snapshot --url ...)"
+    let shards := (RunBlock.number (RunBlock.jsonField existing "shards" 0)).toNat
+    seedBytes := Hex.decode (RunBlock.jsonField existing "seed" 0)
+    if RunBlock.jsonField existing "format" 0 != "2" || shards == 0 || shards > 64 || seedBytes.size != 8 then
+      fail s!"{dir}/state.json is not a store this version can update"
+    workers := shards
+    storeSlot := RunBlock.number (RunBlock.jsonField existing "slot" 0)
+    -- (a store written before the field was: one of a full snapshot)
+    let fullField := RunBlock.jsonField existing "fullSlot" 0
+    fullSlot := if fullField == "" then storeSlot else RunBlock.number fullField
+    -- Agave loads an incremental only on the full snapshot it is built on (`check_are_snapshots_compatible`);
+    -- every incremental built on it holds all that changed since, so it may follow another
+    if namedBase != fullSlot then
+      fail s!"{name} is built on the full snapshot of slot {namedBase}; the store in {dir} is built on that of slot {fullSlot}"
+    if namedSlot <= storeSlot then
+      fail s!"the store in {dir} is at slot {storeSlot} already, not before {namedSlot}"
+    -- a run that saved its state there goes on from the store as it is
+    let (bankWhy, _) ← Sys.sizeOrWhy s!"{dir}/live/bank.bin"
+    if bankWhy != 2 then
+      fail s!"{dir}/live holds the saved state of a run, which goes on from the store as it is: move {dir}/live aside to update the store"
+    -- the store's lattice hash: the manifest's, which the accounts were checked against when it was loaded
+    let (mWhy, mFile) ← Sys.readFileOrWhy s!"{dir}/manifest.bin" 0x40000000
+    let old := Snapshot.parse mFile
+    if mWhy != 0 || old.error != "" || old.ltHash.size != 2048 || old.slot != storeSlot then
+      fail s!"{dir}/manifest.bin is not the manifest of the store's slot {storeSlot}"
+    if Base58.encode (Blake3.hash old.ltHash) != RunBlock.jsonField existing "hash" 0 then
+      fail s!"{dir}/manifest.bin does not have the lattice hash {dir}/state.json records"
+    sum0 := LtHash.ofBytes old.ltHash
+    live0 := RunBlock.number (RunBlock.jsonField existing "accounts" 0)
+    lamports0 := RunBlock.number (RunBlock.jsonField existing "lamports" 0)
+    let dataField := RunBlock.jsonField existing "dataBytes" 0
+    data0 := if dataField == "" then old.accountsDataLen else RunBlock.number dataField
+    for id in [0:workers] do
+      let (why, length) ← Sys.sizeOrWhy (Accounts.Shard.path dir "accounts" id)
+      if why != 0 then
+        fail s!"cannot read shard {id} of {dir}"
+      logLengths := logLengths.push length
+    IO.println s!"store        {dir}: slot {storeSlot}, built on the full snapshot of slot {fullSlot}, {workers} shards"
+    -- not a store until the update is through (and put back if it fails)
+    Sys.unlink s!"{dir}/state.json"
   let page ← Sys.mmapShared (4096 * workers.toUInt64)
-  let seedBytes ← IO.getRandomBytes 8
   let seed := Wire.u64 seedBytes 0
   -- (for each worker, the pipe to it and what is gathered to go down it)
   let mut pipes : Vector UInt64 workers := Vector.replicate workers 0
@@ -614,10 +773,10 @@ def main : IO Unit := do
           if k != w then
             Sys.close (readEnds[k]'hk.upper)
         Sys.close src.fd
-        worker dir w seed (readEnds[w]'h.upper) (page + 4096 * w.toUInt64)
+        worker dir w seed (readEnds[w]'h.upper) (page + 4096 * w.toUInt64) incremental
         Sys.exit 0
       if Sys.isErr pid then
-        fail "cannot start a worker process"
+        failLoad (incremental && !peek) dir logLengths existing "result       FAILED: cannot start a worker process"
     for fd in readEnds do
       Sys.close fd
   -- ---- the stream: bytes → Zstandard → tar → accounts
@@ -639,6 +798,7 @@ def main : IO Unit := do
   let mut trailing : UInt64 := 0
   let mut manifest := Snapshot.Manifest.failed "the archive has no manifest"
   let mut version := ""
+  let mut statusCache := false
   let mut finished := false
   let mut error := ""
   let mut pipeBroken := false
@@ -737,8 +897,10 @@ def main : IO Unit := do
             if version != "1.2.0" then
               error := s!"snapshot format {version} is not one this client knows (1.2.0)"
           else if entryName == "snapshots/status_cache" then
+            statusCache := true
             if !peek then
-              let _ ← Sys.writeFileAtomic s!"{dir}/status_cache.bin" content
+              if !(← Sys.writeFileAtomic s!"{dir}/status_cache.{if incremental then "new" else "bin"}" content) then
+                error := s!"cannot write {dir}/status_cache.bin"
           else if entrySize >= 1024 && manifest.error != "" then
             manifest := Snapshot.parse content
             if manifest.error != "" then
@@ -748,7 +910,8 @@ def main : IO Unit := do
               if namedSlot != 0 && namedSlot != manifest.slot then
                 error := s!"the archive is named for slot {namedSlot} but holds slot {manifest.slot}"
               if !peek then
-                let _ ← Sys.writeFileAtomic s!"{dir}/manifest.bin" content
+                if !(← Sys.writeFileAtomic s!"{dir}/manifest.{if incremental then "new" else "bin"}" content) then
+                  error := s!"cannot write {dir}/manifest.bin"
                 -- the log needs the accounts' data and 96 bytes for each account
                 let free ← Sys.freeSpace dir
                 IO.println s!"disk         {size free} free in {dir} (the store takes 88 bytes per account and its data with the zeros squeezed out)"
@@ -781,6 +944,9 @@ def main : IO Unit := do
     error := src.error
   if error == "" && !finished && !peek then
     error := "the archive ends early"
+  -- (an incremental's status cache replaces the store's: without one, the store's would be of another slot)
+  if error == "" && incremental && !peek && !statusCache then
+    error := "the archive has no status cache"
   -- ---- let the workers finish
   if !peek then
     for h : w in [0:workers] do
@@ -799,8 +965,7 @@ def main : IO Unit := do
       if status != 0 && error == "" then
         error := s!"a worker process ended abnormally (status {status})"
   if error != "" then
-    IO.println s!"result       FAILED: {error}"
-    Sys.exit 1
+    failLoad (incremental && !peek) dir logLengths existing s!"result       FAILED: {error}"
   if peek then
     IO.println s!"lattice hash {Base58.encode (Blake3.hash manifest.ltHash)}{if expect != "" then (if Base58.encode (Blake3.hash manifest.ltHash) == expect then " (as the archive is named)" else s!" (the archive is named {expect}!)") else ""}"
     IO.println "result       manifest read; accounts not loaded (--peek)"
@@ -819,8 +984,7 @@ def main : IO Unit := do
   for w in [0:workers] do
     let p := page + 4096 * w.toUInt64
     if (← Mem.load64 (p + 64)) != 0 || (← Mem.load64 (p + 72)) != 1 then
-      IO.println s!"result       FAILED: worker {w} did not finish its shard (is the disk full?)"
-      Sys.exit 1
+      failLoad (incremental && !peek) dir logLengths existing s!"result       FAILED: worker {w} did not finish its shard (is the disk full?)"
     received := received + (← Mem.load64 p)
     distinct := distinct + (← Mem.load64 (p + 8))
     live := live + (← Mem.load64 (p + 16))
@@ -835,12 +999,22 @@ def main : IO Unit := do
       part := part.push (← Mem.load64 (p + 2048 + 8 * k.toUInt64))
     sum := LtHash.combine sum part false
   let finishedAt ← Sys.nowMs
+  if incremental then
+    -- what changed, added to what the store held
+    IO.println s!"accounts     {Fmt.thousands received} in {Fmt.thousands files} files · {Fmt.thousands replaced} replaced a version held before · {Fmt.thousands late} were older than one held and were dropped"
+    IO.println s!"             holding lamports {signed live}, closed {signed closed}, lamports {signed lamports}, bytes of data {signed dataBytes}"
+    sum := LtHash.combine sum0 sum false
+    live := live0 + live
+    lamports := lamports0 + lamports
+    dataBytes := data0 + dataBytes
+    IO.println s!"store now    {Fmt.thousands distinct} addresses · {Fmt.thousands live} hold lamports"
+  else
+    IO.println s!"accounts     {Fmt.thousands received} in {Fmt.thousands files} files · {Fmt.thousands distinct} addresses · {Fmt.thousands live} hold lamports, {Fmt.thousands closed} are closed"
+    IO.println s!"             {Fmt.thousands (replaced + late)} were older versions of an account that appears again, and were dropped"
   let checksum := Base58.encode (LtHash.checksum sum)
-  IO.println s!"accounts     {Fmt.thousands received} in {Fmt.thousands files} files · {Fmt.thousands distinct} addresses · {Fmt.thousands live} hold lamports, {Fmt.thousands closed} are closed"
-  IO.println s!"             {Fmt.thousands (replaced + late)} were older versions of an account that appears again, and were dropped"
   if trailing != 0 then
     IO.println s!"             {trailing} bytes at the ends of files were not accounts"
-  IO.println s!"lattice hash {checksum}, from every account"
+  IO.println s!"lattice hash {checksum}, from every account{if incremental then s!" (the store's at slot {storeSlot}, and what changed)" else ""}"
   -- every comparison is reported; the first that fails is the verdict
   let mut wrong := ""
   if manifest.ltHash.size != 2048 then
@@ -868,15 +1042,27 @@ def main : IO Unit := do
   else
     IO.println s!"data         {Fmt.thousands dataBytes} bytes = the manifest's count"
   if wrong != "" then
-    IO.println s!"result       INVALID: {wrong}"
-    Sys.exit 1
+    failLoad (incremental && !peek) dir logLengths existing s!"result       INVALID: {wrong}"
+  -- an update is through: the new index, manifest and status cache take the old ones' places (a stop
+  -- between leaves no state.json, so no store)
+  if incremental then
+    let mut moved := true
+    for id in [0:workers] do
+      moved := moved && (← Sys.rename (newIndex dir id) (Accounts.Shard.path dir "index" id))
+    moved := moved && (← Sys.rename s!"{dir}/manifest.new" s!"{dir}/manifest.bin")
+    moved := moved && (← Sys.rename s!"{dir}/status_cache.new" s!"{dir}/status_cache.bin")
+    if !moved then
+      IO.println s!"result       FAILED: cannot rename the new files of {dir} into place: load the full snapshot again"
+      Sys.exit 1
   let state := "{\n" ++ s!"  \"slot\": {manifest.slot},\n  \"hash\": \"{checksum}\",\n  \"bankHash\": \"{Base58.encode manifest.hash}\",\n" ++
-    s!"  \"format\": 2,\n  \"shards\": {workers},\n  \"seed\": \"{Hex.encode seedBytes}\",\n  \"accounts\": {live},\n  \"lamports\": {lamports},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
+    s!"  \"fullSlot\": {if incremental then fullSlot else manifest.slot},\n" ++
+    s!"  \"format\": 2,\n  \"shards\": {workers},\n  \"seed\": \"{Hex.encode seedBytes}\",\n  \"accounts\": {live},\n  \"lamports\": {lamports},\n" ++
+    s!"  \"dataBytes\": {dataBytes},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
   if !(← Sys.writeFileAtomic s!"{dir}/state.json" state.toUTF8) then
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
     Sys.exit 1
   IO.println s!"store        {dir}: {workers} shards, {size logBytes}"
-  IO.println s!"result       verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if src.reconnects != 0 then s!" ({src.reconnects} reconnections)" else ""}"
+  IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if src.reconnects != 0 then s!" ({src.reconnects} reconnections)" else ""}"
 
 /-- `leansol account ADDRESS`: looks an account up in a store. -/
 def account : IO Unit := do

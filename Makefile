@@ -34,6 +34,10 @@ run: build/leansol
 test: $(LEANC)
 	tests/run.sh
 
+# Incremental snapshots applied to a store, on archives Agave wrote (needs the client).
+snapshot-test: build/leansol
+	tests/snapshot_incremental.sh
+
 # ---- optional: the compiler from its C source ------------------------------
 
 # No libc, no dynamic linker: leanc itself is a static, freestanding binary.
@@ -179,4 +183,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test from-c verify-seed update-seed programs oracle votor-diff conformance lean-check lean-gaps proofs clean
+.PHONY: all run test snapshot-test from-c verify-seed update-seed programs oracle votor-diff conformance lean-check lean-gaps proofs clean
