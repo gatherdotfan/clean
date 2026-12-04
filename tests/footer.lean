@@ -20,8 +20,8 @@ def ratioLine (a b c d want : UInt64) : String :=
 
 def creditsOf (s : Alpenglow.VoteState) : String := Id.run do
   let mut out := ""
-  for i in [0:s.credits.size / 3] do
-    out := out ++ s!"({s.credits[3 * i]!}, {s.credits[3 * i + 1]!}, {s.credits[3 * i + 2]!}) "
+  for i in [0:s.credits.size / 24] do
+    out := out ++ s!"({Wire.u64 s.credits (24 * i)}, {Wire.u64 s.credits (24 * i + 8)}, {Wire.u64 s.credits (24 * i + 16)}) "
   return out
 
 /-- A vote account as Agave lays it out (version 4): identities, commissions, a BLS key, votes, root, voters, credits, timestamp. -/
