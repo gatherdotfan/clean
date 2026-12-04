@@ -82,6 +82,19 @@ def bitsAt (b : ByteArray) (bit n : Nat) : UInt64 :=
   if n == 0 then 0
   else (Wire.u64 b (bit / 8) >>> (bit % 8).toUInt64) &&& (((1 : UInt64) <<< n.toUInt64) - 1)
 
+/-- The low `n` bits of `x` (`n` < 64). -/
+@[inline] def low (x n : UInt64) : UInt64 := x &&& (((1 : UInt64) <<< n) - 1)
+
+/-- `out` with `byte` appended `n` times, eight at a time. -/
+def repeated (out : ByteArray) (byte : UInt8) (n : Nat) : ByteArray := Id.run do
+  let eight := byte.toUInt64 * 0x0101010101010101
+  let mut o := out
+  for _ in [0:n / 8] do
+    o := Fast.push64 o eight
+  for _ in [0:n % 8] do
+    o := o.push byte
+  return o
+
 /-- Position of the highest set bit of a non-zero number. -/
 def highBit (x : Nat) : Nat := Id.run do
   let mut n : UInt8 := 0
@@ -334,15 +347,30 @@ Returns `none` unless the stream is used up exactly. -/
 def huffmanStream (h : Huffman) (b : ByteArray) (start stop count : Nat) (out : ByteArray) : Option ByteArray := Id.run do
   -- (never: every table has 2048 codes)
   if hs : 2048 ≤ h.symbol.size ∧ 2048 ≤ h.bits.size then
-    let mut r := Back.init b start stop
-    let mut o := out
-    for _ in [0:count] do
-      -- (the codes are below 2048)
-      let code := (r.peek h.log).toNat % 2048
-      o := o.push h.symbol[code]
-      r := r.skip b h.bits[code].toNat
-    if r.finished then
-      return some o
+    -- The stream as `Back` reads it (its last byte's highest set bit marks its end), kept as the number
+    -- of its bits not yet read, `pos`: the next `n` are bits `pos - n` to `pos` of it, one load from `b`.
+    -- (`b` is read only by `Fast.le64` here: passed to a helper, it would be counted and released at
+    -- every read.) A code may be longer than what is left at the very end: bits from before the start
+    -- read as zero, as `Back.peek` gives them. Reading past the start makes `pos` wrap around, after
+    -- which it can never come back to 0, which is what a stream used up exactly ends at.
+    let last := Wire.u8 b (stop - 1)
+    if start < stop && stop <= b.size && last != 0 then
+      let base := 8 * start.toUInt64
+      let mut pos := 8 * (stop - 1 - start).toUInt64 + (highBit last.toNat).toUInt64
+      let log := h.log.toUInt64
+      let mut o := out
+      for _ in [0:count] do
+        let code := if log <= pos then
+            let at_ := base + pos - log
+            low (Fast.le64 b (at_ >>> 3).toNat >>> (at_ &&& 7)) log
+          else
+            low (Fast.le64 b (base >>> 3).toNat) pos <<< (log - pos)
+        -- (the codes are below 2048)
+        let c := code.toNat % 2048
+        o := o.push h.symbol[c]
+        pos := pos - h.bits[c].toUInt64
+      if pos == 0 then
+        return some o
   return none
 
 -- ---------------------------------------------------------------- decoder
@@ -430,9 +458,7 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
     else
       if o + 1 > stop then
         return (d.fail "literals run past the block", out)
-      let byte := (Wire.u8 b o).toUInt8
-      for _ in [0:size.toNat] do
-        literals := literals.push byte
+      literals := repeated literals (Wire.u8 b o).toUInt8 size.toNat
       o := o + 1
   else
     -- Huffman-coded, in one stream or four: the sizes before and after in 10, 14 or 18 bits each, in a
@@ -526,13 +552,27 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
     if !(Wire.ok o3) || o3 > stop then
       return (d.fail "invalid match-length table", out)
     d := { d with literalLengths := some ll, offsets := some off, matchLengths := some ml }
-    let mut r := Back.init b o3 stop
-    let mut sl := (r.peek ll.log).toNat
-    r := r.skip b ll.log
-    let mut so := (r.peek off.log).toNat
-    r := r.skip b off.log
-    let mut sm := (r.peek ml.log).toNat
-    r := r.skip b ml.log
+    -- The sequences' bits: a backward stream as `Back` reads it, kept as the number of its bits not yet
+    -- read, `pos`, as in `huffmanStream`: the next `n` bits are one load from `b`. No read may go past
+    -- the stream's start; one that does makes `pos` wrap around, past `bits`, which every sequence checks.
+    let last := Wire.u8 b (stop - 1)
+    if o3 >= stop || last == 0 then
+      return (d.fail "corrupt sequences", out)
+    let base := 8 * o3.toUInt64
+    let bits := 8 * (stop - 1 - o3).toUInt64 + (highBit last.toNat).toUInt64
+    let mut pos := bits
+    let llLog := ll.log.toUInt64
+    let offLog := off.log.toUInt64
+    let mlLog := ml.log.toUInt64
+    let a1 := base + pos - llLog
+    let mut sl := (low (Fast.le64 b (a1 >>> 3).toNat >>> (a1 &&& 7)) llLog).toNat
+    pos := pos - llLog
+    let a2 := base + pos - offLog
+    let mut so := (low (Fast.le64 b (a2 >>> 3).toNat >>> (a2 &&& 7)) offLog).toNat
+    pos := pos - offLog
+    let a3 := base + pos - mlLog
+    let mut sm := (low (Fast.le64 b (a3 >>> 3).toNat >>> (a3 &&& 7)) mlLog).toNat
+    pos := pos - mlLog
     let mut rep1 := d.rep1
     let mut rep2 := d.rep2
     let mut rep3 := d.rep3
@@ -546,14 +586,19 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
       let mcode := symbolOf me
       if h : lcode ≤ 35 ∧ mcode ≤ 52 ∧ ocode ≤ 31 then
         -- the extra bits come in this order: offset, match length, literal length
-        let value := (((1 : UInt64) <<< ocode.toUInt64) + (r.peek ocode).toUInt64).toNat
-        r := r.skip b ocode
-        let mbits := (matchBits[mcode]'(Nat.lt_succ_of_le h.2.1)).toNat
-        let length := (matchBase[mcode]'(Nat.lt_succ_of_le h.2.1)).toNat + (r.peek mbits).toNat
-        r := r.skip b mbits
-        let lbits := (literalBits[lcode]'(Nat.lt_succ_of_le h.1)).toNat
-        let run := (literalBase[lcode]'(Nat.lt_succ_of_le h.1)).toNat + (r.peek lbits).toNat
-        r := r.skip b lbits
+        let obits := ocode.toUInt64
+        let a4 := base + pos - obits
+        let value := (((1 : UInt64) <<< obits) + low (Fast.le64 b (a4 >>> 3).toNat >>> (a4 &&& 7)) obits).toNat
+        pos := pos - obits
+        -- (a length's extra bits are at most 16, read as a 32-bit number)
+        let mbits := (matchBits[mcode]'(Nat.lt_succ_of_le h.2.1)).toUInt64
+        let a5 := base + pos - mbits
+        let length := (matchBase[mcode]'(Nat.lt_succ_of_le h.2.1)).toNat + (low (Fast.le64 b (a5 >>> 3).toNat >>> (a5 &&& 7)) mbits).toUInt32.toNat
+        pos := pos - mbits
+        let lbits := (literalBits[lcode]'(Nat.lt_succ_of_le h.1)).toUInt64
+        let a6 := base + pos - lbits
+        let run := (literalBase[lcode]'(Nat.lt_succ_of_le h.1)).toNat + (low (Fast.le64 b (a6 >>> 3).toNat >>> (a6 &&& 7)) lbits).toUInt32.toNat
+        pos := pos - lbits
         -- an offset code of 1 to 3 means one of the last three offsets used
         let mut offset := 0
         if value > 3 then
@@ -573,16 +618,20 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
             rep1 := offset
         -- the states move on, except after the last sequence
         if i + 1 < count.toNat then
-          let nl := bitsOf le
-          sl := (baseOf le + (r.peek nl).toUInt64).toNat
-          r := r.skip b nl
-          let nm := bitsOf me
-          sm := (baseOf me + (r.peek nm).toUInt64).toNat
-          r := r.skip b nm
-          let no := bitsOf oe
-          so := (baseOf oe + (r.peek no).toUInt64).toNat
-          r := r.skip b no
-        if r.over then
+          let nl := (bitsOf le).toUInt64
+          let a7 := base + pos - nl
+          sl := (baseOf le + low (Fast.le64 b (a7 >>> 3).toNat >>> (a7 &&& 7)) nl).toNat
+          pos := pos - nl
+          let nm := (bitsOf me).toUInt64
+          let a8 := base + pos - nm
+          sm := (baseOf me + low (Fast.le64 b (a8 >>> 3).toNat >>> (a8 &&& 7)) nm).toNat
+          pos := pos - nm
+          let no := (bitsOf oe).toUInt64
+          let a9 := base + pos - no
+          so := (baseOf oe + low (Fast.le64 b (a9 >>> 3).toNat >>> (a9 &&& 7)) no).toNat
+          pos := pos - no
+        -- (a read past the stream's start wrapped `pos` around)
+        if pos > bits then
           return (d.fail "corrupt sequences", out)
         -- execute: some literals, then a copy from earlier output
         if run > left then
@@ -592,25 +641,46 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
         let here := out.size - blockStart
         if offset == 0 || offset > d.windowSize || offset.toUInt64 > before + here.toUInt64 then
           return (d.fail "a copy reaches before the start of the window", out)
-        -- byte by byte: a copy may overlap what it is writing
+        -- eight bytes at a time where that gives the same bytes as one at a time, which a copy that
+        -- overlaps what it is writing does not always
+        let start := out.size
         let mut k := 0
         if offset > here then
           -- it starts before this block
           let old := if offset - here < length then offset - here else length
           let from_ := before + here.toUInt64 - offset.toUInt64
           while k < old do
-            out := out.push (window[(from_ + k.toUInt64).toNat &&& mask]'(ring_lt _ _ hw))
-            k := k + 1
+            let at_ := (from_ + k.toUInt64).toNat &&& mask
+            if k + 8 <= old && at_ + 8 <= window.size then
+              let eight := Fast.le64 window at_
+              out := Fast.push64 out eight
+              k := k + 8
+            else
+              let byte := window[at_]'(ring_lt _ _ hw)
+              out := out.push byte
+              k := k + 1
         -- (unless the ring gave all of it, what is left lies in this block)
         if out.size >= offset then
+          -- The copy repeats the `offset` bytes before it, so a byte equals the one any multiple of
+          -- `offset` back, as far back as the copy's start less `offset`. `step`, the smallest multiple
+          -- that is at least 8, lets eight bytes be read that are all there already. (Only bytes of this
+          -- block are read so: what lies before it in `out` may be another frame's.)
+          let step := if offset >= 8 then offset else offset * ((offset + 7) / offset)
           let mut src := out.size - offset
           while h : k < length ∧ src < out.size do
-            out := out.push out[src]
-            src := src + 1
-            k := k + 1
+            if k + 8 <= length && out.size >= step && out.size - step + offset >= start && out.size - step >= blockStart then
+              let eight := Fast.le64 out (out.size - step)
+              out := Fast.push64 out eight
+              src := src + 8
+              k := k + 8
+            else
+              let byte := out[src]
+              out := out.push byte
+              src := src + 1
+              k := k + 1
       else
         return (d.fail "corrupt sequences", out)
-    if !r.finished then
+    if pos != 0 then
       return (d.fail "corrupt sequences", out)
     d := { d with rep1 := rep1, rep2 := rep2, rep3 := rep3 }
   -- the literals no sequence used come last
@@ -708,9 +778,7 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
           if kind == 0 then
             out := b.copySlice (o + 3) out out.size size
           else if kind == 1 then
-            let byte := (Wire.u8 b (o + 3)).toUInt8
-            for _ in [0:size] do
-              out := out.push byte
+            out := repeated out (Wire.u8 b (o + 3)).toUInt8 size
           else
             let (next, grown) := if hw : 0 < window.size then d.block window hw b (o + 3) (o + 3 + size) out
               else (d.fail "truncated block", out)
