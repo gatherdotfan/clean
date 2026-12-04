@@ -5,9 +5,14 @@
 #
 # It needs a store loaded by `leansol snapshot` and a node run with
 # `--state` on that store, `--spool` on the directory named here, and
-# `--metrics`. It is not restarted when it exits: it exits at the first bank
-# hash that differs from a block's, and starting it again would only stop at
-# the same block (see `leansol replay --help`).
+# `--metrics` (deploy/leansol.service). With --votes 8005 it tells the vote
+# service (leansol-vote.service, which hears it on 8005) of each block, and
+# writes each epoch's validators to state/replay/signers-EPOCH.bin, where the
+# vote service reads them; this sends nothing to the network, and whether
+# votes are sent is the vote service's --shadow. It has no --identity, so it
+# never leads a block. It is not restarted when it exits: it exits at the
+# first bank hash that differs from a block's, and starting it again would
+# only stop at the same block (see `leansol replay --help`).
 [Unit]
 Description=lean-solana-client: executes the chain (leansol replay --live)
 Documentation=https://github.com/MidTermDev/lean-Solana-client
@@ -17,7 +22,7 @@ Wants=leansol.service
 [Service]
 User=leansol
 WorkingDirectory=/var/lib/leansol
-ExecStart=/usr/local/bin/leansol replay --state /var/lib/leansol/state --blocks /var/lib/leansol/spool --live
+ExecStart=/usr/local/bin/leansol replay --state /var/lib/leansol/state --blocks /var/lib/leansol/spool --live --votes 8005
 Restart=no
 NoNewPrivileges=true
 ProtectSystem=strict
