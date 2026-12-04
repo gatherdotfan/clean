@@ -1419,11 +1419,15 @@ def accountLink (slots : Array UInt64) (accounts : Array Account) (key : ByteArr
 
 /-- `accountLink` for the account about to be pushed (at `accounts.size`), the table first doubled, and every
 account linked again, when the accounts would fill half of it: a link then always finds room, however many
-accounts there are. (`accountLink` on a full table links nothing, and the account is then not found.) -/
+accounts there are. (`accountLink` on a full table links nothing, and the account is then not found.)
+`slots` is read before it is taken: a parameter read after `t := slots` keeps a second reference to the
+table until the function returns, and the link then copied all of it (half a megabyte, for a block's first
+65,536 slots) for every account a block changes. -/
 def accountLinkGrowing (slots : Array UInt64) (accounts : Array Account) (key : ByteArray) : Array UInt64 := Id.run do
+  let size := slots.size
   let mut t := slots
-  if 2 * (accounts.size + 1) > slots.size then
-    t := Array.replicate (2 * slots.size + 1024) 0
+  if 2 * (accounts.size + 1) > size then
+    t := Array.replicate (2 * size + 1024) 0
     for h : k in [0:accounts.size] do
       t := accountLink t accounts (accounts[k]'h.upper).key k
   return accountLink t accounts key accounts.size
