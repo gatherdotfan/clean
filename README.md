@@ -270,6 +270,8 @@ another block's hash as parent: proof of history breaks at entry 0
 another block's last set as parent: the block's first set does not follow the last set of its parent block
 ```
 
+A block saved without its parent, as the node's spool and the replay's fetchers save them, records the parent's blockhash and last root as zeros: `--file` then verifies everything else and says the first entry is not checked, as `block SLOT` does when the parent cannot be fetched. A parent value that is recorded must match ([`tests/block_file.lean`](tests/block_file.lean)).
+
 ## Follow the chain
 
 With `--tvu-port` the node stops asking for blocks and receives all of them. The public node does:
