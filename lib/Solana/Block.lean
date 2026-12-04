@@ -292,6 +292,51 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
 def verify (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) (previous previousRoot : ByteArray) : Report :=
   verifyWith shreds candidates hint previous previousRoot false
 
+/-- 32 zero bytes: a parent's blockhash or root not known when a block was saved (see `recorded`). -/
+def notRecorded : ByteArray := Id.run do
+  let mut b := ByteArray.emptyWithCapacity 32
+  for _ in [0:32] do
+    b := b.push 0
+  return b
+
+/-- What a saved block records for a parent's blockhash or root: the value if it is one (32 bytes), else
+`notRecorded`, so that the shreds stay at 104 whatever was known. -/
+def toRecord (b : ByteArray) : ByteArray := if b.size == 32 then b else notRecorded
+
+/-- A parent's blockhash, or the Merkle root of its last set of shreds, as a saved block records it: all
+zeros where it was not known when the block was saved (the node's spool and a replay fetcher save blocks
+without their parent), which is taken here as not known (empty), so that the check that needs it is not
+made, as for a block fetched without its parent. Any other value is checked. -/
+def recorded (b : ByteArray) : ByteArray :=
+  if b.size == 32 && b != notRecorded then b else ByteArray.empty
+
+/-- The slot the shreds are of, from the first one's header (0 if it is not a shred this code understands):
+what a block that fails its checks is reported as, its `Report` saying nothing of it. -/
+def slotOf (shreds : Array ByteArray) : UInt64 :=
+  if h : 0 < shreds.size then
+    let s := Shred.parse (shreds[0]'h)
+    if s.ok then s.slot else 0
+  else 0
+
+/-- The shreds of a saved block: its tag, the leader's key (8), the parent's blockhash (40) and the root of
+the parent's last set of shreds (72), then the data shreds from 104. -/
+def savedShreds (b : ByteArray) : Array ByteArray := Id.run do
+  let n := if b.size < 104 then 0 else (b.size - 104) / Shred.dataPayload
+  let mut shreds : Array ByteArray := Array.emptyWithCapacity n
+  for i in [0:n] do
+    shreds := shreds.push (b.extract (104 + Shred.dataPayload * i) (104 + Shred.dataPayload * (i + 1)))
+  return shreds
+
+/-- Checks a saved block (`savedShreds`) against the leader recorded with it, and against its parent as far
+as that was recorded (`recorded`: what is all zeros is not checked). The report's slot is the shreds' own,
+also when a check fails. -/
+def checkSaved (b : ByteArray) : Report :=
+  if b.size < 104 then failed "not a saved block"
+  else
+    let shreds := savedShreds b
+    let r := verify shreds (b.extract 8 40) 0 (recorded (b.extract 40 72)) (recorded (b.extract 72 104))
+    if r.error == "" then r else { r with slot := slotOf shreds }
+
 /-- The blockhash of a block, given its last shreds (from the one after the
 last "data complete" mark before the end, to the end): the hash of its last entry. -/
 def lastHash (tail : Array ByteArray) : ByteArray :=

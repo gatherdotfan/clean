@@ -285,15 +285,19 @@ def magic : ByteArray := "LSBLOCK1".toUTF8
 
 /-- A saved block: a tag, the leader's key, the parent's blockhash and last Merkle root, then the shreds. -/
 def pack (r : Block.Report) (previous previousRoot : ByteArray) (shreds : Array ByteArray) : ByteArray := Id.run do
-  let mut b := magic ++ r.leader ++ previous ++ previousRoot
+  -- (a parent's blockhash or root not known is written as zeros, which `Block.recorded` reads as not known)
+  let mut b := magic ++ r.leader ++ Block.toRecord previous ++ Block.toRecord previousRoot
   for p in shreds do
     b := b ++ p
   return b
 
-def printReport (r : Block.Report) (previous : ByteArray) (elapsedMs : UInt64) : IO Unit := do
+/-- `rootChecked`: the first set was checked against the root of the parent's last set; `unlinked`: why the
+parent's blockhash is not known, when it is not. -/
+def printReport (r : Block.Report) (previous : ByteArray) (elapsedMs : UInt64) (rootChecked : Bool)
+    (unlinked : String) : IO Unit := do
   IO.println s!"leader       {Base58.encode r.leader}"
-  IO.println s!"parent       slot {r.parentSlot}{if r.linked then s!", blockhash {Base58.encode previous}" else " (could not be fetched: the first entry is not checked)"}"
-  IO.println s!"shreds       {r.shreds} in {r.sets} sets: every Merkle path valid, every set signed by the leader and chained to the one before{if r.linked then ", the first to the parent block" else ""}"
+  IO.println s!"parent       slot {r.parentSlot}{if r.linked then s!", blockhash {Base58.encode previous}" else s!" ({unlinked}: the first entry is not checked)"}"
+  IO.println s!"shreds       {r.shreds} in {r.sets} sets: every Merkle path valid, every set signed by the leader and chained to the one before{if rootChecked then ", the first to the parent block" else ""}"
   IO.println s!"entries      {r.entries} ({r.ticks} ticks) · {Fmt.thousands r.bytes.toUInt64} bytes"
   IO.println s!"history      {Fmt.thousands r.hashes} hashes recomputed: the chain is unbroken"
   IO.println s!"transactions {Fmt.thousands r.transactions.toUInt64} · {Fmt.thousands r.signatures.toUInt64} signatures, all valid"
@@ -309,17 +313,16 @@ def fromFile (path : String) : IO Unit := do
   let b ← Sys.readFile path 0x4000000
   if b.size < 104 + Shred.dataPayload || b.extract 0 8 != magic || (b.size - 104) % Shred.dataPayload != 0 then
     RunProgram.fail s!"{path} is not a saved block"
-  let mut shreds : Array ByteArray := Array.emptyWithCapacity ((b.size - 104) / Shred.dataPayload)
-  for i in [0:(b.size - 104) / Shred.dataPayload] do
-    shreds := shreds.push (b.extract (104 + Shred.dataPayload * i) (104 + Shred.dataPayload * (i + 1)))
   let t0 ← Sys.nowMs
-  let r := Block.verify shreds (b.extract 8 40) 0 (b.extract 40 72) (b.extract 72 104)
+  -- (a parent's blockhash or last root saved as zeros was not known when the block was saved, as in the
+  -- node's spool or from a replay fetcher: that tie to the parent is not checked, as for `block SLOT`)
+  let r := Block.checkSaved b
   let t1 ← Sys.nowMs
   IO.println s!"slot         {r.slot} (from {path})"
   if r.error != "" then
     IO.println s!"result       INVALID: {r.error}"
     Sys.exit 1
-  printReport r (b.extract 40 72) (t1 - t0)
+  printReport r (Block.recorded (b.extract 40 72)) (t1 - t0) ((Block.recorded (b.extract 72 104)).size == 32) "not recorded with the block"
 
 /-- What a running node (its `--metrics` address) knows: the cluster's newest slot, every identity (a key
 the leader might have), a random `want` of the validators that can be asked for blocks, and how many
@@ -423,7 +426,7 @@ def main : IO Unit := do
     if r.error != "" then
       IO.println s!"result       INVALID: {r.error}"
       Sys.exit 1
-    printReport r previous (t3 - t2)
+    printReport r previous (t3 - t2) (previousRoot.size == 32) "could not be fetched"
     if save != "" then
       if !(← Sys.writeFileMode save (pack r previous previousRoot shreds) 0x1a4) then
         RunProgram.fail s!"cannot write {save}"
