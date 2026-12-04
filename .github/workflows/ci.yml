@@ -35,6 +35,8 @@ jobs:
         run: tests/snapshot_load_control.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
+      - name: the systemd units in deploy/ are wired to one another, and the executor's tells the vote service
+        run: tests/deploy_units.sh
       - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
         run: tests/snapshot_clock.sh
       - name: timeouts run on a clock that only moves forward, with the wall clock set back
@@ -43,10 +45,14 @@ jobs:
         run: tests/snapshot_peek.sh
       - name: a snapshot is not loaded over the saved state of a replay, which would go on from it
         run: tests/snapshot_replace.sh
+      - name: a restart many epochs past its snapshot has the validators of its epoch and the next, or refuses to start
+        run: tests/resume_epochs.sh
       - name: account --data fails when it cannot write the file
         run: tests/account_data.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
+      - name: leansol tx names each transaction format and shows every balance change, address tables included
+        run: tests/tx_output.sh
       - name: the outputs are static and freestanding
         run: |
           file build/leanc build/leansol
