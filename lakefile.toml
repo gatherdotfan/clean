@@ -21,7 +21,7 @@ globs = ["Crypto.+", "Encoding.+", "Net.+", "Solana.+", "Sys", "Ipc", "Fmt", "Ta
 [[lean_lib]]
 name = "Client"
 srcDir = "client"
-globs = ["Layout", "Directory", "Parallel", "NetTiles", "VerifyTile", "GossipTile", "Export", "HttpTile", "RunProgram", "RunTx", "RunBlock", "RunSnapshot", "RunReplay", "RunQuic", "RunVote", "BlockTile", "TurbineTile", "FollowTile", "RepairTile", "TpuTile", "Dashboard", "Main"]
+globs = ["Layout", "Directory", "Parallel", "NetTiles", "VerifyTile", "GossipTile", "Export", "HttpTile", "RunProgram", "RunTx", "RunBlock", "Asking", "RunSnapshot", "RunReplay", "RunQuic", "RunVote", "BlockTile", "TurbineTile", "FollowTile", "RepairTile", "TpuTile", "Dashboard", "Main"]
 
 # Theorems about the client's code, checked by Lean's kernel (official toolchain only: leanc does not
 # build them, and the client does not import them).
