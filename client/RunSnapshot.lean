@@ -1050,8 +1050,13 @@ def main : IO Unit := do
         error ← getReason (unpacking + 64)
   if error == "" && src.error != "" then
     error := src.error
-  if error == "" && !finished && !peek then
+  -- (--peek too: it stops at the manifest, so an archive that ended first ended early; it said "manifest
+  -- read" and exited 0, on no manifest)
+  if error == "" && !finished then
     error := "the archive ends early"
+  -- (and a tar that ends with no manifest in it has none to show)
+  if error == "" && peek && manifest.error != "" then
+    error := manifest.error
   -- (an incremental's status cache replaces the store's: without one, the store's would be of another slot)
   if error == "" && incremental && !peek && !statusCache then
     error := "the archive has no status cache"
