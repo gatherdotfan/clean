@@ -2,6 +2,7 @@ import Proofs.AlpenglowTimed
 import Proofs.VoterNetLive
 import Proofs.VoterLiveFinal
 import Proofs.VoterLiveNotar
+import Proofs.VoterArms
 
 /-!
 # `Voter` in the timed model: the rules of `THonest` its code keeps
@@ -734,6 +735,30 @@ def Fires (R : Run) (τ : Nat → Nat) (Δt Δb : Nat) : Prop :=
   ∀ j now, R.ev j = .tick now → ∀ tm ∈ (R.st j).timers.toList, tm.at_ ≤ now →
     ∃ i, i ≤ j ∧ tm ∈ (R.st i).timers.toList ∧ τ i + Δt + (tm.slot.toNat - tm.ready.toNat + 1) * Δb ≤ τ (j + 1)
 
+/-- **`Fires` from the clock alone.** `Voter`'s code sets every deadline at the time an event tells (or at the
+run's start), for no earlier than that time plus `400 + (k - k0 + 1) · slotTime`, and never moves it
+(`timer_origin`). So `Fires` holds of any clock as `Time` says: events tell the model's time, and the model's
+`Δt ≤ 400` ms and `Δb ≤` the slot time. -/
+theorem fires_of_time {R : Run} {τ : Nat → Nat} {Δt Δb : Nat} (h : Time R τ Δt Δb) : Fires R τ Δt Δb := by
+  intro j now hev tm htm hat
+  obtain ⟨_, k⟩ := timer_origin R h.fit j
+  obtain ⟨i, hij, hmi, ho⟩ := k tm htm
+  refine ⟨i, hij, hmi, ?_⟩
+  have hj : τ (j + 1) = now.toNat := h.told j now (by rw [hev]; rfl)
+  have hat' := UInt64.le_iff_toNat_le.mp hat
+  have hm : (tm.slot.toNat - tm.ready.toNat + 1) * Δb ≤ (tm.slot.toNat - tm.ready.toNat + 1) * R.T.toNat :=
+    Nat.mul_le_mul_left _ h.db
+  have hdt := h.dt
+  rcases ho with ⟨rfl, hl⟩ | ⟨i', nw, rfl, hc, hl⟩
+  · rw [h.start, hj]; unfold Late at hl
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * Δb = A at hm ⊢
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * R.T.toNat = B at hm hl
+    omega
+  · rw [h.told i' nw hc, hj]; unfold Late at hl
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * Δb = A at hm ⊢
+    generalize (tm.slot.toNat - tm.ready.toNat + 1) * R.T.toNat = B at hm hl
+    omega
+
 /-- The vote service's reports are true of the Pool (the converse of `RepSkip` and `RepNotar`): once a
 report for a slot is weighed, the Pool shows the stake it reports, to skip the slot (`SafeToSkip`) or for a
 block (`SafeToNotar`). -/
@@ -750,7 +775,8 @@ def RepTrue (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat) (obs 
 /-- What the timed rules ask of a node's surroundings, besides `Env`. -/
 structure TEnv (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat)
     (obs : N → Nat → N → Vote ByteArray → Prop) (n : N) (Δt Δb : Nat) : Prop where
-  fires : Fires (R n) (τ n) Δt Δb
+  /-- The clock (`Time`): from it and `Voter`'s code, `Fires` (`fires_of_time`). -/
+  time : Time (R n) (τ n) Δt Δb
   rep : RepTrue X R τ obs n
 
 /-- A reason, by `u`, to skip slot `k`'s window (`THonest.skip`). -/
@@ -806,7 +832,7 @@ theorem skip_why {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.firs
     have htm' : tm ∈ ((R n).st j).timers.toList := htm
     have hr0' : ((R n).st j).root < tm.slot := hr0
     have hnv' : ¬ Voted tm.slot ((R n).st j).acts.toList := hnv
-    obtain ⟨i', _, htmi, hT⟩ := te.fires j now hev tm htm' hdue
+    obtain ⟨i', _, htmi, hT⟩ := fires_of_time te.time j now hev tm htm' hdue
     have hg : (R n).r0.slot < tm.slot := UInt64.lt_of_le_of_lt (Run.r0_le e.ids j) hr0'
     have h4 : 4 ≤ tm.slot.toNat := by have := UInt64.lt_iff_toNat_lt.mp hg; have := e.three; omega
     refine ⟨tm.slot.toNat, by rw [wstart_toNat hfirst h4, wstart_toNat hfirst ha4, hfs],
