@@ -596,6 +596,65 @@ theorem voter_timed (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
   ⟨voter_arm hA hC hF hn cn e.ids e.slots e.gslot e.genesis hfirst e.three,
     voter_held e.ids e.mono e.votes, voter_nf e.ids e.votes⟩
 
+/-- **`Voter` keeps `THonest`**: a correct node running `Voter`, in surroundings as `Env` and `TEnv` say, keeps
+every rule of `THonest` but three, which are taken here as given: `one` and `produce`, the block producer's,
+and `notar` (`tryNotar` at once), whose proof of `Voter` is still to come (see the README). -/
+theorem voter_thonest (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
+    (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1)) {n : N} (hn : n ∈ X.nodes) (cn : X.correct n = true)
+    (e : Env X R τ obs n) {Δt Δb : Nat} (te : TEnv X R τ obs n Δt Δb)
+    (hnotar : ∀ k t h, (tliveOf X R τ obs leader sent blk).block n k t h →
+      ((X.first k = true ∧ (liveOf X R τ obs).ReadyH n t k (X.parent h)) ∨
+        (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes n)) →
+      (∃ x u, (x, u) ∈ X.votes n ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k) ∨
+        (tliveOf X R τ obs leader sent blk).RootPast n t k)
+    (hone : ∀ k u h, leader k = n → sent k u h → h = blk k)
+    (hprod : ∀ s r, X.first s = true → leader s = n → (tliveOf X R τ obs leader sent blk).FirstAt n r s →
+      (liveOf X R τ obs).ReadyH n r s (X.parent (blk s)) ∧
+      ∀ k, X.wstart k = s → X.slotOf (blk k) = k ∧ (s < k → X.parent (blk k) = blk (k - 1)) ∧
+        (∃ u, u ≤ r + (k - s + 1) * Δb ∧ sent k u (blk k)) ∧ ∀ u, sent k u (blk k) → r + (k - s) * Δb ≤ u) :
+    (tliveOf X R τ obs leader sent blk).THonest Δt Δb n where
+  arm := voter_arm hA hC hF hn cn e.ids e.slots e.gslot e.genesis hfirst e.three
+  notar := hnotar
+  held := voter_held e.ids e.mono e.votes
+  skip := voter_skip hF hfirst e te
+  nf := voter_nf e.ids e.votes
+  final := voter_tryFinal e.ids e.slots e.votes e.gslot
+  one := hone
+  produce := hprod
+
+/-- **Theorem 2 for a network of `Voter`s.** Every correct node runs `Voter` (in surroundings as `Env` and
+`TEnv` say), keeps `tryNotar` at once, and as a leader makes and sends its blocks as `THonest` says; the rest
+is `theorem2`'s. Then every correct node holds every block the window's leader makes final. -/
+theorem voter_theorem2 (hA : X.A1) (hC : X.Correct) (hF : (liveOf X R τ obs).Fair)
+    (hfirst : ∀ s, X.first s = decide (s % 4 = 0 ∨ s = 1)) {Δ GST Δt Δb : Nat}
+    (hT : (tliveOf X R τ obs leader sent blk).TFair Δ GST)
+    (hE : ∀ n ∈ X.nodes, X.correct n = true → Env X R τ obs n)
+    (hTE : ∀ n ∈ X.nodes, X.correct n = true → TEnv X R τ obs n Δt Δb)
+    (hnotar : ∀ n ∈ X.nodes, X.correct n = true → ∀ k t h, (tliveOf X R τ obs leader sent blk).block n k t h →
+      ((X.first k = true ∧ (liveOf X R τ obs).ReadyH n t k (X.parent h)) ∨
+        (X.first k = false ∧ ∃ u, u ≤ t ∧ (Vote.notar (k - 1) (X.parent h), u) ∈ X.votes n)) →
+      (∃ x u, (x, u) ∈ X.votes n ∧ u ≤ t ∧ x.initial = true ∧ x.slot = k) ∨
+        (tliveOf X R τ obs leader sent blk).RootPast n t k)
+    (hone : ∀ n ∈ X.nodes, X.correct n = true → ∀ k u h, leader k = n → sent k u h → h = blk k)
+    (hprod : ∀ n ∈ X.nodes, X.correct n = true → ∀ s r, X.first s = true → leader s = n →
+      (tliveOf X R τ obs leader sent blk).FirstAt n r s →
+      (liveOf X R τ obs).ReadyH n r s (X.parent (blk s)) ∧
+      ∀ k, X.wstart k = s → X.slotOf (blk k) = k ∧ (s < k → X.parent (blk k) = blk (k - 1)) ∧
+        (∃ u, u ≤ r + (k - s + 1) * Δb ∧ sent k u (blk k)) ∧ ∀ u, sent k u (blk k) → r + (k - s) * Δb ≤ u)
+    (hΔ : 2 * Δ < Δt) {s : Nat} (hs : X.first s = true) (hgen : X.slotOf X.genesis < s)
+    (hℓ : leader s ∈ X.nodes) (cℓ : X.correct (leader s) = true)
+    (hlead : ∀ k, X.wstart k = s → leader k = leader s)
+    (hgst : ∀ v ∈ X.nodes, X.correct v = true → ∀ k0 k r, X.wstart k = s →
+      (tliveOf X R τ obs leader sent blk).armed v k0 k r → GST ≤ r)
+    (hrotor : ∀ k, X.wstart k = s → (tliveOf X R τ obs leader sent blk).Rotor Δ GST k)
+    (hreach : ∃ v ∈ X.nodes, X.correct v = true ∧ ∃ t p, (liveOf X R τ obs).ReadyH v t s p)
+    (hroot : ∀ v ∈ X.nodes, X.correct v = true → ∀ k t, X.wstart k = s →
+      (tliveOf X R τ obs leader sent blk).RootPast v t k → ∃ u, u ≤ t ∧ (Vote.final k, u) ∈ X.votes v) :
+    ∀ k, X.wstart k = s → ∀ w ∈ X.nodes, X.correct w = true → ∃ t, (liveOf X R τ obs).FinH w t (blk k) :=
+  TLive.theorem2 hA hC hF hT
+    (fun v hv cv => voter_thonest hA hC hF hfirst hv cv (hE v hv cv) (hTE v hv cv) (hnotar v hv cv)
+      (hone v hv cv) (hprod v hv cv)) hΔ hs hgen hℓ cℓ hlead hgst hrotor hreach hroot
+
 end
 
 end Voter.Stream
