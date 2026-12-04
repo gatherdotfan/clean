@@ -13,7 +13,10 @@ fast: 40046 bytes to 61256: the original
 no-checksum: 10418 bytes to 37678: the original
 two-frames: 26444 bytes to 61256: the original
 skippable: 26030 bytes to 60000: the original
-15 of 15 give back the original; 15 also when fed in pieces
+periodic-1: 76118 bytes to 1059695: the original
+periodic-w10: 105902 bytes to 1059695: the original
+periodic-19: 71944 bytes to 1059695: the original
+18 of 18 give back the original; 18 also when fed in pieces
 cut short at 40 places: 40 refused
 not Zstandard at all: not a Zstandard stream
 400 damaged streams: 351 refused, 49 decoded, digest 13090959328887791298
