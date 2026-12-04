@@ -34,9 +34,11 @@ run: build/leansol
 test: $(LEANC)
 	tests/run.sh
 
-# Incremental snapshots applied to a store, on archives Agave wrote (needs the client).
+# Incremental snapshots applied to a store, on archives Agave wrote (needs the client): with the archive
+# unpacked in a process of its own, then in the one that reads the tar.
 snapshot-test: build/leansol
 	tests/snapshot_incremental.sh
+	tests/snapshot_incremental.sh --one-process
 
 # ---- optional: the compiler from its C source ------------------------------
 

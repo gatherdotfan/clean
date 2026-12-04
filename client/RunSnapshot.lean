@@ -43,6 +43,8 @@ def usage : String :=
   "    --expect HASH     the snapshot hash to insist on (default: the one in the archive's name)\n" ++
   "    --replace         overwrite a store that is already in DIR\n" ++
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
+  "    --one-process     unpack the archive in the process that reads the tar, as before the\n" ++
+  "                      unpacking had a process of its own (slower; the result is the same)\n" ++
   "    --nodes HOST:PORT a running leansol node (default 127.0.0.1:9184): its view of gossip says\n" ++
   "                      how many validators announce the snapshot being loaded\n" ++
   "    --find            list the full snapshots validators announce in gossip, each with the newest\n" ++
@@ -511,6 +513,61 @@ def failLoad (updating : Bool) (dir : String) (logLengths : Array UInt64) (exist
     putBack dir logLengths existing
   Sys.exit 1
 
+-- ------------------------------------------------------------------ unpacker
+
+-- What the unpacker reports, in the 4096 bytes of the shared page after the workers':
+--   +0 bytes of the archive read   +8 bytes unpacked   +16 reconnections   +24 finished
+--   +32 why it stopped early: 0 = it did not, 1 = the archive is not valid Zstandard, 2 = the source failed
+--   +40 the length of the reason   +64 the reason, up to 4000 bytes
+
+/-- Writes `text` (up to 4000 bytes of it) at `at_`, its length at `at_ - 24`. -/
+def putReason (at_ : UInt64) (text : String) : IO Unit := do
+  let b := text.toUTF8
+  let n := min b.size 4000
+  for h : i in [0:n] do
+    have : i < b.size := Nat.lt_of_lt_of_le h.upper (Nat.min_le_left _ _)
+    Mem.store8 (at_ + i.toUInt64) b[i].toUInt64
+  Mem.store64 (at_ - 24) n.toUInt64
+
+def getReason (at_ : UInt64) : IO String := do
+  let n ← Mem.load64 (at_ - 24)
+  let mut b := ByteArray.emptyWithCapacity 4000
+  for i in [0:(min n 4000).toNat] do
+    b := b.push (← Mem.load8 (at_ + i.toUInt64)).toUInt8
+  return String.fromUTF8! b
+
+/-- Reads the archive and undoes its Zstandard, writing what comes out to `out`: the slowest part of a
+load, so it has a process of its own, beside the one that walks the tar and hands accounts out. Stops
+when the archive ends, when it is not valid (saying why on `page`), or when nobody reads `out` any more. -/
+def unpack (s0 : Source) (out page : UInt64) : IO Unit := do
+  let mut src := s0
+  let mut d := Zstd.Decoder.create
+  repeat
+    let (nextSrc, chunk) ← src.next
+    src := nextSrc
+    if chunk.size == 0 then
+      break
+    let (nextD, bytes) := d.feed chunk
+    d := nextD
+    if d.error != "" then
+      -- (as the load in one process does, nothing of the piece that was not valid is passed on)
+      putReason (page + 64) d.error
+      Mem.store64 (page + 32) 1
+      break
+    Mem.store64 page src.received
+    Mem.store64 (page + 8) d.total.toUInt64
+    Mem.store64 (page + 16) src.reconnects
+    if bytes.size != 0 then
+      if !(← Sys.writeFully out bytes) then
+        break
+  Mem.store64 page src.received
+  Mem.store64 (page + 8) d.total.toUInt64
+  Mem.store64 (page + 16) src.reconnects
+  if d.error == "" && src.error != "" then
+    putReason (page + 64) src.error
+    Mem.store64 (page + 32) 2
+  Mem.store64 (page + 24) 1
+
 -- -------------------------------------------------------------------- report
 
 def printManifest (m : Snapshot.Manifest) : IO Unit := do
@@ -553,6 +610,7 @@ def main : IO Unit := do
   let mut expect := ""
   let mut replace := false
   let mut peek := false
+  let mut oneProcess := false
   let mut nodes := "127.0.0.1:9184"
   let mut finding := false
   let mut findBase : UInt64 := 0
@@ -573,6 +631,9 @@ def main : IO Unit := do
       i := i + 1
     else if a == "--private" then
       allowPrivate := true
+      i := i + 1
+    else if a == "--one-process" then
+      oneProcess := true
       i := i + 1
     else if a == "--help" || a == "-h" then
       IO.print usage
@@ -749,7 +810,9 @@ def main : IO Unit := do
     IO.println s!"store        {dir}: slot {storeSlot}, built on the full snapshot of slot {fullSlot}, {workers} shards"
     -- not a store until the update is through (and put back if it fails)
     Sys.unlink s!"{dir}/state.json"
-  let page ← Sys.mmapShared (4096 * workers.toUInt64)
+  -- (one page more, for the unpacker)
+  let page ← Sys.mmapShared (4096 * (workers.toUInt64 + 1))
+  let unpacking := page + 4096 * workers.toUInt64
   let seed := Wire.u64 seedBytes 0
   -- (for each worker, the pipe to it and what is gathered to go down it)
   let mut pipes : Vector UInt64 workers := Vector.replicate workers 0
@@ -779,6 +842,28 @@ def main : IO Unit := do
         failLoad (incremental && !peek) dir logLengths existing "result       FAILED: cannot start a worker process"
     for fd in readEnds do
       Sys.close fd
+  -- ---- the unpacker: reads the archive and undoes its Zstandard, in a process of its own
+  let mut fromUnpacker : UInt64 := 0
+  let mut unpacker : UInt64 := 0
+  if !oneProcess then
+    let (reading, writing) ← Sys.pipe
+    Sys.setPipeSize writing 1048576
+    let pid ← Sys.fork
+    if pid == 0 then
+      Sys.dieWithParent
+      Sys.close reading
+      -- (only the workers may hold their pipes' writing ends, so that each pipe ends when this process lets go of it)
+      if !peek then
+        for fd in pipes do
+          Sys.close fd
+      unpack src writing unpacking
+      Sys.exit 0
+    if Sys.isErr pid then
+      failLoad (incremental && !peek) dir logLengths existing "result       FAILED: cannot start the process that unpacks the archive"
+    Sys.close writing
+    Sys.close src.fd
+    fromUnpacker := reading
+    unpacker := pid
   -- ---- the stream: bytes → Zstandard → tar → accounts
   let tty ← Sys.isTty 2
   let started ← Sys.nowMs
@@ -803,15 +888,22 @@ def main : IO Unit := do
   let mut error := ""
   let mut pipeBroken := false
   while !finished && error == "" do
-    let (nextSrc, chunk) ← src.next
-    src := nextSrc
-    if chunk.size == 0 then
-      break
-    let (nextD, out) := d.feed chunk
-    d := nextD
-    if d.error != "" then
-      error := s!"not a valid Zstandard stream: {d.error}"
-      break
+    let mut out := ByteArray.empty
+    if oneProcess then
+      let (nextSrc, chunk) ← src.next
+      src := nextSrc
+      if chunk.size == 0 then
+        break
+      let (nextD, bytes) := d.feed chunk
+      d := nextD
+      if d.error != "" then
+        error := s!"not a valid Zstandard stream: {d.error}"
+        break
+      out := bytes
+    else
+      out ← Sys.read fromUnpacker 1048576
+      if out.size == 0 then
+        break
     -- what is left of the last round, then the new bytes
     if o == buf.size then
       buf := out
@@ -936,10 +1028,24 @@ def main : IO Unit := do
       if failed then
         error := s!"a worker could not write to {dir} (is the disk full?)"
       let seconds := (now - started) / 1000 + 1
-      let share := if src.total != 0 then s!" of {size src.total} ({src.received * 100 / src.total}%)" else ""
-      progress tty s!"read {size src.received}{share} · {size (src.received / seconds)}/s · unpacked {size d.total.toUInt64} · {Fmt.thousands routed} accounts from {Fmt.thousands files} files"
+      let received ← if oneProcess then pure src.received else Mem.load64 unpacking
+      let unpacked ← if oneProcess then pure d.total.toUInt64 else Mem.load64 (unpacking + 8)
+      let share := if src.total != 0 then s!" of {size src.total} ({received * 100 / src.total}%)" else ""
+      progress tty s!"read {size received}{share} · {size (received / seconds)}/s · unpacked {size unpacked} · {Fmt.thousands routed} accounts from {Fmt.thousands files} files"
   if tty then
     let _ ← Sys.write 2 "\r".toUTF8
+  if !oneProcess then
+    -- an unpacker still writing finds nobody reading, and stops
+    Sys.close fromUnpacker
+    -- Why its output ended, if the tar had not: what the unpacker saw, which the load in one process sees
+    -- at the same place. (When the tar has ended, what comes after it is not looked at, there as here.)
+    -- The error goes the way of every other below: through failLoad, which puts an update back.
+    if error == "" && !finished then
+      let why ← Mem.load64 (unpacking + 32)
+      if why == 1 then
+        error := s!"not a valid Zstandard stream: {← getReason (unpacking + 64)}"
+      else if why == 2 then
+        error ← getReason (unpacking + 64)
   if error == "" && src.error != "" then
     error := src.error
   if error == "" && !finished && !peek then
@@ -956,14 +1062,15 @@ def main : IO Unit := do
         if !(← Sys.writeFully pipe pending) then
           error := s!"a worker stopped early"
       Sys.close pipe
-    let mut left := workers
+    let mut left := if oneProcess then workers else workers + 1
     while left > 0 do
       let (pid, status) ← Sys.waitChild
       if pid == 0 then
         break
       left := left - 1
       if status != 0 && error == "" then
-        error := s!"a worker process ended abnormally (status {status})"
+        error := if pid == unpacker then s!"the process that unpacks the archive ended abnormally (status {status})"
+          else s!"a worker process ended abnormally (status {status})"
   if error != "" then
     failLoad (incremental && !peek) dir logLengths existing s!"result       FAILED: {error}"
   if peek then
@@ -1062,7 +1169,8 @@ def main : IO Unit := do
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
     Sys.exit 1
   IO.println s!"store        {dir}: {workers} shards, {size logBytes}"
-  IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if src.reconnects != 0 then s!" ({src.reconnects} reconnections)" else ""}"
+  let reconnects ← if oneProcess then pure src.reconnects else Mem.load64 (unpacking + 16)
+  IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if reconnects != 0 then s!" ({reconnects} reconnections)" else ""}"
 
 /-- `leansol account ADDRESS`: looks an account up in a store. -/
 def account : IO Unit := do
