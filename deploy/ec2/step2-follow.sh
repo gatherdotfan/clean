@@ -6,7 +6,8 @@
 #  Read deploy/ec2/step2.md first: the checklist, what to watch, the stop conditions.
 # ============================================================================================
 #
-#   deploy/ec2/step2-follow.sh snapshot   # 1. a short node for gossip, find a snapshot, load it (~1.5 h)
+#   deploy/ec2/step2-follow.sh snapshot   # 1. a short node for gossip, find a snapshot, load it (~1.5 h),
+#                                         #    then the newest incremental snapshot on it (minutes)
 #   deploy/ec2/step2-follow.sh run        # 2. start the node and the executor, then watch (foreground)
 #   deploy/ec2/step2-follow.sh watch      #    watch again, after a disconnect
 #   deploy/ec2/step2-follow.sh stop       # 3. stop the watcher and both (ctrl-c of `run` does too)
@@ -22,7 +23,8 @@
 # UDP in the security group), WORKERS (8, processes the executor runs transactions on), FETCHERS
 # (unset: the executor's own default of 24; processes fetching the blocks the node missed, which bound
 # how fast it catches up: 96 kept the back-fill above mainnet's rate on 2026-12-04),
-# EGRESS_CAP_GB (50), MAX_HOURS (12), DISK_MAX_PCT (90), EVERY (60 seconds between samples).
+# EGRESS_CAP_GB (50), MAX_HOURS (12), DISK_MAX_PCT (90), EVERY (60 seconds between samples),
+# INCR_COPY_EVERY (600: during the full load, seconds between copies kept of the newest incremental on it).
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
 # start while another is alive. A watcher stops only the node and executor it found running when it
@@ -54,6 +56,7 @@ EGRESS_CAP_GB=${EGRESS_CAP_GB:-50}
 MAX_HOURS=${MAX_HOURS:-12}
 DISK_MAX_PCT=${DISK_MAX_PCT:-90}
 EVERY=${EVERY:-60}
+INCR_COPY_EVERY=${INCR_COPY_EVERY:-600}
 METRICS=127.0.0.1:9184
 RUN="$DATA/step2"
 STATE="$DATA/state"
@@ -251,8 +254,8 @@ cmd_snapshot() {
     exit 1
   fi
   if alive node; then echo "step2: a node is running; stop it first"; exit 1; fi
-  say "snapshot: a gossip-only node for 3 minutes, to learn who serves snapshots"
-  start_node --duration 600
+  say "snapshot: a gossip-only node, to learn who serves snapshots (3 minutes), and to watch for incremental ones"
+  start_node --duration 14400
   sleep 180
   "$BIN" snapshot --find --nodes "$METRICS" | tee "$RUN/snapshot-find.txt"
   url=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4; exit}' "$RUN/snapshot-find.txt")
@@ -261,13 +264,80 @@ cmd_snapshot() {
     echo "step2: no validator serves a snapshot just now (see $RUN/snapshot-find.txt); try again later"
     exit 1
   fi
+  base=$(basename "$url" | cut -d- -f2)
   say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)"
-  # The node stays up meanwhile, for the count of validators announcing it; it ends by itself.
+  # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
+  watch_incremental "$base" &
+  local watcher=$!
   "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" 2>&1 | tee "$RUN/snapshot-load.txt"
   rc=${PIPESTATUS[0]}
+  # (its curl too, if a copy is under way)
+  pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  if [ "$rc" != 0 ]; then
+    stop_one node
+    say "snapshot: exit code $rc"
+    exit "$rc"
+  fi
+  incremental "$base"
   stop_one node
-  say "snapshot: exit code $rc"
-  exit "$rc"
+  say "snapshot: done; the store is at slot $(grep -oE '"slot": [0-9]+' "$STATE/state.json" | grep -oE '[0-9]+')"
+}
+
+# The full snapshot is ~20,000 slots old once loaded (on the first EC2 run it was ~50 minutes old when
+# found and took ~50 minutes to load); an incremental snapshot on it brings the store to within minutes
+# of the tip. But the validators may make a newer full snapshot meanwhile (Agave 4.3.2 makes one every
+# 100,000 slots by default, ~6 h at mainnet's pace; some are set to make them more often): their RPC then
+# sends incrementals on that one, and of those on ours each keeps only its last (Agave's
+# purge_old_snapshot_archives), under a name gossip no longer announces. So while the full snapshot
+# loads, a copy of the newest incremental on it is kept, refreshed every $INCR_COPY_EVERY seconds.
+
+watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding the newest incremental on BASE
+  # It is not a watcher in the sense of `run`/`watch`: it writes no watch.pid, so `run`, `watch` and
+  # `stop` never take it for one. It ends when `snapshot` kills it, or by itself once `snapshot` has
+  # gone (ctrl-c or a kill does not reach it: a script's background jobs ignore SIGINT).
+  local base=$1 iurl last="" copied=0 name
+  mkdir -p "$RUN/incremental"
+  while sleep 60 && kill -0 "$$" 2>/dev/null; do
+    "$BIN" snapshot --find --base "$base" --nodes "$METRICS" > "$RUN/find-base.tmp" 2>&1 || continue
+    iurl=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4; exit}' "$RUN/find-base.tmp")
+    if [ -z "$iurl" ] || [ "$iurl" = "$last" ]; then continue; fi
+    if [ $(( $(date +%s) - copied )) -lt "$INCR_COPY_EVERY" ]; then continue; fi
+    name=$(basename "$iurl")
+    if curl -fsS --max-time 1800 -o "$RUN/incremental/.partial" "$iurl"; then
+      mv "$RUN/incremental/.partial" "$RUN/incremental/$name"
+      last=$iurl; copied=$(date +%s)
+      say "snapshot: kept a copy of $name"
+    fi
+  done
+}
+
+incremental() {  # incremental BASE: applies the newest incremental on BASE that can be had; the store stays good if none
+  local base=$1 source iurl f
+  source=$(printf '%s' "$url" | sed -E 's|^http://([^/]+).*|\1|')
+  # 1. the newest, from the validator the full snapshot came from (if it has made no newer full snapshot)
+  say "snapshot: the newest incremental snapshot on slot $base, from $source"
+  "$BIN" snapshot --incremental-url "http://$source" --accounts "$STATE" --nodes "$METRICS" 2>&1 \
+    | tee "$RUN/snapshot-incremental.txt"
+  [ "${PIPESTATUS[0]}" = 0 ] && return 0
+  # 2. from any validator gossip says serves one on it
+  "$BIN" snapshot --find --base "$base" --nodes "$METRICS" | tee "$RUN/snapshot-find-incremental.txt"
+  while IFS= read -r iurl; do
+    say "snapshot: trying $iurl"
+    "$BIN" snapshot --incremental-url "$iurl" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
+      | tee -a "$RUN/snapshot-incremental.txt"
+    [ "${PIPESTATUS[0]}" = 0 ] && return 0
+  done < <(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4}' "$RUN/snapshot-find-incremental.txt")
+  # 3. the copies kept while the full snapshot loaded, the newest first (by the slot in the name:
+  # incremental-snapshot-BASE-SLOT-HASH.tar.zst)
+  while IFS= read -r f; do
+    say "snapshot: applying the copy $f"
+    "$BIN" snapshot --incremental-file "$f" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
+      | tee -a "$RUN/snapshot-incremental.txt"
+    [ "${PIPESTATUS[0]}" = 0 ] && return 0
+  done < <(for f in "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst; do
+             [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" | cut -d- -f4)" "$f"
+           done | sort -k1,1nr | cut -d' ' -f2-)
+  say "snapshot: no incremental snapshot on slot $base could be applied: the store stays at that full snapshot (it is good, only older)"
 }
 
 cmd_run() {
@@ -433,5 +503,5 @@ case "${1:-}" in
   stop) cmd_stop ;;
   status) cmd_status ;;
   profile) cmd_profile "${2:-}" ;;
-  *) sed -n '2,38p' "$0"; exit 1 ;;
+  *) sed -n '2,40p' "$0"; exit 1 ;;
 esac

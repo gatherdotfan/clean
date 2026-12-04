@@ -8,7 +8,8 @@
 #   deploy/local/cluster.sh genesis    # keys, and a genesis like mainnet's (see below); wipes nothing
 #   deploy/local/cluster.sh agave      # start the Agave validator
 #   deploy/local/cluster.sh node       # start this client's node (gossip, shreds, repair, TPU)
-#   deploy/local/cluster.sh snapshot   # load the validator's newest snapshot into a store of ours
+#   deploy/local/cluster.sh snapshot   # load the validator's newest snapshot into a store of ours (and,
+#                                      # with INCREMENTAL set, the newest incremental snapshot on it)
 #   deploy/local/cluster.sh node       # again: the node restarts with the store (the leader schedule)
 #   deploy/local/cluster.sh replay     # execute the chain from it, block by block (`replay --live`)
 #   deploy/local/cluster.sh vote       # this client's vote service, sending (it has stake)
@@ -33,7 +34,9 @@
 # reads which features it knows; default $AGAVE/../../agave-4.3.2), DATA (/var/tmp/lc-local; keep it
 # on a disk the validator can use), SPOOL (where the node saves blocks; default $DATA/spool),
 # SPOOL_MIN_FREE (GB kept free on the spool's disk, below which the node saves no blocks and says so;
-# default 2, as a test VM's disk is small), NS (lcnet).
+# default 2, as a test VM's disk is small), NS (lcnet), INCREMENTAL (slots between incremental snapshots,
+# as mainnet's validators make them; unset, the validator makes only full snapshots, every 100 slots),
+# FULL_EVERY (with INCREMENTAL: slots between full snapshots, default 1000).
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -118,10 +121,12 @@ EOF
 }
 
 cmd_agave() {
+  local snapshots=(--full-snapshot-interval-slots 100 --no-incremental-snapshots)
+  [ -n "${INCREMENTAL:-}" ] && snapshots=(--full-snapshot-interval-slots "${FULL_EVERY:-1000}" --snapshot-interval-slots "$INCREMENTAL")
   started agave "$AGAVE/agave-validator" --identity "$(key_json agave)" --vote-account "$(pubkey agave-vote)" \
     --ledger "$DATA/ledger" --bind-address 127.0.0.1 --gossip-port $GOSSIP --rpc-port $RPC \
     --dynamic-port-range 8100-8400 --allow-private-addr --no-port-check --no-os-network-limits-test \
-    --full-snapshot-interval-slots 100 --no-incremental-snapshots --limit-ledger-size 50000000 \
+    "${snapshots[@]}" --limit-ledger-size 50000000 \
     --no-wait-for-vote-to-start-leader --no-xdp --full-rpc-api --log "$DATA/run/agave-validator.log"
 }
 
@@ -141,7 +146,11 @@ cmd_node() {  # (again after `snapshot`: it stops the node that runs and starts 
 }
 
 cmd_snapshot() {
-  in_ns "$BIN" snapshot --from 127.0.0.1:$RPC --accounts "$DATA/state" --nodes $METRICS --workers 4 --replace
+  in_ns "$BIN" snapshot --from 127.0.0.1:$RPC --accounts "$DATA/state" --nodes $METRICS --workers 4 --replace || exit 1
+  [ -n "${INCREMENTAL:-}" ] || return 0
+  # the newest incremental snapshot the validator has on the full one just loaded (if it has made a newer
+  # full snapshot meanwhile, its incrementals are built on that one, and the store stays at the full one)
+  in_ns "$BIN" snapshot --incremental-url http://127.0.0.1:$RPC --accounts "$DATA/state" --nodes $METRICS
 }
 
 cmd_replay() {
