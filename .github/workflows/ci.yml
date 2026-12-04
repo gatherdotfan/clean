@@ -49,6 +49,8 @@ jobs:
         run: tests/resume_epochs.sh
       - name: account --data fails when it cannot write the file
         run: tests/account_data.sh
+      - name: the summary passes on the vote service's record only while the service keeps renewing it
+        run: tests/vote_summary.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
       - name: leansol tx names each transaction format and shows every balance change, address tables included

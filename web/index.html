@@ -955,7 +955,14 @@ async function tick() {
       else if (d.replay.early != null && d.replay.executed > 0)
         $('v-early').textContent = `${Math.round(100 * d.replay.early / d.replay.executed)}% of blocks executed before mainnet made them final (since the executor started, catching up included)`;
     }
-    if (d.vote) {
+    // the vote service renews its record every 10 s, with the time it wrote it (`at`, the node's wall clock, as
+    // timestampMs); one older than 30 s, or without a time, is from a service that has stopped
+    const voteLive = d.vote && d.vote.at != null && d.timestampMs - d.vote.at <= 30000;
+    if (!voteLive) {
+      // (the status above is drawn from it: drawn again now, not at the next half-minute)
+      if (lastVote) { lastVote = null; validator(); }
+      $('v-votes').textContent = 'The vote service is not reporting now; its record shows up here as soon as it does.';
+    } else {
       const v = lastVote = d.vote, slots = v.agreed + v.other + v.skipped;
       const record = `of ${fmt(slots)} slots it chose the very block mainnet made final ${fmt(v.agreed)} times, ` +
         `voted to skip ${fmt(v.skipped)} whose block reached it too late, and chose another block ${fmt(v.other)} times`;
