@@ -540,9 +540,10 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
               | none => treeEpoch
             if cfg.stateDir != "" && schedule.size != 0 && slotEpoch != treeEpoch then
               treeEpoch := slotEpoch
-              -- (the epoch's stakes, only from a whole file of that epoch: from part of one, or another epoch's,
-              -- the tree would be wrong, and shreds passed on to the wrong nodes; with none, none are)
-              let (wrong, got) ← LeaderSchedule.readStakes s!"{cfg.stateDir}/live" treeEpoch
+              -- (the epoch's stakes: the snapshot's, for an epoch it records, as Agave's bank has them; else only
+              -- from a whole file of that epoch, as from part of one, or another epoch's, the tree would be wrong,
+              -- and shreds passed on to the wrong nodes; with none, none are)
+              let (wrong, got) ← LeaderSchedule.readTreeStakes cfg.epochStakes s!"{cfg.stateDir}/live" treeEpoch
               treeNodes := match got with
                 | some stakes => Turbine.nodes stakes.voters
                 | none => Array.emptyWithCapacity 0
@@ -554,7 +555,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
                 if wrong != "" then
                   IO.eprintln s!"leansol: {cfg.stateDir}/live {wrong}: not passing shreds on in epoch {treeEpoch}"
                 else
-                  IO.eprintln s!"leansol: no stakes of epoch {treeEpoch} in {cfg.stateDir}/live (stakes-{treeEpoch}.bin): not passing shreds on in it"
+                  IO.eprintln s!"leansol: no stakes of epoch {treeEpoch} in the snapshot or in {cfg.stateDir}/live (stakes-{treeEpoch}.bin): not passing shreds on in it"
               mine := treeNodes.size
               for hk : k in [0:treeNodes.size] do
                 if treeNodes[k].vote == cfg.pubkey then
