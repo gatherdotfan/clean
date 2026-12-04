@@ -10,7 +10,8 @@
 #   deploy/ec2/step2-follow.sh run        # 2. start the node and the executor, then watch (foreground)
 #   deploy/ec2/step2-follow.sh watch      #    watch again, after a disconnect
 #   deploy/ec2/step2-follow.sh stop       # 3. stop the watcher and both (ctrl-c of `run` does too)
-#   deploy/ec2/step2-follow.sh status     #    one line: running or not, slot, lag, egress
+#   deploy/ec2/step2-follow.sh status     #    one line: running or not, slot, lag, egress; and the machine's
+#   deploy/ec2/step2-follow.sh profile [S] #    S seconds (60) of CPU profile of the executor and its busiest worker
 #
 # It never votes and never leads a block: the executor is started without --identity (with it, the
 # executor would make blocks in the slots the schedule gives that identity) and without --votes, no
@@ -27,6 +28,14 @@
 # start while another is alive. A watcher stops only the node and executor it found running when it
 # started, never those of a later `run`, and `stop` ends the watcher first (at once: it does not wait
 # out the sample interval), then anything still running.
+#
+# Each sample the watcher also writes where the machine's time goes, in $DATA/step2: disk.log (per device
+# of the data disk, a RAID's members included: reads a second, kB read, ms a read, % busy, as iostat -x),
+# vm.log (major page faults a second, kB paged in, swap, CPU split, as vmstat), procs.log (the executor's
+# main process, each worker and fetcher: % CPU, major faults a second, % of the time waiting on disk and
+# waiting for a CPU), and machine.last, their summary, which `status` prints. `profile` records with perf
+# (perf.data files in $DATA/step2/perf, which are kept: remove them when done) and writes the top of the
+# report to $DATA/step2/profile-TIME.txt. Neither stops or changes what runs.
 set -uo pipefail
 
 if [ "${LIVE_OK:-}" != the-user-lifted-the-no-live-network-rule ]; then
@@ -77,6 +86,112 @@ watcher_alive() {  # another watcher (`run` or `watch` of this script) is alive
 iface() { ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'; }
 txbytes() { awk -v d="$(iface):" '$1 == d {print $10}' /proc/net/dev; }
 metric() { curl -s --max-time 3 "http://$METRICS/metrics" | awk -v m="$1" '$1 == m {print $2; exit}'; }
+
+# ---- Machine samples: where the executor's time goes (disk, page faults, CPU), each minute the watcher
+# samples, into disk.log, vm.log and procs.log, with the latest summed up in machine.last. Only counters
+# under /proc are read, as iostat -x, vmstat and top compute theirs, as differences between two samples.
+CLK_TCK=$(getconf CLK_TCK 2>/dev/null || echo 100)
+data_devices() {  # the device $DATA is on and, for a RAID, its members (names as in /proc/diskstats)
+  local src dev
+  src=$(findmnt -no SOURCE --target "$DATA" 2>/dev/null) || return 0
+  dev=${src##*/}
+  printf '%s\n' "$dev"
+  if [ -d "/sys/block/$dev/slaves" ]; then ls "/sys/block/$dev/slaves"; fi
+}
+children_by_start() {  # children_by_start PID: its children, oldest first (the order the executor forked them)
+  local c
+  for c in $(pgrep -P "$1"); do
+    awk -v p="$c" '{sub(/^.*\) /, ""); split($0, f, " "); print f[20], p}' "/proc/$c/stat" 2>/dev/null
+  done | sort -k1,1n -k2,2n | awk '{print $2}'
+}
+role_of() {  # role_of INDEX WORKERS: what the executor's INDEX-th child (by start) is
+  # (replay forks its workers first, then the one that hashes accounts aside, then the fetchers)
+  if [ "$1" -lt "$2" ]; then echo "w$1"
+  elif [ "$2" -gt 0 ] && [ "$1" -eq "$2" ]; then echo hash
+  elif [ "$2" -gt 0 ]; then echo "f$(($1 - $2 - 1))"
+  else echo "f$1"; fi
+}
+run_workers() {  # the --workers the executor was started with (capped at 32, as replay caps it)
+  local w
+  w=$(cat "$RUN/workers" 2>/dev/null || echo "$WORKERS")
+  if [ "$w" -gt 32 ]; then w=32; fi
+  echo "$w"
+}
+proc_raw() {  # proc_raw ROLE PID: "P ROLE PID majflt utime stime blkio-ticks run-ns wait-ns"
+  # (/proc/PID/stat fields 12, 14, 15 and 42, the last being the time waiting on block I/O, page-fault
+  # reads included, counted only with kernel.task_delayacct = 1; /proc/PID/schedstat: on the CPU, waiting
+  # for one)
+  awk -v role="$1" -v pid="$2" 'FNR == 1 && NR == 1 {sub(/^.*\) /, ""); split($0, f, " "); m = f[10]; u = f[12]; s = f[13]; b = f[40]}
+    FNR == 1 && NR > 1 {r = $1; w = $2}
+    END {if (m != "") print "P", role, pid, m, u, s, b + 0, r + 0, w + 0}' "/proc/$2/stat" "/proc/$2/schedstat" 2>/dev/null
+}
+machine_raw() {  # the counters a machine sample compares, as of now
+  local d p i=0 w
+  printf 'T %s\n' "$(cut -d' ' -f1 /proc/uptime)"
+  for d in $DEVICES; do
+    awk -v d="$d" '$3 == d {printf "D"; for (i = 3; i <= 14; i++) printf " %s", $i; print ""}' /proc/diskstats
+  done
+  awk '$1 == "pgmajfault" || $1 == "pgpgin" || $1 == "pswpin" || $1 == "pswpout" {print "V", $1, $2}' /proc/vmstat
+  awk '$1 == "cpu" {print "C", $2, $3, $4, $5, $6, $7, $8, $9}' /proc/stat
+  if running "$OWN_REPLAY"; then
+    proc_raw main "$OWN_REPLAY"
+    w=$(run_workers)
+    for p in $(children_by_start "$OWN_REPLAY"); do
+      proc_raw "$(role_of "$i" "$w")" "$p"
+      i=$((i + 1))
+    done
+  fi
+}
+machine_sample() {  # one machine sample: the change since the last one, appended to the logs
+  local now=$RUN/machine.now
+  machine_raw > "$now"
+  if [ -s "$RUN/machine.prev" ]; then
+    [ -f "$RUN/disk.log" ] || echo "time device r/s rkB/s r_await_ms w/s wkB/s w_await_ms aqu %util" > "$RUN/disk.log"
+    [ -f "$RUN/vm.log" ] || echo "time majflt/s pgpgin_kB/s swapin/s swapout/s %user %sys %iowait %idle %steal" > "$RUN/vm.log"
+    [ -f "$RUN/procs.log" ] || echo "time role pid %cpu majflt/s %io_wait %runq_wait" > "$RUN/procs.log"
+    awk -v t="$(date -u +%FT%TZ)" -v hz="$CLK_TCK" -v disk="$RUN/disk.log" -v vm="$RUN/vm.log" \
+        -v procs="$RUN/procs.log" -v last="$RUN/machine.last" '
+      function key() { if ($1 == "D" || $1 == "V") return $1 " " $2; if ($1 == "P") return "P " $3; return $1 }
+      function d(i) { return $i - old[k, i] }
+      function pct(x) { return sprintf("%.1f", x) }
+      FNR == NR { k = key(); seen[k] = 1; for (i = 1; i <= NF; i++) old[k, i] = $i; next }
+      { k = key() }
+      $1 == "T" { dt = d(2); next }
+      dt < 1 || !(k in seen) { next }  # (under a second since the last: too short to say anything)
+      $1 == "D" {
+        r = d(3); w = d(7)
+        ra = r > 0 ? d(6) / r : 0; wa = w > 0 ? d(10) / w : 0
+        printf "%s %s %.0f %.0f %.2f %.0f %.0f %.2f %.2f %.1f\n", t, $2, r / dt, d(5) / 2 / dt, ra, w / dt, d(9) / 2 / dt, wa, d(13) / dt / 1000, d(12) / dt / 10 >> disk
+        devs = devs sprintf("%s%s %s%% util, %.2f ms a read, %.0f reads/s", devs == "" ? "" : "; ", $2, pct(d(12) / dt / 10), ra, r / dt)
+        next
+      }
+      $1 == "V" { v[$2] = d(3); next }
+      $1 == "C" { tot = 0; for (i = 2; i <= 9; i++) tot += d(i); cpu_ok = tot > 0
+        if (cpu_ok) { us = (d(2) + d(3)) / tot * 100; sy = (d(4) + d(7) + d(8)) / tot * 100; io = d(6) / tot * 100; id = d(5) / tot * 100; st = d(9) / tot * 100 }
+        next }
+      $1 == "P" {
+        c = (d(5) + d(6)) / hz / dt * 100; m = d(4) / dt; b = d(7) / hz / dt * 100; q = d(9) / 1e9 / dt * 100
+        printf "%s %s %s %s %.0f %s %s\n", t, $2, $3, pct(c), m, pct(b), pct(q) >> procs
+        g = $2 == "main" ? "main" : ($2 == "hash" || $2 ~ /^w/) ? "workers" : "fetchers"
+        gc[g] += c; gm[g] += m; gb[g] += b; gn[g]++
+        if (g == "workers" && c >= wc) { wc = c; wr = $2 }
+        next
+      }
+      END {
+        if (dt < 1) exit
+        printf "%s %.0f %.0f %.1f %.1f %s %s %s %s %s\n", t, v["pgmajfault"] / dt, v["pgpgin"] / dt, v["pswpin"] / dt, v["pswpout"] / dt,
+          pct(us), pct(sy), pct(io), pct(id), pct(st) >> vm
+        for (g in gn) if (g != "main") printf "%s %s(%d) - %s %.0f %s -\n", t, g, gn[g], pct(gc[g]), gm[g], pct(gb[g]) >> procs
+        s = "machine " t " · disk: " (devs == "" ? "?" : devs)
+        if ("main" in gn) s = s sprintf(" · executor main %s%% CPU, %.0f major faults/s, %s%% waiting on disk", pct(gc["main"]), gm["main"], pct(gb["main"]))
+        if ("workers" in gn) s = s sprintf(" · %d workers %s%% CPU in all (busiest %s %s%%), %.0f major faults/s", gn["workers"], pct(gc["workers"]), wr, pct(wc), gm["workers"])
+        if ("fetchers" in gn) s = s sprintf(" · %d fetchers %s%% CPU in all", gn["fetchers"], pct(gc["fetchers"]))
+        s = s sprintf(" · system %.0f major faults/s, %s%% iowait", v["pgmajfault"] / dt, pct(io))
+        print s > last
+      }' "$RUN/machine.prev" "$now"
+  fi
+  mv -f "$now" "$RUN/machine.prev"
+}
 
 start_node() {  # start_node EXTRA_ARGS...: the node, in the background, its log in $RUN/node.log
   setsid "$BIN" --plain --identity "$IDENTITY" --port "$PORT" --metrics "$METRICS" "$@" \
@@ -161,6 +276,7 @@ cmd_run() {
   if alive node || alive replay; then echo "step2: already running ($0 status, $0 stop)"; exit 1; fi
   txbytes > "$RUN/tx0"
   date +%s > "$RUN/t0"
+  echo "$WORKERS" > "$RUN/workers"
   say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}"
   start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL"
   sleep 20
@@ -219,8 +335,16 @@ cmd_watch() {
   trap on_signal INT TERM
   say "watching every ${EVERY}s; stops at: a final bank hash differing, either process exiting," \
     "egress over $EGRESS_CAP_GB GB, disk at $DISK_MAX_PCT%, $MAX_HOURS hours"
+  DEVICES=$(data_devices | tr '\n' ' ')
+  say "machine samples: disk ${DEVICES:-?}into disk.log, vm.log, procs.log"
+  if [ "$(cat /proc/sys/kernel/task_delayacct 2>/dev/null)" != 1 ]; then
+    say "kernel.task_delayacct is off: the time waiting on disk per process reads 0 (deploy/ec2/setup.sh sets it)"
+  fi
+  machine_raw > "$RUN/machine.prev"  # (from now: not from an earlier watcher's last sample)
   while :; do
+    machine_sample  # (the first, at once, is too short a time to count and writes nothing)
     sample
+    if [ -s "$RUN/machine.last" ]; then say "$(cat "$RUN/machine.last")"; fi
     if [ -n "$why" ]; then
       say "STOP: $why"
       trap '' INT TERM
@@ -241,6 +365,65 @@ cmd_status() {
   if alive replay; then r=running; else r=stopped; fi
   echo "node $n, executor $r"
   [ -f "$RUN/t0" ] && { sample; [ -z "$why" ] || echo "stop condition: $why"; }
+  # (the watcher's last machine sample: status takes none of its own)
+  if [ -s "$RUN/machine.last" ]; then cat "$RUN/machine.last"; else echo "machine: no sample yet (the watcher writes one each minute)"; fi
+}
+
+cpu_ticks() {  # cpu_ticks PID...: "PID utime+stime" for each
+  local p
+  for p in "$@"; do
+    awk -v p="$p" '{sub(/^.*\) /, ""); split($0, f, " "); print p, f[12] + f[13]}' "/proc/$p/stat" 2>/dev/null
+  done
+}
+
+cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and its busiest worker, at once
+  local secs=${1:-60} pid w i=0 workers=() busiest stamp out p name
+  case "$secs" in ''|*[!0-9]*|0) echo "step2: profile [SECONDS], a whole number (60 if left out)"; exit 1 ;; esac
+  alive replay || { echo "step2: the executor is not running"; exit 1; }
+  command -v perf >/dev/null || { echo "step2: perf is not installed (deploy/ec2/setup.sh installs it)"; exit 1; }
+  pid=$(cat "$RUN/replay.pid")
+  w=$(run_workers)
+  for p in $(children_by_start "$pid"); do
+    if [ "$i" -le "$w" ] && [ "$w" -gt 0 ]; then workers+=("$p"); fi
+    i=$((i + 1))
+  done
+  busiest=""
+  if [ ${#workers[@]} -gt 0 ]; then
+    # (the one that used the most CPU over 2 seconds; the hashing process counts as a worker)
+    busiest=$( { cpu_ticks "${workers[@]}"; sleep 2; cpu_ticks "${workers[@]}"; } \
+      | awk '{if ($1 in a) {d = $2 - a[$1]; if (d >= best) {best = d; b = $1}} else a[$1] = $2} END {print b}')
+  fi
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  mkdir -p "$RUN/perf"
+  out="$RUN/profile-$stamp.txt"
+  echo "profile: the executor (pid $pid)${busiest:+ and its busiest worker (pid $busiest)} for ${secs}s, into $out"
+  # (perf attaches to the running processes and samples them at 499 Hz; nothing is stopped or restarted)
+  for p in "$pid" $busiest; do
+    if [ "$p" = "$pid" ]; then name=main; else name=worker-$p; fi
+    nice perf record -q -F 499 -g -p "$p" -o "$RUN/perf/$name-$stamp.data" -- sleep "$secs" \
+      > "$RUN/perf/$name-$stamp.log" 2>&1 &
+  done
+  wait
+  {
+    echo "# perf, ${secs}s from $stamp; the data files are in $RUN/perf (kept: remove them when done)."
+    echo "# On-CPU time only: time asleep waiting on disk or on another process is not here (see procs.log)."
+    for p in "$pid" $busiest; do
+      if [ "$p" = "$pid" ]; then name=main; else name=worker-$p; fi
+      echo
+      echo "## $name (pid $p)"
+      if [ ! -s "$RUN/perf/$name-$stamp.data" ]; then
+        echo "no profile: $(tail -n 3 "$RUN/perf/$name-$stamp.log")"
+        continue
+      fi
+      echo "### by binary (the kernel, leansol, JIT code shows as [unknown] or an anonymous map)"
+      perf report -i "$RUN/perf/$name-$stamp.data" --stdio --no-children --sort dso -g none 2>/dev/null \
+        | grep -v '^#' | grep -v '^ *$' | head -n 12
+      echo "### by function"
+      perf report -i "$RUN/perf/$name-$stamp.data" --stdio --no-children --sort dso,symbol -g none 2>/dev/null \
+        | grep -v '^#' | grep -v '^ *$' | head -n 60
+    done
+  } > "$out"
+  cat "$out"
 }
 
 case "${1:-}" in
@@ -249,5 +432,6 @@ case "${1:-}" in
   watch) cmd_watch ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
-  *) sed -n '2,29p' "$0"; exit 1 ;;
+  profile) cmd_profile "${2:-}" ;;
+  *) sed -n '2,38p' "$0"; exit 1 ;;
 esac
