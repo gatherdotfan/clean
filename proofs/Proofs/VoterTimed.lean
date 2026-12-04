@@ -3,6 +3,7 @@ import Proofs.VoterNetLive
 import Proofs.VoterLiveFinal
 import Proofs.VoterLiveNotar
 import Proofs.VoterArms
+import Proofs.VotePool
 
 /-!
 # `Voter` in the timed model: the rules of `THonest` its code keeps
@@ -772,12 +773,48 @@ def RepTrue (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat) (obs 
         ((liveOf X R τ obs).Seen n (τ n (j + 1)) 3 (fun v => v = .notar x.toNat h ∨ v = .skip x.toNat) ∧
           (liveOf X R τ obs).Seen n (τ n (j + 1)) 1 (· = .notar x.toNat h)))
 
+/-- **What the vote service's reports are**, in place of `RepTrue`: each stake report the node's rules are
+given is `Pool.weights` of the slot (as `RunVote`'s `Side.weighed` makes it), of a Pool that counts as
+`VoteService.Counts` says, with a total no less than the network's stake; and a vote the Pool counts of a
+node is one the node had in its Pool by the boundary after the report. -/
+def PoolRep (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat) (obs : N → Nat → N → Vote ByteArray → Prop)
+    (n : N) : Prop :=
+  ∀ j x notar skip total, (R n).ev j = .weigh x notar skip total →
+    ∃ (p : VoteService.Pool) (cnt : N → UInt8 → ByteArray → Prop), p.weights x = (notar, skip) ∧
+      VoteService.Counts X p x cnt ∧ X.total ≤ total.toNat ∧
+      ∀ m ∈ X.nodes, (∀ b, cnt m 1 b → obs n (τ n (j + 1)) m (.notar x.toNat b)) ∧
+        (∀ b, cnt m 3 b → obs n (τ n (j + 1)) m (.skip x.toNat))
+
+/-- **`RepTrue` of the vote service's `Pool.weights`**: its reports are true of the votes the Pool counts
+(`VoteService.weights_skip`, `VoteService.weights_notar`). -/
+theorem rep_true {X : Net N ByteArray} {R : N → Run} {τ : N → Nat → Nat} {obs : N → Nat → N → Vote ByteArray → Prop}
+    {n : N} (h : PoolRep X R τ obs n) : RepTrue X R τ obs n := by
+  intro j x notar skip total hev
+  obtain ⟨p, cnt, hw, hc, htot, ho⟩ := h j x notar skip total hev
+  have e1 : notar = (p.weights x).1 := by rw [hw]
+  have e2 : skip = (p.weights x).2 := by rw [hw]
+  subst e1 e2
+  unfold Live.Seen
+  refine ⟨fun hs h0 => ?_, fun h hn => ?_⟩
+  · obtain ⟨S, hS, hm⟩ := VoteService.weights_skip hc htot hs h0
+    refine ⟨S, hS, fun m hm' hsm => ?_⟩
+    rcases hm m hm' hsm with ⟨b, cb⟩ | ⟨b, hb, cb⟩
+    · exact ⟨_, (ho m hm').2 b cb, Or.inl rfl⟩
+    · exact ⟨_, (ho m hm').1 b cb, Or.inr ⟨b, hb, rfl⟩⟩
+  · rcases VoteService.weights_notar hc htot h hn with ⟨S, hS, hm⟩ | ⟨⟨S, hS, hm⟩, ⟨S', hS', hm'⟩⟩
+    · exact Or.inl ⟨S, hS, fun m hm1 hs => ⟨_, (ho m hm1).1 h (hm m hm1 hs), rfl⟩⟩
+    · refine Or.inr ⟨⟨S, hS, fun m hm1 hs => ?_⟩, ⟨S', hS', fun m hm1 hs => ⟨_, (ho m hm1).1 h (hm' m hm1 hs), rfl⟩⟩⟩
+      rcases hm m hm1 hs with c | ⟨b, c⟩
+      · exact ⟨_, (ho m hm1).1 h c, Or.inl rfl⟩
+      · exact ⟨_, (ho m hm1).2 b c, Or.inr rfl⟩
+
 /-- What the timed rules ask of a node's surroundings, besides `Env`. -/
 structure TEnv (X : Net N ByteArray) (R : N → Run) (τ : N → Nat → Nat)
     (obs : N → Nat → N → Vote ByteArray → Prop) (n : N) (Δt Δb : Nat) : Prop where
   /-- The clock (`Time`): from it and `Voter`'s code, `Fires` (`fires_of_time`). -/
   time : Time (R n) (τ n) Δt Δb
-  rep : RepTrue X R τ obs n
+  /-- The vote service's reports (`PoolRep`): from them, `RepTrue` (`rep_true`). -/
+  pool : PoolRep X R τ obs n
 
 /-- A reason, by `u`, to skip slot `k`'s window (`THonest.skip`). -/
 def SkipWhy {X : Net N ByteArray} (V : TLive X) (Δt Δb : Nat) (n : N) (u k : Nat) : Prop :=
@@ -866,7 +903,7 @@ theorem skip_why {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.firs
       · have hv' : v ∈ ((R n).st (j + 1)).acts.toList := hpj1.subset (List.mem_append_left _ hvp)
         have := vote_of e.votes hv' (ofAct_one hv1)
         rw [hvs, hbs] at this; exact this
-      · have hr := (te.rep j' x notar skip total hev').2 b.id hns
+      · have hr := (rep_true te.pool j' x notar skip total hev').2 b.id hns
         have hle : τ n (j' + 1) ≤ τ n (j + 1) := e.mono _ _ (by omega)
         rw [hxs] at hr
         rcases hr with h2 | ⟨h3, h1⟩
@@ -897,7 +934,7 @@ theorem skip_why {n : N} (hF : (liveOf X R τ obs).Fair) (hfirst : ∀ s, X.firs
     have hxs : x = s := hrs
     have h4s : 4 ≤ s.toNat := four_of_first ha4 hs
     refine ⟨s.toNat, by rw [wstart_toNat hfirst h4s, wstart_toNat hfirst ha4, hs], Or.inr (Or.inl fun h0 => ?_)⟩
-    have hr := (te.rep j' x notar skip total hev').1 hst h0
+    have hr := (rep_true te.pool j' x notar skip total hev').1 hst h0
     rw [hxs] at hr
     exact Live.Seen.mono hF hr (e.mono _ _ (by omega))
 
