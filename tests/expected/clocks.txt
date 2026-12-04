@@ -1,0 +1,7 @@
+monoMs starts above 2^32 ms: true
+the longest window taken from it does not wrap: true
+monoMs never went back in 100,000 readings: true
+a 50 ms sleep takes 50 ms or more on it: true
+nowMs is a time of day: true
+wallUs agrees with nowMs to a second: true
+the two clocks differ: true

@@ -15,172 +15,275 @@ Verification follows the *strict* rules Solana validators apply
 (`ed25519-dalek`'s `verify_strict`): the scalar `S` must be canonical and
 neither the public key nor `R` may be a small-order point.
 
-Field elements are ten limbs in radix 2^26. Using 26-bit limbs keeps every
-intermediate product inside a `UInt64`, so the code needs no 128-bit
-arithmetic and runs unchanged under the official Lean toolchain and leanc.
-Since ten limbs hold 260 bits, the wrap-around constant is
-2^260 mod p = 2^5 * 19 = 608.
+Field elements are five limbs in radix 2^51. A product of two limbs takes 128 bits: `Fast.mulHi` gives
+its high half, which `leanc` turns into a single `mul` instruction. Since 255 = 5 · 51, the wrap-around
+constant is simply 2^255 mod p = 19.
 -/
 
 namespace Ed25519
 
-/-- An element of GF(2^255 - 19): `l0 + l1*2^26 + ... + l9*2^234`.
-Invariant maintained by every operation: each limb is below `2^26 + 2^14`. -/
+/-- An element of GF(2^255 - 19): `l0 + l1*2^51 + l2*2^102 + l3*2^153 + l4*2^204`.
+Invariant maintained by every operation: each limb is below `2^51 + 2^13`. -/
 structure Fe where
   l0 : UInt64
   l1 : UInt64
   l2 : UInt64
   l3 : UInt64
   l4 : UInt64
-  l5 : UInt64
-  l6 : UInt64
-  l7 : UInt64
-  l8 : UInt64
-  l9 : UInt64
   deriving Inhabited
 
 namespace Fe
 
-def mask26 : UInt64 := 0x3ffffff
+def mask51 : UInt64 := 0x7ffffffffffff
 
-def zero : Fe := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
-def one : Fe := ⟨1, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+def zero : Fe := ⟨0, 0, 0, 0, 0⟩
+def one : Fe := ⟨1, 0, 0, 0, 0⟩
 
-/-- Propagates carries and folds the overflow above 2^260 back in (times 608).
+/-- Propagates carries and folds the overflow above 2^255 back in (times 19).
 Accepts limbs up to about 2^62 and restores the limb invariant. -/
-def carry (r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 : UInt64) : Fe :=
-  let r1 := r1 + (r0 >>> 26)
-  let r2 := r2 + (r1 >>> 26)
-  let r3 := r3 + (r2 >>> 26)
-  let r4 := r4 + (r3 >>> 26)
-  let r5 := r5 + (r4 >>> 26)
-  let r6 := r6 + (r5 >>> 26)
-  let r7 := r7 + (r6 >>> 26)
-  let r8 := r8 + (r7 >>> 26)
-  let r9 := r9 + (r8 >>> 26)
-  let top := r9 >>> 26
-  let t0 := (r0 &&& mask26) + 608 * top
-  let t1 := (r1 &&& mask26) + (t0 >>> 26)
-  ⟨t0 &&& mask26, t1, r2 &&& mask26, r3 &&& mask26, r4 &&& mask26, r5 &&& mask26, r6 &&& mask26, r7 &&& mask26, r8 &&& mask26, r9 &&& mask26⟩
+def carry (r0 r1 r2 r3 r4 : UInt64) : Fe :=
+  let r1 := r1 + (r0 >>> 51)
+  let r2 := r2 + (r1 >>> 51)
+  let r3 := r3 + (r2 >>> 51)
+  let r4 := r4 + (r3 >>> 51)
+  let top := r4 >>> 51
+  let t0 := (r0 &&& mask51) + 19 * top
+  let t1 := (r1 &&& mask51) + (t0 >>> 51)
+  ⟨t0 &&& mask51, t1, r2 &&& mask51, r3 &&& mask51, r4 &&& mask51⟩
 
 def add (a b : Fe) : Fe :=
-  carry (a.l0 + b.l0) (a.l1 + b.l1) (a.l2 + b.l2) (a.l3 + b.l3) (a.l4 + b.l4) (a.l5 + b.l5) (a.l6 + b.l6) (a.l7 + b.l7) (a.l8 + b.l8) (a.l9 + b.l9)
+  carry (a.l0 + b.l0) (a.l1 + b.l1) (a.l2 + b.l2) (a.l3 + b.l3) (a.l4 + b.l4)
 
-/-- `a - b`. Adds a multiple of p whose limbs all exceed 2^27 first, so no
+/-- `a - b`. Adds 2p first, whose limbs (2^52 - 38 and 2^52 - 2) all exceed the bound on b's, so no
 limb can underflow. -/
 def sub (a b : Fe) : Fe :=
-  carry (a.l0 + 0xbfffb2d - b.l0) (a.l1 + 0xbfffffd - b.l1) (a.l2 + 0xbfffffd - b.l2) (a.l3 + 0xbfffffd - b.l3) (a.l4 + 0xbfffffd - b.l4)
-    (a.l5 + 0xbfffffd - b.l5) (a.l6 + 0xbfffffd - b.l6) (a.l7 + 0xbfffffd - b.l7) (a.l8 + 0xbfffffd - b.l8) (a.l9 + 0x81ffffd - b.l9)
+  carry (a.l0 + 0xfffffffffffda - b.l0) (a.l1 + 0xffffffffffffe - b.l1) (a.l2 + 0xffffffffffffe - b.l2)
+    (a.l3 + 0xffffffffffffe - b.l3) (a.l4 + 0xffffffffffffe - b.l4)
 
 def neg (a : Fe) : Fe := sub zero a
 
-/-- Schoolbook 10x10 multiplication. Each of the 19 column sums stays below
-2^56; the upper nine are carried and folded into the lower ten. -/
+/-- Schoolbook 5x5 multiplication, the products that pass 2^255 taken times 19 at once (b's limbs times
+19 stay below 2^56). Column k collects the five products of weight 2^(51k) in 128 bits, `lo` and `hi`:
+each product is below 2^107, so a column is below 2^110. -/
 def mul (a b : Fe) : Fe :=
   let a0 := a.l0
   let a1 := a.l1
   let a2 := a.l2
   let a3 := a.l3
   let a4 := a.l4
-  let a5 := a.l5
-  let a6 := a.l6
-  let a7 := a.l7
-  let a8 := a.l8
-  let a9 := a.l9
   let b0 := b.l0
   let b1 := b.l1
   let b2 := b.l2
   let b3 := b.l3
   let b4 := b.l4
-  let b5 := b.l5
-  let b6 := b.l6
-  let b7 := b.l7
-  let b8 := b.l8
-  let b9 := b.l9
-  let c0 := a0 * b0
-  let c1 := a0 * b1 + a1 * b0
-  let c2 := a0 * b2 + a1 * b1 + a2 * b0
-  let c3 := a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0
-  let c4 := a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0
-  let c5 := a0 * b5 + a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1 + a5 * b0
-  let c6 := a0 * b6 + a1 * b5 + a2 * b4 + a3 * b3 + a4 * b2 + a5 * b1 + a6 * b0
-  let c7 := a0 * b7 + a1 * b6 + a2 * b5 + a3 * b4 + a4 * b3 + a5 * b2 + a6 * b1 + a7 * b0
-  let c8 := a0 * b8 + a1 * b7 + a2 * b6 + a3 * b5 + a4 * b4 + a5 * b3 + a6 * b2 + a7 * b1 + a8 * b0
-  let c9 := a0 * b9 + a1 * b8 + a2 * b7 + a3 * b6 + a4 * b5 + a5 * b4 + a6 * b3 + a7 * b2 + a8 * b1 + a9 * b0
-  let c10 := a1 * b9 + a2 * b8 + a3 * b7 + a4 * b6 + a5 * b5 + a6 * b4 + a7 * b3 + a8 * b2 + a9 * b1
-  let c11 := a2 * b9 + a3 * b8 + a4 * b7 + a5 * b6 + a6 * b5 + a7 * b4 + a8 * b3 + a9 * b2
-  let c12 := a3 * b9 + a4 * b8 + a5 * b7 + a6 * b6 + a7 * b5 + a8 * b4 + a9 * b3
-  let c13 := a4 * b9 + a5 * b8 + a6 * b7 + a7 * b6 + a8 * b5 + a9 * b4
-  let c14 := a5 * b9 + a6 * b8 + a7 * b7 + a8 * b6 + a9 * b5
-  let c15 := a6 * b9 + a7 * b8 + a8 * b7 + a9 * b6
-  let c16 := a7 * b9 + a8 * b8 + a9 * b7
-  let c17 := a8 * b9 + a9 * b8
-  let c18 := a9 * b9
-  let c11 := c11 + (c10 >>> 26)
-  let c12 := c12 + (c11 >>> 26)
-  let c13 := c13 + (c12 >>> 26)
-  let c14 := c14 + (c13 >>> 26)
-  let c15 := c15 + (c14 >>> 26)
-  let c16 := c16 + (c15 >>> 26)
-  let c17 := c17 + (c16 >>> 26)
-  let c18 := c18 + (c17 >>> 26)
-  let c19 := c18 >>> 26
-  carry (c0 + 608 * (c10 &&& mask26)) (c1 + 608 * (c11 &&& mask26)) (c2 + 608 * (c12 &&& mask26))
-    (c3 + 608 * (c13 &&& mask26)) (c4 + 608 * (c14 &&& mask26)) (c5 + 608 * (c15 &&& mask26))
-    (c6 + 608 * (c16 &&& mask26)) (c7 + 608 * (c17 &&& mask26)) (c8 + 608 * (c18 &&& mask26)) (c9 + 608 * c19)
+  let b1t := b1 * 19
+  let b2t := b2 * 19
+  let b3t := b3 * 19
+  let b4t := b4 * 19
+  -- column 0
+  let lo := a0 * b0
+  let hi := Fast.mulHi a0 b0
+  let p := a1 * b4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 b4t + Fast.bit (lo < p)
+  let p := a2 * b3t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 b3t + Fast.bit (lo < p)
+  let p := a3 * b2t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a3 b2t + Fast.bit (lo < p)
+  let p := a4 * b1t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a4 b1t + Fast.bit (lo < p)
+  let lo0 := lo
+  let hi0 := hi
+  -- column 1
+  let lo := a0 * b1
+  let hi := Fast.mulHi a0 b1
+  let p := a1 * b0
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 b0 + Fast.bit (lo < p)
+  let p := a2 * b4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 b4t + Fast.bit (lo < p)
+  let p := a3 * b3t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a3 b3t + Fast.bit (lo < p)
+  let p := a4 * b2t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a4 b2t + Fast.bit (lo < p)
+  let lo1 := lo
+  let hi1 := hi
+  -- column 2
+  let lo := a0 * b2
+  let hi := Fast.mulHi a0 b2
+  let p := a1 * b1
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 b1 + Fast.bit (lo < p)
+  let p := a2 * b0
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 b0 + Fast.bit (lo < p)
+  let p := a3 * b4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a3 b4t + Fast.bit (lo < p)
+  let p := a4 * b3t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a4 b3t + Fast.bit (lo < p)
+  let lo2 := lo
+  let hi2 := hi
+  -- column 3
+  let lo := a0 * b3
+  let hi := Fast.mulHi a0 b3
+  let p := a1 * b2
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 b2 + Fast.bit (lo < p)
+  let p := a2 * b1
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 b1 + Fast.bit (lo < p)
+  let p := a3 * b0
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a3 b0 + Fast.bit (lo < p)
+  let p := a4 * b4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a4 b4t + Fast.bit (lo < p)
+  let lo3 := lo
+  let hi3 := hi
+  -- column 4
+  let lo := a0 * b4
+  let hi := Fast.mulHi a0 b4
+  let p := a1 * b3
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 b3 + Fast.bit (lo < p)
+  let p := a2 * b2
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 b2 + Fast.bit (lo < p)
+  let p := a3 * b1
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a3 b1 + Fast.bit (lo < p)
+  let p := a4 * b0
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a4 b0 + Fast.bit (lo < p)
+  let lo4 := lo
+  let hi4 := hi
+  -- carry each column into the next: a column's sum is below 2^109, so what it passes on is below 2^58
+  let r0 := lo0 &&& mask51
+  let c := (lo0 >>> 51) ||| (hi0 <<< 13)
+  let lo1 := lo1 + c
+  let hi1 := hi1 + Fast.bit (lo1 < c)
+  let r1 := lo1 &&& mask51
+  let c := (lo1 >>> 51) ||| (hi1 <<< 13)
+  let lo2 := lo2 + c
+  let hi2 := hi2 + Fast.bit (lo2 < c)
+  let r2 := lo2 &&& mask51
+  let c := (lo2 >>> 51) ||| (hi2 <<< 13)
+  let lo3 := lo3 + c
+  let hi3 := hi3 + Fast.bit (lo3 < c)
+  let r3 := lo3 &&& mask51
+  let c := (lo3 >>> 51) ||| (hi3 <<< 13)
+  let lo4 := lo4 + c
+  let hi4 := hi4 + Fast.bit (lo4 < c)
+  let r4 := lo4 &&& mask51
+  -- and what passes the top, times 19
+  let c := (lo4 >>> 51) ||| (hi4 <<< 13)
+  let r0 := r0 + 19 * c
+  ⟨r0 &&& mask51, r1 + (r0 >>> 51), r2, r3, r4⟩
 
-/-- Squaring: the same column sums with the symmetric products doubled. -/
+/-- Squaring: the same columns, with the symmetric products counted once and doubled. -/
 def sq (a : Fe) : Fe :=
   let a0 := a.l0
   let a1 := a.l1
   let a2 := a.l2
   let a3 := a.l3
   let a4 := a.l4
-  let a5 := a.l5
-  let a6 := a.l6
-  let a7 := a.l7
-  let a8 := a.l8
-  let a9 := a.l9
-  let d0 := a0 * 2
   let d1 := a1 * 2
   let d2 := a2 * 2
   let d3 := a3 * 2
   let d4 := a4 * 2
-  let d5 := a5 * 2
-  let d6 := a6 * 2
-  let d7 := a7 * 2
-  let d8 := a8 * 2
-  let c0 := a0 * a0
-  let c1 := d0 * a1
-  let c2 := d0 * a2 + a1 * a1
-  let c3 := d0 * a3 + d1 * a2
-  let c4 := d0 * a4 + d1 * a3 + a2 * a2
-  let c5 := d0 * a5 + d1 * a4 + d2 * a3
-  let c6 := d0 * a6 + d1 * a5 + d2 * a4 + a3 * a3
-  let c7 := d0 * a7 + d1 * a6 + d2 * a5 + d3 * a4
-  let c8 := d0 * a8 + d1 * a7 + d2 * a6 + d3 * a5 + a4 * a4
-  let c9 := d0 * a9 + d1 * a8 + d2 * a7 + d3 * a6 + d4 * a5
-  let c10 := d1 * a9 + d2 * a8 + d3 * a7 + d4 * a6 + a5 * a5
-  let c11 := d2 * a9 + d3 * a8 + d4 * a7 + d5 * a6
-  let c12 := d3 * a9 + d4 * a8 + d5 * a7 + a6 * a6
-  let c13 := d4 * a9 + d5 * a8 + d6 * a7
-  let c14 := d5 * a9 + d6 * a8 + a7 * a7
-  let c15 := d6 * a9 + d7 * a8
-  let c16 := d7 * a9 + a8 * a8
-  let c17 := d8 * a9
-  let c18 := a9 * a9
-  let c11 := c11 + (c10 >>> 26)
-  let c12 := c12 + (c11 >>> 26)
-  let c13 := c13 + (c12 >>> 26)
-  let c14 := c14 + (c13 >>> 26)
-  let c15 := c15 + (c14 >>> 26)
-  let c16 := c16 + (c15 >>> 26)
-  let c17 := c17 + (c16 >>> 26)
-  let c18 := c18 + (c17 >>> 26)
-  let c19 := c18 >>> 26
-  carry (c0 + 608 * (c10 &&& mask26)) (c1 + 608 * (c11 &&& mask26)) (c2 + 608 * (c12 &&& mask26))
-    (c3 + 608 * (c13 &&& mask26)) (c4 + 608 * (c14 &&& mask26)) (c5 + 608 * (c15 &&& mask26))
-    (c6 + 608 * (c16 &&& mask26)) (c7 + 608 * (c17 &&& mask26)) (c8 + 608 * (c18 &&& mask26)) (c9 + 608 * c19)
+  let a1t := a1 * 19
+  let a2t := a2 * 19
+  let a3t := a3 * 19
+  let a4t := a4 * 19
+  let d1t := a1 * 38
+  let d2t := a2 * 38
+  let d3t := a3 * 38
+  let d4t := a4 * 38
+  -- column 0
+  let lo := a0 * a0
+  let hi := Fast.mulHi a0 a0
+  let p := a1 * d4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 d4t + Fast.bit (lo < p)
+  let p := a2 * d3t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 d3t + Fast.bit (lo < p)
+  let lo0 := lo
+  let hi0 := hi
+  -- column 1
+  let lo := a0 * d1
+  let hi := Fast.mulHi a0 d1
+  let p := a2 * d4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 d4t + Fast.bit (lo < p)
+  let p := a3 * a3t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a3 a3t + Fast.bit (lo < p)
+  let lo1 := lo
+  let hi1 := hi
+  -- column 2
+  let lo := a0 * d2
+  let hi := Fast.mulHi a0 d2
+  let p := a1 * a1
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 a1 + Fast.bit (lo < p)
+  let p := a3 * d4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a3 d4t + Fast.bit (lo < p)
+  let lo2 := lo
+  let hi2 := hi
+  -- column 3
+  let lo := a0 * d3
+  let hi := Fast.mulHi a0 d3
+  let p := a1 * d2
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 d2 + Fast.bit (lo < p)
+  let p := a4 * a4t
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a4 a4t + Fast.bit (lo < p)
+  let lo3 := lo
+  let hi3 := hi
+  -- column 4
+  let lo := a0 * d4
+  let hi := Fast.mulHi a0 d4
+  let p := a1 * d3
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a1 d3 + Fast.bit (lo < p)
+  let p := a2 * a2
+  let lo := lo + p
+  let hi := hi + Fast.mulHi a2 a2 + Fast.bit (lo < p)
+  let lo4 := lo
+  let hi4 := hi
+  -- carry each column into the next: a column's sum is below 2^109, so what it passes on is below 2^58
+  let r0 := lo0 &&& mask51
+  let c := (lo0 >>> 51) ||| (hi0 <<< 13)
+  let lo1 := lo1 + c
+  let hi1 := hi1 + Fast.bit (lo1 < c)
+  let r1 := lo1 &&& mask51
+  let c := (lo1 >>> 51) ||| (hi1 <<< 13)
+  let lo2 := lo2 + c
+  let hi2 := hi2 + Fast.bit (lo2 < c)
+  let r2 := lo2 &&& mask51
+  let c := (lo2 >>> 51) ||| (hi2 <<< 13)
+  let lo3 := lo3 + c
+  let hi3 := hi3 + Fast.bit (lo3 < c)
+  let r3 := lo3 &&& mask51
+  let c := (lo3 >>> 51) ||| (hi3 <<< 13)
+  let lo4 := lo4 + c
+  let hi4 := hi4 + Fast.bit (lo4 < c)
+  let r4 := lo4 &&& mask51
+  -- and what passes the top, times 19
+  let c := (lo4 >>> 51) ||| (hi4 <<< 13)
+  let r0 := r0 + 19 * c
+  ⟨r0 &&& mask51, r1 + (r0 >>> 51), r2, r3, r4⟩
 
 /-- `a^(2^n)`. -/
 def sqn (a : Fe) (n : Nat) : Fe := Id.run do
@@ -219,57 +322,42 @@ def fromBytes (b : ByteArray) : Fe :=
   let w1 := Fast.le64 b 8
   let w2 := Fast.le64 b 16
   let w3 := Fast.le64 b 24 &&& 0x7fffffffffffffff
-  ⟨w0 &&& mask26,
-   (w0 >>> 26) &&& mask26,
-   ((w0 >>> 52) ||| (w1 <<< 12)) &&& mask26,
-   (w1 >>> 14) &&& mask26,
-   ((w1 >>> 40) ||| (w2 <<< 24)) &&& mask26,
-   (w2 >>> 2) &&& mask26,
-   (w2 >>> 28) &&& mask26,
-   ((w2 >>> 54) ||| (w3 <<< 10)) &&& mask26,
-   (w3 >>> 16) &&& mask26,
-   (w3 >>> 42) &&& mask26⟩
+  ⟨w0 &&& mask51,
+   ((w0 >>> 51) ||| (w1 <<< 13)) &&& mask51,
+   ((w1 >>> 38) ||| (w2 <<< 26)) &&& mask51,
+   ((w2 >>> 25) ||| (w3 <<< 39)) &&& mask51,
+   w3 >>> 12⟩
 
-/-- One pass of carries from the lowest limb up: every limb but the top one below 2^26. -/
+/-- One pass of carries from the lowest limb up: every limb but the top one below 2^51. -/
 def chain (a : Fe) : Fe :=
-  let l1 := a.l1 + (a.l0 >>> 26)
-  let l2 := a.l2 + (l1 >>> 26)
-  let l3 := a.l3 + (l2 >>> 26)
-  let l4 := a.l4 + (l3 >>> 26)
-  let l5 := a.l5 + (l4 >>> 26)
-  let l6 := a.l6 + (l5 >>> 26)
-  let l7 := a.l7 + (l6 >>> 26)
-  let l8 := a.l8 + (l7 >>> 26)
-  let l9 := a.l9 + (l8 >>> 26)
-  ⟨a.l0 &&& mask26, l1 &&& mask26, l2 &&& mask26, l3 &&& mask26, l4 &&& mask26, l5 &&& mask26, l6 &&& mask26, l7 &&& mask26, l8 &&& mask26, l9⟩
+  let l1 := a.l1 + (a.l0 >>> 51)
+  let l2 := a.l2 + (l1 >>> 51)
+  let l3 := a.l3 + (l2 >>> 51)
+  let l4 := a.l4 + (l3 >>> 51)
+  ⟨a.l0 &&& mask51, l1 &&& mask51, l2 &&& mask51, l3 &&& mask51, l4⟩
 
-/-- The same number fully reduced modulo p: each limb below 2^26, the top one below 2^21. -/
+/-- The same number fully reduced modulo p: each limb below 2^51. -/
 def reduced (a : Fe) : Fe :=
   let s := chain a
   -- bits 255 and up wrap around times 19
-  let top := s.l9 >>> 21
-  let s := chain { s with l0 := s.l0 + 19 * top, l9 := s.l9 &&& 0x1fffff }
+  let top := s.l4 >>> 51
+  let s := chain { s with l0 := s.l0 + 19 * top, l4 := s.l4 &&& mask51 }
   -- now the value is below 2p; q = 1 exactly when it is at least p
-  let q := (s.l0 + 19) >>> 26
-  let q := (s.l1 + q) >>> 26
-  let q := (s.l2 + q) >>> 26
-  let q := (s.l3 + q) >>> 26
-  let q := (s.l4 + q) >>> 26
-  let q := (s.l5 + q) >>> 26
-  let q := (s.l6 + q) >>> 26
-  let q := (s.l7 + q) >>> 26
-  let q := (s.l8 + q) >>> 26
-  let q := (s.l9 + q) >>> 21
+  let q := (s.l0 + 19) >>> 51
+  let q := (s.l1 + q) >>> 51
+  let q := (s.l2 + q) >>> 51
+  let q := (s.l3 + q) >>> 51
+  let q := (s.l4 + q) >>> 51
   let s := chain { s with l0 := s.l0 + 19 * q }
-  { s with l9 := s.l9 &&& 0x1fffff }
+  { s with l4 := s.l4 &&& mask51 }
 
-/-- A reduced number as 32 little-endian bytes (ten times 26 bits, packed into four words), with `sign`
+/-- A reduced number as 32 little-endian bytes (five times 51 bits, packed into four words), with `sign`
 as the top bit. -/
 def pack (a : Fe) (sign : UInt64) : ByteArray :=
-  let w0 := a.l0 ||| (a.l1 <<< 26) ||| (a.l2 <<< 52)
-  let w1 := (a.l2 >>> 12) ||| (a.l3 <<< 14) ||| (a.l4 <<< 40)
-  let w2 := (a.l4 >>> 24) ||| (a.l5 <<< 2) ||| (a.l6 <<< 28) ||| (a.l7 <<< 54)
-  let w3 := (a.l7 >>> 10) ||| (a.l8 <<< 16) ||| (a.l9 <<< 42) ||| (sign <<< 63)
+  let w0 := a.l0 ||| (a.l1 <<< 51)
+  let w1 := (a.l1 >>> 13) ||| (a.l2 <<< 38)
+  let w2 := (a.l2 >>> 26) ||| (a.l3 <<< 25)
+  let w3 := (a.l3 >>> 39) ||| (a.l4 <<< 12) ||| (sign <<< 63)
   Fast.push64 (Fast.push64 (Fast.push64 (Fast.push64 (ByteArray.emptyWithCapacity 32) w0) w1) w2) w3
 
 /-- The canonical 32-byte little-endian encoding (fully reduced modulo p). -/
@@ -277,7 +365,7 @@ def toBytes (a : Fe) : ByteArray := pack (reduced a) 0
 
 def isZero (a : Fe) : Bool :=
   let r := reduced a
-  r.l0 ||| r.l1 ||| r.l2 ||| r.l3 ||| r.l4 ||| r.l5 ||| r.l6 ||| r.l7 ||| r.l8 ||| r.l9 == 0
+  r.l0 ||| r.l1 ||| r.l2 ||| r.l3 ||| r.l4 == 0
 
 def eq (a b : Fe) : Bool := isZero (sub a b)
 

@@ -223,4 +223,47 @@ def load (file : ByteArray) : String × Array (Array UInt64) := Id.run do
     return (s!"has {n - at_} bytes after its last block", Array.emptyWithCapacity 0)
   return ("", out)
 
+/-- The slots a snapshot's status cache holds, each with its root flag (0 or 1), in the file's order; what
+`parse` reads, walked the same way. Empty if the file is not one (`parse` says why). -/
+def slotsIn (file : ByteArray) : Array (UInt64 × UInt64) := Id.run do
+  let n := file.size.toUInt64
+  if n < 8 then
+    return Array.emptyWithCapacity 0
+  let slots := Wire.u64 file 0
+  if slots > n / 17 then
+    return Array.emptyWithCapacity 0
+  let mut at_ : UInt64 := 8
+  let mut out : Array (UInt64 × UInt64) := Array.emptyWithCapacity slots.toNat
+  for _ in [0:slots.toNat] do
+    if at_ + 17 > n then
+      return Array.emptyWithCapacity 0
+    out := out.push (Wire.u64 file at_.toNat, Wire.u8 file (at_ + 8).toNat)
+    let hashes := Wire.u64 file (at_ + 9).toNat
+    at_ := at_ + 17
+    if hashes > n / 48 then
+      return Array.emptyWithCapacity 0
+    for _ in [0:hashes.toNat] do
+      if at_ + 48 > n then
+        return Array.emptyWithCapacity 0
+      let entries := Wire.u64 file (at_ + 40).toNat
+      at_ := at_ + 48
+      if entries > n / 24 then
+        return Array.emptyWithCapacity 0
+      for _ in [0:entries.toNat] do
+        if at_ + 24 > n then
+          return Array.emptyWithCapacity 0
+        let result := Wire.u32 file (at_ + 20).toNat
+        let next := at_ + 24
+        if result == 0 then
+          at_ := next
+        else if result == 1 then
+          match errorEnd file next.toNat with
+          | none => return Array.emptyWithCapacity 0
+          | some e => at_ := e.toUInt64
+        else
+          return Array.emptyWithCapacity 0
+  if at_ != n then
+    return Array.emptyWithCapacity 0
+  return out
+
 end StatusCache
