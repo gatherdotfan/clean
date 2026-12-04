@@ -2,7 +2,7 @@ import FollowTile
 
 /-! A follow tile saves each block it verifies in the spool (`--spool DIR`, `Follow.finish`) for
 `leansol replay --live` to execute. When there is room on the disk but the file still cannot be written (a
-permission, an I/O error, a full inode table, here a directory in the way of the temporary file), the block
+permission, an I/O error, a full inode table, here a directory where the block goes), the block
 is not saved; the node must not count that as if it were, nor say nothing.
 
 The block is a real one of mainnet (`tests/blocks/mainnet-474319150.block`, its leader and 320 data
@@ -18,10 +18,10 @@ def main : IO Unit := do
   let slot := (Shred.parse (shreds[0]!)).slot
   let m ← Ipc.Metrics.create
   let seen ← Sys.mmapShared 65536
-  -- a spool on a disk with room, where the block's temporary file cannot be made
+  -- a spool on a disk with room, where the block's file cannot be put (whatever its temporary file is called)
   let spool := s!"build/tests/spool_unwritable-{← Sys.getpid}"
   Sys.mkdir spool
-  Sys.mkdir s!"{spool}/{slot}.block.tmp"
+  Sys.mkdir s!"{spool}/{slot}.block"
   let s : Follow.Slot := ⟨slot, leader, shreds, shreds.size.toUInt64, shreds.size - 1, Array.emptyWithCapacity 0,
     false, false, true, true, true, 0, 0, Block.Progress.none, 0, 0⟩
   let after ← Follow.finish m seen spool 0 s ByteArray.empty
