@@ -259,6 +259,14 @@ def receiptOf (b : ByteArray) (bank : Bank.Bank) : Bank.Receipt := Id.run do
   return ⟨String.fromUTF8! error, Wire.u8 b 0 == 1, fee, units, limit, loaded, Array.emptyWithCapacity 0, ByteArray.empty,
     { bank with accounts := accounts }, "", Array.emptyWithCapacity 0⟩
 
+/-- An answer followed by how long the worker took over the transaction, from its message to the answer
+(microseconds): `receiptOf` reads nothing past the accounts. -/
+def withTook (b : ByteArray) (us : UInt64) : ByteArray := Wire.putU64 b us
+
+/-- How long the worker took, by an answer (`withTook`; 0 if it does not say). -/
+def tookOf (b : ByteArray) : UInt64 :=
+  if b.size >= 45 then Wire.u64 b (b.size - 8) else 0
+
 /-- `m` with no program registered (their machine code given back first). -/
 def forgetPrograms (m0 : Sbpf.Machine) : Sbpf.Machine :=
   let m := m0.trim 0 0
@@ -628,6 +636,7 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
     match got with
     | none => pure ()
     | some m =>
+      let began ← Sys.nowUs
       let b := m.data
       let kind := Wire.u8 b 0
       if kind == 1 then
@@ -690,7 +699,10 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
           let bank : Bank.Bank := (⟨machine, accounts, blockhash, machine.lamportsPerSignature⟩ : Bank.Bank).withPrograms again true
           let receipt := bank.process tx false
           machine := { receipt.bank.machine with clock := machine.clock }
-          send hear (answer receipt accounts)
+          -- (with how long it took, from the message to the answer: `tookOf`)
+          let reply := answer receipt accounts
+          let ran ← Sys.nowUs
+          send hear (withTook reply (if ran >= began then ran - began else 0))
           let done ← Sys.nowUs
           usage := usage.add receipt.frames machine (1000 * (done - started))
           if done - written >= 30000000 then

@@ -276,6 +276,46 @@ def nowUs : IO UInt64 := do
   let nsec ← Mem.load64 (p + 32)
   return sec * 1000000 + nsec / 1000
 
+/-- Major page faults of this process so far (`getrusage`'s `ru_majflt`): touches of a mapped file, or of
+memory paged out, that had to wait for the disk. 0 if it cannot be told. -/
+def majorFaults : IO UInt64 := do
+  let ru := scratch 144
+  let p := Unsafe.addr ru
+  let r ← syscall 98 0 (p + 24) 0 0 0 0
+  if isErr r then
+    return 0
+  -- struct rusage: ru_utime and ru_stime (16 bytes each), then 14 longs, ru_majflt the 6th (at 72)
+  Mem.load64 (p + 24 + 72)
+
+/-- The major page faults of process `pid` so far, from `/proc/PID/stat`: its 12th field, the 10th after the
+closing parenthesis of the process's name (which may itself hold spaces and parentheses, so the last one
+counts). 0 if it cannot be read. -/
+def majorFaultsOf (pid : UInt64) : IO UInt64 := do
+  let b ← readFile s!"/proc/{pid}/stat" 1024
+  let mut last := b.size
+  let mut k := 0
+  for x in b do
+    if x == 41 then
+      last := k
+    k := k + 1
+  if last == b.size then
+    return 0
+  -- (" S ppid pgrp session tty tpgid flags minflt cminflt majflt ...": each space starts the next field)
+  let mut field := 0
+  let mut value : UInt64 := 0
+  k := 0
+  for x in b do
+    if k > last then
+      if x == 32 then
+        if field == 10 then
+          return value
+        field := field + 1
+        value := 0
+      else if field == 10 && x >= 48 && x <= 57 then
+        value := value * 10 + (x - 48).toUInt64
+    k := k + 1
+  return 0
+
 /-- Milliseconds on a clock that only moves forward (for measuring how long something took). -/
 def monoMs : IO UInt64 := do
   return (← nowUs) / 1000

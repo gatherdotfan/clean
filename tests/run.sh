@@ -14,7 +14,7 @@ ORACLE=0
 [ "${1:-}" = "--oracle" ] && ORACLE=1
 # Tests that use raw syscalls only exist as machine code: the official
 # interpreter has no implementation of the leanc_* intrinsics.
-NATIVE_ONLY="ipc panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals free_space read_file"
+NATIVE_ONLY="ipc panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals free_space read_file fetch_deadline"
 # Code in which leanc must prove every runtime check away (the compile fails otherwise).
 PROVEN="--proven Voter. --proven VoteGuard. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
 mkdir -p build/tests
@@ -24,7 +24,7 @@ fail=0
 for src in tests/*.lean; do
   name=$(basename "$src" .lean)
   bin=build/tests/$name
-  if ! $LEANC $PROVEN -I rt -I lib -o "$bin" "$src" 2> build/tests/$name.err; then
+  if ! $LEANC $PROVEN -I rt -I lib -I client -o "$bin" "$src" 2> build/tests/$name.err; then
     echo "FAIL  $name (does not compile)"; cat build/tests/$name.err; fail=$((fail + 1)); continue
   fi
   "$bin" > build/tests/$name.out 2> build/tests/$name.stderr
