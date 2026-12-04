@@ -29,6 +29,18 @@ def allocatedMost : UInt64 := 50000000
 /-- the bytes of entries in one block (Agave's own budget, which keeps it well within its shreds) -/
 def entryBytesMost : UInt64 := 10485760
 
+/-- The last slot this node led, from its record (`STATE/replay/led.bin`: the slot, 8 bytes, on disk before
+the slot's first shred goes), as `Sys.readFileOrWhy` read it (asked for 9 bytes): `why` is why it could not
+be read (0 if it was), `file` its bytes. Only no file at all (ENOENT, 2) means no slot was led: 0. Anything
+else is an error, never 0, as a node that does not know the last slot it led could lead it again, two
+blocks for one slot: a file that cannot be read (a directory, no permission, an I/O error), or one that is
+not 8 bytes long. Returns what is wrong ("" if nothing) and the slot. -/
+def ledOf (why : UInt64) (file : ByteArray) : String × UInt64 :=
+  if why == 2 then ("", 0)
+  else if why != 0 then (s!"cannot be read (errno {why})", 0)
+  else if file.size != 8 then (s!"holds {if file.size > 8 then "more than 8" else toString file.size} bytes, not the 8 of a slot", 0)
+  else ("", Wire.u64 file 0)
+
 /-- A transaction that may go in a block as far as its own bytes say: the size its kind allows, encoded
 exactly as it would be written back (no long forms of a length, nothing after it), 1 to 12 signatures,
 one per signer and all valid, the header consistent, at most 64 instructions of at most 255 accounts

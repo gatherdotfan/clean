@@ -1,0 +1,6 @@
+no record: leads after slot 0
+the record, as the executor writes it: leads after slot 475632540
+a directory where the record goes: REFUSES: cannot be read (errno 21)
+an empty file: REFUSES: holds 0 bytes, not the 8 of a slot
+9 bytes: REFUSES: holds more than 8 bytes, not the 8 of a slot
+a path through a file (ENOTDIR): REFUSES: cannot be read (errno 20)

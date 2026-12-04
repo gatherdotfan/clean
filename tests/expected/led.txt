@@ -1,0 +1,10 @@
+no file (ENOENT): leads after slot 0
+the record: leads after slot 475632540
+a directory (EISDIR): REFUSES: cannot be read (errno 21)
+no permission (EACCES): REFUSES: cannot be read (errno 13)
+an I/O error (EIO): REFUSES: cannot be read (errno 5)
+too many files open (EMFILE): REFUSES: cannot be read (errno 24)
+a path through a file (ENOTDIR): REFUSES: cannot be read (errno 20)
+an empty file: REFUSES: holds 0 bytes, not the 8 of a slot
+cut short: REFUSES: holds 7 bytes, not the 8 of a slot
+longer than a slot: REFUSES: holds more than 8 bytes, not the 8 of a slot
