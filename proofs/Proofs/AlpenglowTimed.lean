@@ -39,8 +39,9 @@ block the leader sent at `u` reaches every correct node by `max u GST + Δ`.
 * it votes to notarize only a block it holds;
 * it votes to skip a slot only in `trySkipWindow` (Algorithm 1): when a timeout of a slot of the window
   fires before it voted in that slot, or on `SafeToSkip` or `SafeToNotar` of a slot of the window
-  (Definition 16). `SafeToNotar` is issued only after the node voted in the slot (not to notarize the
-  block), and here that vote is strictly before the event;
+  (Definition 16). `SafeToNotar` is issued only after the node voted in the slot, not to notarize the
+  block. Here that vote is one to notarize another block (by the event): when it is a skip instead, that
+  skip of the window had a reason of its own, by then, and the rule asks for that one;
 * a notar-fallback vote follows a vote in the slot that was not for the block (`SafeToNotar`);
 * `tryFinal` (Algorithm 2): holding a notarization certificate for a block it voted for, with no skip or
   fallback vote of its own in the slot, it votes to finalize the slot;
@@ -124,10 +125,11 @@ def TO (Δt Δb : Nat) (v : N) (k T : Nat) : Prop :=
 def SkipEv (v : N) (u k : Nat) : Prop :=
   ∀ h0, V.toLive.Seen v u 2 (fun x => x = .skip k ∨ ∃ h, h ≠ h0 ∧ x = .notar k h)
 
-/-- `SafeToNotar(k, h)` at `u` (Definition 16): `v` voted in slot `k` before, not to notarize `h`, and its
-Pool shows the stake for `h`. -/
+/-- `SafeToNotar(k, h)` at `u` (Definition 16): `v` voted by `u` to notarize another block of slot `k`, and
+its Pool shows the stake for `h`. (Definition 16 also allows a skip as the vote in the slot; a skip of the
+window has a reason of its own, which `THonest.skip` asks for instead.) -/
 def NotarEv (v : N) (u k : Nat) (h : H) : Prop :=
-  (∃ x u', (x, u') ∈ X.votes v ∧ u' < u ∧ x.initial = true ∧ x.slot = k ∧ x ≠ .notar k h) ∧
+  (∃ h' u', h' ≠ h ∧ (Vote.notar k h', u') ∈ X.votes v ∧ u' ≤ u) ∧
     (V.toLive.Seen v u 2 (· = .notar k h) ∨
       (V.toLive.Seen v u 3 (fun x => x = .notar k h ∨ x = .skip k) ∧ V.toLive.Seen v u 1 (· = .notar k h)))
 
@@ -381,7 +383,7 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
     obtain ⟨k', hk', hwhy⟩ := (hH v hv cv).skip k u0 hx
     rw [hk] at hk'
     obtain ⟨j, rfl⟩ : ∃ j, k' = s + j := ⟨k' - s, by have := win_le k' hk'; omega⟩
-    rcases hwhy with ⟨T, hTO, hTu, hnv⟩ | hse | ⟨h, ⟨x, u', hx', hu', hi, hsl, hne⟩, hst⟩
+    rcases hwhy with ⟨T, hTO, hTu, hnv⟩ | hse | ⟨h, ⟨h', u', hne, hx', _⟩, hst⟩
     · -- a timeout: the node voted in the slot before it fired
       have hl := late v hv cv j T hk' hTO
       obtain ⟨u1, hu1, hx1⟩ := votes_by u0 hM j hk' (by omega) v hv cv
@@ -392,7 +394,7 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
       · have := hM n' hn' cn' _ u' hk' hx'
         omega
       · exact hne (only n' hn' cn' _ h u' hk' hx')
-    · -- `SafeToNotar`: the stake makes `h` the leader's block, and the node's earlier vote a skip
+    · -- `SafeToNotar`: the stake makes `h` the leader's block, but the node voted for another block
       have hb1 : X.Backed u0 1 (· = Vote.notar (s + j) h) := by
         rcases hst with h2 | ⟨_, h1⟩
         · exact backed_le (by decide) (seen_backed hF h2)
@@ -400,10 +402,7 @@ theorem theorem2 (hA : X.A1) (hC : X.Correct) (hF : V.toLive.Fair) (hT : V.TFair
       obtain ⟨n', hn', cn', y, u2, hy, _, rfl⟩ := X.someone hA hb1 (by decide)
       have e := only n' hn' cn' _ h u2 hk' hy
       subst e
-      rcases Net.initial_cases hi hsl with ⟨h', rfl⟩ | rfl
-      · exact hne (by rw [only v hv cv _ h' u' hk' hx'])
-      · have := hM v hv cv _ u' hk' hx'
-        omega
+      exact hne (only v hv cv _ h' u' hk' hx')
   -- so each correct node votes to notarize each block of the window
   have voted : ∀ j, X.wstart (s + j) = s → ∀ v ∈ X.nodes, X.correct v = true →
       ∃ u, (Vote.notar (s + j) (V.blk (s + j)), u) ∈ X.votes v := by

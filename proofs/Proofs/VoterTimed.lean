@@ -1,5 +1,6 @@
 import Proofs.AlpenglowTimed
 import Proofs.VoterNetLive
+import Proofs.VoterLiveFinal
 
 /-!
 # `Voter` in the timed model: the rules of `THonest` its code keeps
@@ -95,6 +96,144 @@ theorem Run.act_ok (R : Run) (hids : R.Ids) {i : Nat} {a : Act} (ha : a ∈ (R.s
     have : y.1 ∈ L.map Prod.fst := List.mem_map.mpr ⟨y, (hp y hy).1, rfl⟩
     rw [hL] at this; exact this
   · rw [R.pre_take hle] at hok; exact hok
+
+/-! ## Where each act was first cast -/
+
+section
+variable {R : Run}
+
+theorem Run.step_acts (hids : R.Ids) (j : Nat) :
+    ∃ l, (R.st (j + 1)).acts.toList = (R.st j).acts.toList ++ l ∧
+      NewOk R.r0 (R.sn (j + 1)) ((R.ev j).ctx (R.st j)) (R.st j).acts.toList l := by
+  have h := votes_refine R.r0 R.T R.now (R.pre j) (R.ev j) (fun x hx => by
+    rcases List.mem_append.mp hx with hx | hx
+    · obtain ⟨k, _, rfl⟩ := List.mem_map.mp hx; exact hids k
+    · rw [List.mem_singleton.mp hx]; exact hids j)
+  have e1 : R.sn (j + 1) = seenOf (R.pre j ++ [R.ev j]) := by rw [Run.sn, Run.pre_succ]
+  rw [Run.st_succ, e1]
+  exact h
+
+/-- The acts only grow, by appending. -/
+theorem Run.acts_prefix (hids : R.Ids) {i i' : Nat} (h : i ≤ i') :
+    (R.st i).acts.toList <+: (R.st i').acts.toList := by
+  induction i' with
+  | zero =>
+    have : i = 0 := by omega
+    subst this; exact List.prefix_refl _
+  | succ i' ih =>
+    rcases Nat.eq_or_lt_of_le h with e | e
+    · rw [e]; exact List.prefix_refl _
+    · obtain ⟨l, el, _⟩ := Run.step_acts hids i'
+      rw [el]; exact (ih (by omega)).trans (List.prefix_append _ _)
+
+theorem newOk_get {r0 : Block} {sn : Seen} {c : Ctx} {base L : List Act} (h : NewOk r0 sn c base L) :
+    ∀ l1 a l2, L = l1 ++ a :: l2 → VoteOk r0 sn c (base ++ l1) a := by
+  induction h with
+  | nil => intro l1 a l2 e; simp at e
+  | push l a' _ hok ih =>
+    intro l1 a l2 e
+    rcases List.eq_nil_or_concat l2 with rfl | ⟨l2', z, rfl⟩
+    · obtain ⟨e1, e2⟩ := List.append_inj' e rfl
+      simp only [List.cons.injEq, and_true] at e2
+      subst e1; subst e2; exact hok
+    · have e' : l ++ [a'] = (l1 ++ a :: l2') ++ [z] := by rw [e]; simp
+      exact ih l1 a l2' (List.append_inj' e' rfl).1
+
+theorem first_split {α : Type} {a : α} : ∀ {L : List α}, a ∈ L → ∃ l1 l2, L = l1 ++ a :: l2 ∧ a ∉ l1
+  | [], h => absurd h List.not_mem_nil
+  | b :: L, h => by
+    classical
+    by_cases e : b = a
+    · subst e; exact ⟨[], L, rfl, List.not_mem_nil⟩
+    · have : a ∈ L := by
+        rcases List.mem_cons.mp h with h | h
+        · exact absurd h.symm e
+        · exact h
+      obtain ⟨l1, l2, el, hn⟩ := first_split this
+      refine ⟨b :: l1, l2, by rw [el]; rfl, ?_⟩
+      intro hm
+      rcases List.mem_cons.mp hm with h' | h'
+      · exact e h'.symm
+      · exact hn h'
+
+/-- Where an act was first cast: at `start`, or in event `j` before `i`, after the acts `pre`, meeting its
+guard there. -/
+theorem Run.act_src (hids : R.Ids) {i : Nat} {a : Act} (ha : a ∈ (R.st i).acts.toList) :
+    ∃ pre, pre ++ [a] <+: (R.st i).acts.toList ∧ a ∉ pre ∧
+      (VoteOk R.r0 Seen.none ⟨none, [], [], 0⟩ pre a ∨
+        ∃ j, j < i ∧ (R.st j).acts.toList <+: pre ∧ pre ++ [a] <+: (R.st (j + 1)).acts.toList ∧
+          VoteOk R.r0 (R.sn (j + 1)) ((R.ev j).ctx (R.st j)) pre a) := by
+  induction i with
+  | zero =>
+    obtain ⟨l1, l2, e, hn⟩ := first_split ha
+    have e' : (start R.r0 R.T R.now).acts.toList = l1 ++ a :: l2 := e
+    have hok := newOk_get (votes_refine_start R.r0 R.T R.now) l1 a l2 e'
+    exact ⟨l1, ⟨l2, by rw [e]; simp⟩, hn, Or.inl (by simpa using hok)⟩
+  | succ i ih =>
+    obtain ⟨l, el, nl⟩ := Run.step_acts hids i
+    by_cases hin : a ∈ (R.st i).acts.toList
+    · obtain ⟨pre, hp, hn, hsrc⟩ := ih hin
+      have hpi : (R.st i).acts.toList <+: (R.st (i + 1)).acts.toList := by
+        rw [el]; exact List.prefix_append _ _
+      refine ⟨pre, hp.trans hpi, hn, ?_⟩
+      rcases hsrc with h0 | ⟨j, hj, h1, h2, h3⟩
+      · exact Or.inl h0
+      · exact Or.inr ⟨j, by omega, h1, h2, h3⟩
+    · rw [el] at ha
+      have hal : a ∈ l := by
+        rcases List.mem_append.mp ha with h | h
+        · exact absurd h hin
+        · exact h
+      obtain ⟨l1, l2, e, hn⟩ := first_split hal
+      refine ⟨(R.st i).acts.toList ++ l1, ⟨l2, by rw [el, e]; simp⟩, ?_,
+        Or.inr ⟨i, by omega, List.prefix_append _ _, ⟨l2, by rw [el, e]; simp⟩, newOk_get nl l1 a l2 e⟩⟩
+      intro hm
+      rcases List.mem_append.mp hm with h | h
+      · exact hin h
+      · exact hn h
+
+/-- A stake report the rules were told came in a `weigh` event before. -/
+theorem Run.rep_src (R : Run) {i : Nat} {rep : Report} (h : rep ∈ (R.sn i).reports) :
+    ∃ j < i, ∃ x notar skip total, R.ev j = .weigh x notar skip total ∧ rep = ⟨x, notar.toList, skip, total⟩ := by
+  induction i with
+  | zero => simp [Run.sn, Run.pre, seenOf, Seen.none] at h
+  | succ i ih =>
+    rw [Run.sn_succ] at h
+    cases hev : R.ev i with
+    | weigh x notar skip total =>
+      rw [hev] at h
+      simp only [Seen.add, List.mem_cons] at h
+      rcases h with h | h
+      · exact ⟨i, by omega, x, notar, skip, total, hev, h⟩
+      · obtain ⟨j, hj, r⟩ := ih h; exact ⟨j, by omega, r⟩
+    | block => rw [hev] at h; obtain ⟨j, hj, r⟩ := ih h; exact ⟨j, by omega, r⟩
+    | certificate => rw [hev] at h; obtain ⟨j, hj, r⟩ := ih h; exact ⟨j, by omega, r⟩
+    | stall => rw [hev] at h; obtain ⟨j, hj, r⟩ := ih h; exact ⟨j, by omega, r⟩
+    | tick => rw [hev] at h; obtain ⟨j, hj, r⟩ := ih h; exact ⟨j, by omega, r⟩
+
+/-- `Voter` skips only slots after the block it started from. -/
+theorem Run.skip_above (hids : R.Ids) (h1 : 1 ≤ R.r0.slot.toNat) {i : Nat} {a : Act}
+    (ha : a ∈ (R.st i).acts.toList) (hk : a.kind = 3) : R.r0.slot.toNat < a.slot.toNat := by
+  obtain ⟨evs, e⟩ := Voter.Model.voter_runs_model ⟨4, 0, 0⟩ rfl R.r0 R.T R.now (R.pre i) h1
+    (fun x hx => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hx; exact hids k)
+  have hab := Alpenglow.above_grow (Alpenglow.grow_run (⟨4, 0, 0⟩ : Alpenglow.Params) _ evs)
+    (Voter.Safety.above_initAt R.r0.slot)
+  have hm : Alpenglow.Vote.skip a.slot.toNat ∈
+      (Alpenglow.run ⟨4, 0, 0⟩ (Voter.Model.initAt R.r0.slot) evs).sent := by
+    rw [e]
+    exact List.mem_filterMap.mpr ⟨a, ha, by simp [Voter.Model.conv, hk]⟩
+  exact hab.2 _ hm rfl
+
+/-- No skip at `start`: it has no deadline passed and no report. -/
+theorem skip_start {r0 : Block} {pre : List Act} {a : Act} (h : VoteOk r0 Seen.none ⟨none, [], [], 0⟩ pre a)
+    (hk : a.kind = 3) : False := by
+  obtain ⟨_, hw⟩ := h.skip hk
+  rcases hw with ⟨now, hc, _⟩ | ⟨s, _, ⟨b, _, ⟨⟨rep, hrep, _⟩, _⟩⟩ | ⟨⟨rep, hrep, _⟩, _⟩⟩
+  · cases hc
+  · simp [Seen.none] at hrep
+  · simp [Seen.none] at hrep
+
+end
 
 /-! ## The rules -/
 
