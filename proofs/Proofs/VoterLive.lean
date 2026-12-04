@@ -51,7 +51,7 @@ theorem st_succ (i : Nat) : R.st (i + 1) = (R.ev i).apply (R.st i) := by
   simp only [st, pre_succ, run_append]; rfl
 
 theorem inv (hids : R.Ids) (i : Nat) : Inv R.r0 (R.sn i) (R.st i) :=
-  inv_run R.r0 Seen.none _ (R.pre i) (start_good R.r0 R.T R.now ⟨none, []⟩).1
+  inv_run R.r0 Seen.none _ (R.pre i) (start_good R.r0 R.T R.now ⟨none, [], [], 0⟩).1
     (fun e he => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp he; exact hids k)
 
 /-- From one point of the run to a later one: no vote taken back, no deadline lost but by the time or

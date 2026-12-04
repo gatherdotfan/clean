@@ -151,15 +151,19 @@ def Origin (r0 : Block) (sn : Seen) (w : UInt64) : Prop :=
 def Deadline (r0 : Block) (sn : Seen) (t : Timer) : Prop :=
   (∃ p, ReadyAt r0 sn t.ready p) ∧ first t.slot = first t.ready ∧ t.ready ≤ t.slot ∧ Origin r0 sn t.ready
 
-/-- The event a vote is cast in: the time, if it is a tick, and the votes cast before it. -/
+/-- The event a vote is cast in: the time, if it is a tick, and the votes cast, the deadlines set and the
+root, before it. -/
 structure Ctx where
   tick : Option UInt64
   acts0 : List Act
+  timers0 : List Timer
+  root0 : UInt64
 
 /-- A reason to skip the window that starts at `w`: a deadline of it has passed for a slot not voted in
 when the event began (`Timeout`), or a fallback vote is due in it (`SafeToNotar`, `SafeToSkip`). -/
 def Why (r0 : Block) (sn : Seen) (c : Ctx) (before : List Act) (w : UInt64) : Prop :=
-  (∃ now, c.tick = some now ∧ ∃ t, Deadline r0 sn t ∧ first t.slot = w ∧ t.at_ ≤ now ∧ ¬ Voted t.slot c.acts0) ∨
+  (∃ now, c.tick = some now ∧ ∃ t, Deadline r0 sn t ∧ first t.slot = w ∧ t.at_ ≤ now ∧ ¬ Voted t.slot c.acts0 ∧
+    t ∈ c.timers0 ∧ c.root0 < t.slot) ∨
   (∃ s, first s = w ∧ ((∃ b : Block, b.slot = s ∧ SafeNotar sn before b) ∨ SafeSkip sn before s))
 
 /-- `TRYNOTAR`'s guard on a vote to notarize `a`, given the votes cast `before` it. -/
@@ -1571,27 +1575,33 @@ theorem inv_block (st : State) (b p : Block) (now : UInt64) (h : Inv r0 sn st) (
     have g4 := inv_settle (c := c) _ b now g3.1
     exact good_trans g1 (good_trans g2 (good_trans g3 g4))
 
-theorem inv_tick (st : State) (now : UInt64) (h : Inv r0 sn st) (hc : c.tick = some now) (ha : c.acts0 = st.acts.toList) :
+theorem inv_tick (st : State) (now : UInt64) (h : Inv r0 sn st) (hc : c.tick = some now) (ha : c.acts0 = st.acts.toList)
+    (htm : c.timers0 = st.timers.toList) (hr0 : c.root0 = st.root) :
     Good r0 sn c st (st.tick now) := by
   rw [tick_eq]
   have hl := later_timers now st.timers.toList (Array.emptyWithCapacity st.timers.size)
   rw [Array.forIn_toList] at hl
   generalize forIn (m := Id) st.timers (Array.emptyWithCapacity st.timers.size) (laterStep now) = later at hl ⊢
-  refine forIn_mem (fun s => Good r0 sn c st s) _ _ _ ?_ (good_frame _ _ h rfl rfl rfl rfl rfl rfl (fun t ht => by
-    change t ∈ later.toList at ht
-    rw [hl] at ht; simp at ht; exact h.timers t (by simpa using ht.1)))
-  intro t ht s hs
-  show Good r0 sn c st (tickStep now t s).value
+  suffices H : Good r0 sn c st (forIn (m := Id) st.timers.toList { st with timers := later } (tickStep now)) ∧
+      (forIn (m := Id) st.timers.toList { st with timers := later } (tickStep now)).root = st.root by
+    exact H.1
+  refine forIn_mem (fun s => Good r0 sn c st s ∧ s.root = st.root) _ _ _ ?_
+    ⟨good_frame _ _ h rfl rfl rfl rfl rfl rfl (fun t ht => by
+      change t ∈ later.toList at ht
+      rw [hl] at ht; simp at ht; exact h.timers t (by simpa using ht.1)), rfl⟩
+  intro t ht s ⟨hs, hsr⟩
+  show Good r0 sn c st (tickStep now t s).value ∧ (tickStep now t s).value.root = st.root
   unfold tickStep
   split
   · rename_i hcond
     simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hcond
     obtain ⟨⟨hdue, hlt⟩, hna⟩ := hcond
-    refine good_trans hs (inv_skipWindow _ _ hs.1 (Or.inl ⟨now, hc, t, h.timers t ht, rfl, hdue, ?_⟩))
+    refine ⟨good_trans hs (inv_skipWindow _ _ hs.1 (Or.inl ⟨now, hc, t, h.timers t ht, rfl, hdue, ?_,
+      by rw [htm]; exact ht, by rw [hr0, ← hsr]; exact hlt⟩)), by show (s.skipWindow t.slot).root = st.root; rw [skipWindow_root, hsr]⟩
     rw [ha]
     intro hv
     exact hs.1.not_voted hlt hna (voted_mono hv (good_grows hs).1)
-  · exact hs
+  · exact ⟨hs, hsr⟩
 
 theorem inv_stall (st : State) (f : UInt64) (h : Inv r0 sn st) : Good r0 sn c st (st.stall f) := by
   unfold State.stall; split
@@ -1604,7 +1614,7 @@ end
 def Event.ctx (e : Event) (st : State) : Ctx :=
   ⟨match e with
     | .tick now => some now
-    | _ => none, st.acts.toList⟩
+    | _ => none, st.acts.toList, st.timers.toList, st.root⟩
 
 section
 variable {r0 : Block} {sn : Seen}
@@ -1615,7 +1625,7 @@ theorem inv_apply (st : State) (e : Event) (h : Inv r0 (sn.add e) st) : Good r0 
   | certificate k s id now => exact inv_certificate _ _ _ _ _ h (by simp [Seen.add])
   | weigh s notar skip total => exact inv_weigh _ _ _ _ _ h (by simp [Seen.add])
   | stall f => exact inv_stall _ _ h
-  | tick now => exact inv_tick _ _ h rfl rfl
+  | tick now => exact inv_tick _ _ h rfl rfl rfl rfl
 
 /-! ## More seen -/
 
@@ -1754,7 +1764,7 @@ theorem votes_refine (root : Block) (T now : UInt64) (es : List Event) (e : Even
     ∃ l, (e.apply st).acts.toList = st.acts.toList ++ l ∧
       NewOk root (seenOf (es ++ [e])) (e.ctx st) st.acts.toList l := by
   intro st
-  have h := inv_run root Seen.none _ es (start_good root T now ⟨none, []⟩).1 (fun x hx => hids x (by simp [hx]))
+  have h := inv_run root Seen.none _ es (start_good root T now ⟨none, [], [], 0⟩).1 (fun x hx => hids x (by simp [hx]))
   have he := hids e (by simp)
   have h1 := inv_seen h (le_add _ e) (ids_add _ e h.ids he) (cids_add _ e h.cids he)
   have g := inv_apply st e h1
@@ -1765,8 +1775,8 @@ theorem votes_refine (root : Block) (T now : UInt64) (es : List Event) (e : Even
 
 /-- What `start` casts (nothing, in fact) meets the guards as well. -/
 theorem votes_refine_start (root : Block) (T now : UInt64) :
-    NewOk root Seen.none ⟨none, []⟩ [] (start root T now).acts.toList := by
-  obtain ⟨l, el, nl⟩ := (start_good root T now ⟨none, []⟩).2
+    NewOk root Seen.none ⟨none, [], [], 0⟩ [] (start root T now).acts.toList := by
+  obtain ⟨l, el, nl⟩ := (start_good root T now ⟨none, [], [], 0⟩).2
   rw [el]
   simpa using nl
 

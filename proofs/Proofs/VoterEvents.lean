@@ -1441,9 +1441,10 @@ def TickQ (X : Cx) (st s : State) : Prop :=
 /-- A tick: each window skipped is the clock's `Timeout` of the slot whose deadline passed (in a timed run,
 due in the model by then). -/
 theorem js_tick (hw : X.P.window = 4) (st : State) (now : UInt64) (hk : X.clock = some now)
-    (hc : X.c.tick = some now) (ha : X.c.acts0 = st.acts.toList) : JStep X st (st.tick now) := by
+    (hc : X.c.tick = some now) (ha : X.c.acts0 = st.acts.toList) (htm : X.c.timers0 = st.timers.toList)
+    (hr0 : X.c.root0 = st.root) : JStep X st (st.tick now) := by
   intro h
-  refine ⟨inv_tick st now h hc ha, ?_⟩
+  refine ⟨inv_tick st now h hc ha htm hr0, ?_⟩
   rw [tick_eq]
   have hlater := later_timers now st.timers.toList (Array.emptyWithCapacity st.timers.size)
   rw [Array.forIn_toList] at hlater
@@ -1504,7 +1505,7 @@ theorem js_apply {P : Alpenglow.Params} (hw : P.window = 4) (r0 : Block) (sn : S
   | certificate k s id now => exact js_certificate hw _ _ _ _ _ (by simp [Seen.add]) rfl
   | weigh s notar skip total => exact js_weigh hw _ _ _ _ _ (by simp [Seen.add])
   | stall f => exact js_stall _ _
-  | tick now => exact js_tick hw _ _ rfl rfl rfl
+  | tick now => exact js_tick hw _ _ rfl rfl rfl rfl rfl
 
 /-- The latest time told: `now` at the start, then each event's own (a block's, a certificate's, a tick's). -/
 def latestOf (now : Nat) (es : List Event) : Nat :=
@@ -1583,7 +1584,7 @@ theorem runs_justified (P : Alpenglow.Params) (hw : P.window = 4) (root : Block)
     have h0 : Inv root Seen.none st0 :=
       { ids := (by simp [Seen.none]), cids := (by simp [Seen.none]), since := rfl, recs := (by simp [st0]),
         final := (by simp [st0]), marks := (by simp [st0]), timers := (by simp [st0]), root := Or.inl rfl }
-    let X0 : Cx := ⟨P, root, Seen.none, ⟨none, []⟩, some now, T, now.toNat, Timed P T now []⟩
+    let X0 : Cx := ⟨P, root, Seen.none, ⟨none, [], [], 0⟩, some now, T, now.toNat, Timed P T now []⟩
     have g := js_parentReady (X := X0) hw st0 (root.slot + 1) root now (start_ready root) (fun _ => Or.inr (Or.inr rfl)) rfl h0
     have t0 : TI X0 st0 (initAt root.slot) := by
       intro hok
