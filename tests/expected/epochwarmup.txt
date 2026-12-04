@@ -1,0 +1,12 @@
+epoch 3: slots 224..479, budget 129797119997 (taking 3 · 8192 and 8192 slots: 4153299482941)
+epoch 7: slots 4064..8159, budget 2076737491988 (taking 7 · 8192 and 8192 slots: 4153019134737)
+epoch 8: slots 8160..16351, budget 4153439937936 (taking 8 · 8192 and 8192 slots: 4152949050643)
+epoch 9: slots 16352..24543, budget 4153369846740 (taking 9 · 8192 and 8192 slots: 4152878967732)
+200 ms from epoch 9: epoch 8's budget 4153441854508, epoch 9's 2076685881640
+mainnet: budget of epoch 1099 61809996919773
+reward blocks, warm-up epoch 3, 10,000 rewards: 1; epoch 7: 1
+reward blocks, epoch 9: none 1, 2,048 1, 2,049 2, 10,000 5, ten million 819
+reward blocks, mainnet, 1.2 million: 586; epochs of 5 slots, 10,000: 1
+the table's epochs, slot:epoch: 0:0 31:0 32:1 95:1 96:2 224:3 479:3 4063:6 4064:7 8159:7 8160:8 16351:8 16352:9 24543:9 24544:-
+warm-up slots with a leader: 8160 of 8160
+epoch 2's part is its own entry over 128 slots from slot 96: true

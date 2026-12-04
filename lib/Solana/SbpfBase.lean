@@ -1557,8 +1557,11 @@ def lastRestartSlotSysvar : ByteArray := Base58.decode "SysvarLastRestartS1ot111
 /-- The sysvars of a quiet cluster. Rent is what Agave serves today: 6,960
 lamports per byte with a threshold of 1.0 (older descriptions give 3,480 per
 byte-year and 2.0, the same minimum balance; programs can tell the two apart,
-so it matters for compute units). The epoch schedule is mainnet's: 432,000
-slots per epoch after a warmup that ends at epoch 14, slot 524,256. -/
+so it matters for compute units). The epoch schedule is Agave's default
+(`EpochSchedule::default()`, as its program tests have it): 432,000 slots per
+epoch after a warm-up that ends at epoch 14, slot 524,256. It is not mainnet's
+(no warm-up), and is not used on a chain: a replay takes the chain's own sysvar
+account for every block. -/
 def Sysvars.standard : Sysvars :=
   let rent := (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 17) 6960) 0x3FF0000000000000).push 50
   let schedule := Wire.putU64 (Wire.putU64 ((Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 33) 432000) 432000).push 1) 14) 524256

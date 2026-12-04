@@ -28,8 +28,8 @@ def main : IO Unit := do
   let start := Features.inflationStart mainnet
   let from_ := Epoch.inflationFrom start 432000 0 0
   IO.println s!"mainnet: turned on at slot {start}, years from slot {from_} (the old constant: {from_ == 64368000})"
-  let budget := Epoch.budget SlotTime.mainnet from_ mainnetInflation 1099 432000 638347057048434772
-  IO.println s!"mainnet: budget of epoch 1099 {budget} (as before: {budget == Epoch.budget SlotTime.mainnet 64368000 mainnetInflation 1099 432000 638347057048434772})"
+  let budget := Epoch.budget SlotTime.mainnet from_ mainnetInflation EpochSchedule.mainnet 1099 638347057048434772
+  IO.println s!"mainnet: budget of epoch 1099 {budget} (as before: {budget == Epoch.budget SlotTime.mainnet 64368000 mainnetInflation EpochSchedule.mainnet 1099 638347057048434772})"
 
   -- the order of the rules
   IO.println s!"the switch without the vote: {Features.inflationStart #[none, none, some 64800004, some 31104000]} (pico's)"
@@ -42,7 +42,7 @@ def main : IO Unit := do
   let rs : Array SlotTime.Regime := #[⟨0, 200000000, 0x41a2cf346bef9db2⟩]
   let localFrom := Epoch.inflationFrom (Features.inflationStart local_) 432000 0 0
   IO.println s!"slot 0 cluster: years from slot {localFrom}; to the end of epoch 0: {hex (Epoch.years rs localFrom 432000)} (from 64,368,000 instead: {hex (Epoch.years rs 64368000 432000)})"
-  IO.println s!"slot 0 cluster: budget of epoch 1 on 500M SOL {Epoch.budget rs localFrom mainnetInflation 1 432000 500000000000000000} (from 64,368,000 instead: {Epoch.budget rs 64368000 mainnetInflation 1 432000 500000000000000000})"
+  IO.println s!"slot 0 cluster: budget of epoch 1 on 500M SOL {Epoch.budget rs localFrom mainnetInflation EpochSchedule.mainnet 1 500000000000000000} (from 64,368,000 instead: {Epoch.budget rs 64368000 mainnetInflation EpochSchedule.mainnet 1 500000000000000000})"
 
   -- warm-up epochs: Agave's EpochSchedule::custom(8192, 8192, true), first normal epoch 8 from slot 8160
   IO.println s!"warm-up: turned on at slot 100 (epoch 2): years from {Epoch.inflationFrom 100 8192 8 8160}; at slot 9000 (epoch 8): {Epoch.inflationFrom 9000 8192 8 8160}; at slot 20000 (epoch 9): {Epoch.inflationFrom 20000 8192 8 8160}"
