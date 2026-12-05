@@ -1,0 +1,9 @@
+epoch 5: 0 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+turn at height 99: sysvar from height 100, 1 block(s), 0 paid, active 1; 0 reward(s) owed, 2 share bound(s)
+height 100: sysvar from height 100, 1 block(s), 0 paid, active 0; 0 reward(s) owed, 0 share bound(s)
+height 101: sysvar from height 100, 1 block(s), 0 paid, active 0; 0 reward(s) owed, 0 share bound(s)
+height 102: sysvar from height 100, 1 block(s), 0 paid, active 0; 0 reward(s) owed, 0 share bound(s)
+two blocks: sysvar from height 200, 2 block(s), 0 paid, active 1; 2 reward(s) owed, 3 share bound(s)
+height 200: sysvar from height 200, 2 block(s), 10 paid, active 1; 2 reward(s) owed, 3 share bound(s)
+height 201: sysvar from height 200, 2 block(s), 30 paid, active 0; 0 reward(s) owed, 0 share bound(s)
+height 202: sysvar from height 200, 2 block(s), 30 paid, active 0; 0 reward(s) owed, 0 share bound(s)

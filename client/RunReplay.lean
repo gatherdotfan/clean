@@ -873,6 +873,23 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
     data := data.set 80 0 h.right
   return (writes.push { record with data := data }, created)
 
+/-- What the block at `height` of `epoch` (not its first) pays of the stake rewards being paid (`owing`, grouped
+by block as `owingFrom` says; see `turn`): its share (`pay`), from the height the EpochRewards sysvar records
+on. Returns the accounts as it leaves them, the lamports created, and what is owed after it. A payout goes on
+while `owingFrom` says it does, whether or not there are rewards: an epoch with none still pays over one block,
+which ends it (and sets the sysvar inactive), as Agave's `distribute_partitioned_epoch_rewards` does. -/
+def payShare (world : World) (machine : Sbpf.Machine) (owing : ByteArray) (owingFrom : Array UInt64) (height epoch : UInt64)
+    : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64) := do
+  if owingFrom.size == 0 then
+    return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+  let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
+  let share := (height - first).toNat
+  if hs : height >= first ∧ share < owingFrom.size ∧ share + 1 < owingFrom.size then
+    let last := share + 2 == owingFrom.size
+    let (writes, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) last
+    return (writes, created, (if last then ByteArray.empty else owing), (if last then Array.emptyWithCapacity 0 else owingFrom))
+  return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
 not yet final can be dropped. Its accounts are those of the final world, under what each block since the
@@ -2374,19 +2391,19 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     manifest := { manifest with epochStakes := manifest.epochStakes.push nextStakes }
     leaderVotes := LeaderSchedule.table manifest 1
     leaderCollectors := LeaderSchedule.table manifest 2
-  else if owing.size != 0 then
+  else
     -- the blocks after it each pay a share of the stake rewards
-    let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
-    let share := (height - first).toNat
-    if hs : height >= first ∧ share < owingFrom.size ∧ share + 1 < owingFrom.size then
-      let payFrom ← Sys.monoMs
-      let (writes, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) (share + 2 == owingFrom.size)
-      if o.timing then
-        IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'(by omega) - owingFrom[share]'(by omega)} accounts paid in {(← Sys.monoMs) - payFrom} ms"
-      opening := writes
-      supply := supply + created
-      if share + 2 == owingFrom.size then
-        owing := ByteArray.empty
+    let payFrom ← Sys.monoMs
+    let (writes, created, owingNow, owingFromNow) ← payShare world machine owing owingFrom height epoch
+    if o.timing && owingFrom.size >= 2 then
+      let took := (← Sys.monoMs) - payFrom
+      let share := (height - Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0).toNat
+      if h : share < owingFrom.size ∧ share + 1 < owingFrom.size then
+        IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'h.2 - owingFrom[share]'h.1} accounts paid in {took} ms"
+    opening := writes
+    supply := supply + created
+    owing := owingNow
+    owingFrom := owingFromNow
   for a in (opening.push newHashes).push newClock do
     let was ← world.get a.key
     touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
