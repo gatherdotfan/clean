@@ -25,7 +25,8 @@
 # how fast it catches up: 96 kept the back-fill above mainnet's rate on 2026-12-04),
 # TIMING (1: the executor's --timing, two lines a block on where its time went, among them whether the
 # footer was worked out while the transactions ran; 0: without them), EGRESS_CAP_GB (50), MAX_HOURS (12),
-# DISK_MAX_PCT (90), EVERY (60 seconds between samples),
+# DISK_MAX_PCT (90), EVERY (60 seconds between samples), ARCHIVE (1: every block of the run kept in
+# $DATA/step2/blocks, as hard links made each sample, though the executor prunes the spool; 0: not),
 # INCR_COPY_EVERY (600: during the full load, seconds between copies kept of the newest incremental on it).
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
@@ -56,6 +57,7 @@ PORT=${PORT:-8001}
 WORKERS=${WORKERS:-8}
 FETCHERS=${FETCHERS:-}
 TIMING=${TIMING:-1}
+ARCHIVE=${ARCHIVE:-1}
 EGRESS_CAP_GB=${EGRESS_CAP_GB:-50}
 MAX_HOURS=${MAX_HOURS:-12}
 DISK_MAX_PCT=${DISK_MAX_PCT:-90}
@@ -65,6 +67,7 @@ METRICS=127.0.0.1:9184
 RUN="$DATA/step2"
 STATE="$DATA/state"
 SPOOL="$DATA/spool"
+BLOCKS_KEPT="$RUN/blocks"  # (with ARCHIVE=1: every block of the run, kept, see keep_blocks)
 IDENTITY="$DATA/identity.key"
 mkdir -p "$RUN"
 
@@ -402,6 +405,14 @@ on_signal() {
   exit 0
 }
 
+keep_blocks() {  # with ARCHIVE=1: a hard link in $BLOCKS_KEPT to each block saved in the spool so far
+  # (the executor removes the blocks below each state it saves; a link made here keeps the file, at no cost
+  # in copying, as the spool and $RUN share the data disk. Links already there are left as they are.)
+  [ "$ARCHIVE" = 1 ] || return 0
+  mkdir -p "$BLOCKS_KEPT"
+  find "$SPOOL" -maxdepth 1 -name '*.block' -exec cp -aln -t "$BLOCKS_KEPT" {} + 2>/dev/null
+  return 0
+}
 cmd_watch() {
   [ -f "$RUN/t0" ] || { echo "step2: nothing started"; exit 1; }
   if watcher_alive; then echo "step2: another watcher is running (pid $(cat "$RUN/watch.pid")); '$0 stop' ends it"; exit 1; fi
@@ -416,12 +427,14 @@ cmd_watch() {
     "egress over $EGRESS_CAP_GB GB, disk at $DISK_MAX_PCT%, $MAX_HOURS hours"
   DEVICES=$(data_devices | tr '\n' ' ')
   say "machine samples: disk ${DEVICES:-?}into disk.log, vm.log, procs.log"
+  if [ "$ARCHIVE" = 1 ]; then say "keeping every block of the run: hard links in $BLOCKS_KEPT, each sample"; fi
   if [ "$(cat /proc/sys/kernel/task_delayacct 2>/dev/null)" != 1 ]; then
     say "kernel.task_delayacct is off: the time waiting on disk per process reads 0 (deploy/ec2/setup.sh sets it)"
   fi
   machine_raw > "$RUN/machine.prev"  # (from now: not from an earlier watcher's last sample)
   while :; do
     machine_sample  # (the first, at once, is too short a time to count and writes nothing)
+    keep_blocks
     sample
     if [ -s "$RUN/machine.last" ]; then say "$(cat "$RUN/machine.last")"; fi
     if [ -n "$why" ]; then
