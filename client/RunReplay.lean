@@ -1618,18 +1618,6 @@ def Aside.drain (a0 : Aside) (pool : Array Parallel.Worker) (stopFile : String) 
       a := a.took (match got with | some x => x.data | none => ByteArray.empty)
   return a
 
-/-- For each place `plan` gives, one more than the last transaction that may write it (0: none). -/
-def lastWriters (uses : Array (Array (ByteArray × Bool))) (places : Array (Array Nat)) (size : Nat) : Array UInt64 := Id.run do
-  let mut last : Array UInt64 := Array.replicate size 0
-  for hi : i in [0:uses.size] do
-    let mine := if h : i < places.size then places[i] else Array.emptyWithCapacity 0
-    for hj : j in [0:uses[i].size] do
-      if uses[i][j].2 then
-        let p := if h : j < mine.size then mine[j] else last.size
-        if h : p < last.size then
-          last := last.set p (i.toUInt64 + 1) h
-  return last
-
 /-- Whether transaction `t` is the last of its block that may write `key`. -/
 def writesLast (last : Array UInt64) (uses : Array (Array (ByteArray × Bool))) (places : Array (Array Nat)) (t : Nat) (key : ByteArray) : Bool := Id.run do
   let mine := if h : t < places.size then places[t] else Array.emptyWithCapacity 0
@@ -1876,7 +1864,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- table, and whom each frees once kept)
   let (planned, planUses) ← if parallel then usesAll world block.transactions
     else pure (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0)
-  let (deps, places, firsts) := Parallel.plan planUses
+  let (deps, places, firsts, writers) := Parallel.plan planUses
   let writesTable := Parallel.tableWriters planUses places (lookupCounts block.transactions) firsts.size
   let (waits, unlocks, free) := Parallel.order deps
   -- (with workers, the last of them runs no transactions: it hashes, as the block goes, each account that
@@ -1884,7 +1872,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- what it sent back is used at the end if the account is then still as it was hashed)
   let txWorkers := if parallel && pool.size >= 2 then pool.size - 1 else pool.size
   let hashing := parallel && pool.size >= 2
-  let lastWriter := if hashing then lastWriters planUses places firsts.size else Array.emptyWithCapacity 0
+  let lastWriter := if hashing then writers else Array.emptyWithCapacity 0
   let mut aside := Aside.empty
   us ← Phase.lap us Phase.plan
   -- (how many each waits for still, those free to go (in order), those whose answer came, and those too large
