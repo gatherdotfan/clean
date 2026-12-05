@@ -875,29 +875,46 @@ def slotOf (keys : Array UInt64) (k : UInt64) : Nat := Id.run do
     i := (i + 1) &&& mask
   return i
 
-/-- For each transaction of a block, given its accounts (address, and whether it may write it), the earlier
-transactions it must wait for: the last to write an account it uses, and if it writes one, those that read
-it since. Accounts are told apart by the first eight bytes of their addresses (two that share them count as
-one, which can only make a transaction wait for more than it must). Also the place of each account in the
-table it keeps, the address first entered at each place, and at each place one more than the last transaction
-that may write it (0: none). -/
-def plan (uses : Array (Array (ByteArray × Bool))) : Array (Array Nat) × Array (Array Nat) × Array ByteArray × Array UInt64 := Id.run do
+/-- `plan` under way (`Planning.more` a few transactions at a time, so that the executor can work it out
+between answers): the tables it keeps, and the first `next` transactions of `uses` planned. -/
+structure Planning where
+  uses : Array (Array (ByteArray × Bool))
+  keys : Array UInt64
+  writer : Array UInt64
+  readers : Array (Array Nat)
+  firsts : Array ByteArray
+  out : Array (Array Nat)
+  places : Array (Array Nat)
+  stamp : Array UInt64
+  next : Nat
+
+/-- `plan` of `uses`, nothing planned yet. -/
+def Planning.start (uses : Array (Array (ByteArray × Bool))) : Planning := Id.run do
   let mut total : UInt64 := 0
   for u in uses do
     total := total + u.size.toUInt64
   let mut cap : UInt64 := 1024
   while cap < 2 * total + 2 do
     cap := 2 * cap
+  return ⟨uses, Array.replicate cap.toNat 0, Array.replicate cap.toNat 0, Array.replicate cap.toNat (Array.emptyWithCapacity 0),
+    Array.replicate cap.toNat ByteArray.empty, Array.emptyWithCapacity uses.size, Array.emptyWithCapacity uses.size,
+    Array.replicate uses.size 0, 0⟩
+
+/-- `p` with up to `count` transactions more planned. -/
+def Planning.more (p : Planning) (count : Nat) : Planning := Id.run do
   -- (flat arrays, each held here alone, so that setting a place does not copy them)
-  let mut keys : Array UInt64 := Array.replicate cap.toNat 0
-  let mut writer : Array UInt64 := Array.replicate cap.toNat 0
-  let mut readers : Array (Array Nat) := Array.replicate cap.toNat (Array.emptyWithCapacity 0)
-  let mut firsts : Array ByteArray := Array.replicate cap.toNat ByteArray.empty
-  let mut out : Array (Array Nat) := Array.emptyWithCapacity uses.size
-  let mut places : Array (Array Nat) := Array.emptyWithCapacity uses.size
+  let ⟨uses, keys0, writer0, readers0, firsts0, out0, places0, stamp0, next⟩ := p
+  let mut keys := keys0
+  let mut writer := writer0
+  let mut readers := readers0
+  let mut firsts := firsts0
+  let mut out := out0
+  let mut places := places0
   -- (for each transaction, the last that found it among what it waits for, one more: each is entered once)
-  let mut stamp : Array UInt64 := Array.replicate uses.size 0
-  for h : i in [0:uses.size] do
+  let mut stamp := stamp0
+  let stop := min uses.size (next + count)
+  for h : i in [next:stop] do
+    have hi : i < uses.size := Nat.lt_of_lt_of_le h.upper (Nat.min_le_left _ _)
     let mut deps : Array Nat := Array.emptyWithCapacity 4
     let mark := i.toUInt64 + 1
     -- (what it waits for is read before it is entered: an account named twice must not make it wait for itself.
@@ -941,7 +958,23 @@ def plan (uses : Array (Array (ByteArray × Bool))) : Array (Array Nat) × Array
             readers := readers.set at_ (list.push i) h2
     out := out.push deps
     places := places.push mine
-  return (out, places, firsts, writer)
+  return ⟨uses, keys, writer, readers, firsts, out, places, stamp, stop⟩
+
+/-- Whether every transaction is planned. -/
+def Planning.done (p : Planning) : Bool := p.next >= p.uses.size
+
+/-- What `plan` gives, once every transaction is planned (`Planning.done`). -/
+def Planning.result (p : Planning) : Array (Array Nat) × Array (Array Nat) × Array ByteArray × Array UInt64 :=
+  (p.out, p.places, p.firsts, p.writer)
+
+/-- For each transaction of a block, given its accounts (address, and whether it may write it), the earlier
+transactions it must wait for: the last to write an account it uses, and if it writes one, those that read
+it since. Accounts are told apart by the first eight bytes of their addresses (two that share them count as
+one, which can only make a transaction wait for more than it must). Also the place of each account in the
+table it keeps, the address first entered at each place, and at each place one more than the last transaction
+that may write it (0: none). -/
+def plan (uses : Array (Array (ByteArray × Bool))) : Array (Array Nat) × Array (Array Nat) × Array ByteArray × Array UInt64 :=
+  ((Planning.start uses).more uses.size).result
 
 /-- From what each transaction waits for (`plan`): how many each waits for, whom each frees once kept, and those
 free to go at once (in order). -/

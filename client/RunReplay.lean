@@ -1117,6 +1117,60 @@ def Stream.take (s : Stream) (till : UInt64) : IO (Array ByteArray) := do
       got := got.push m.data
   return got
 
+/-- A block's plan for its workers: the accounts each transaction uses (its addresses, and with whether it
+may write each), which earlier ones each waits for, the places of their accounts and the address first
+entered at each, one more than the last that may write at each place, whether each writes an address table
+another takes from, and from those how many each waits for, whom each frees once kept, and those free to
+go at once (`Parallel.plan`, `Parallel.tableWriters`, `Parallel.order`). -/
+structure Plan where
+  planned : Array (Array ByteArray)
+  uses : Array (Array (ByteArray × Bool))
+  deps : Array (Array Nat)
+  places : Array (Array Nat)
+  firsts : Array ByteArray
+  writers : Array UInt64
+  writesTable : Array Bool
+  waits : Array Nat
+  unlocks : Array (Array Nat)
+  free : Array Nat
+
+/-- What was worked out ahead for a block (`slot` 0: nothing), while the block it is built on (`parent`,
+`parentId`) ran: the keys of the first `pairs.size` of its transactions `txs` (`Leader.keys`); once all are
+there (`seenAll`), their first words, and whether one repeats another of the block or one of the first
+`checked` blocks of `older` (`hit`: the blocks of the parent's status cache that the block's will keep);
+the uses of the first `planned.size` transactions (`usesOf`), with every address table they read
+(`tables`); once all are there, the plan (`done`); and the first `before` transactions found not to be in the
+snapshot's status cache (`old`: the next one is, or there is no need to ask). -/
+structure Ahead where
+  slot : UInt64
+  id : ByteArray
+  parent : UInt64
+  parentId : ByteArray
+  txs : Array Tx.Transaction
+  pairs : Array (UInt64 × UInt64)
+  seen : Set64
+  seenAll : Bool
+  hit : Bool
+  older : Array (Array UInt64)
+  checked : Nat
+  planned : Array (Array ByteArray)
+  uses : Array (Array (ByteArray × Bool))
+  tables : Array ByteArray
+  planning : Parallel.Planning
+  started : Bool
+  plan : Plan
+  done : Bool
+  before : Nat
+  old : Bool
+
+def Plan.empty : Plan := ⟨Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0,
+  Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0,
+  Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
+
+def Ahead.none : Ahead := ⟨0, ByteArray.empty, 0, ByteArray.empty, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0,
+  Set64.create 1, false, false, Array.emptyWithCapacity 0, 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0,
+  Array.emptyWithCapacity 0, Parallel.Planning.start (Array.emptyWithCapacity 0), false, Plan.empty, false, 0, false⟩
+
 /-- A block executed: the chain it leaves; why it cannot be a block (empty if it can: its bank hash is
 another matter); its signatures, and how many of them did not verify; the positions of the transactions
 that were charged (as a leader: that were chosen, of `stream.offered`); and as a leader, its block as made. -/
@@ -1131,6 +1185,8 @@ structure Executed where
   workers : Array Parallel.Worker
   /-- where its time went, in microseconds, and how many transactions ran where (`Phase`) -/
   phases : Array UInt64
+  /-- what was worked out meanwhile for the block expected next (`step`) -/
+  ahead : Ahead
 
 /-! Where the executor's time goes. Every microsecond of `main`'s loop is counted in exactly one phase, so
 that over an interval the phases add up to its length; `step` counts its own, and the rest of the time it
@@ -1791,6 +1847,188 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     world := world.noteHash now.key after
   return (world, LtHash.ofFile sumFile)
 
+/-! ## Working ahead
+
+While a block's transactions are out with the workers, the executor mostly waits for their answers. It
+spends that time (`Ahead.work`, a little at a time, only when no answer is there) on the block expected
+next, built on this one: on what that block's start needs of nothing this block does. The status cache's
+keys of its transactions and their check against the blocks this block's status cache keeps
+(`Leader.repeated`) and, in the first blocks after the snapshot, against the snapshot's; and which
+accounts each of its transactions uses and which waits for which (`usesOf`, `Parallel.plan`). The next
+`step` takes it only if it is for that very block on that very parent, and only the plan if no address
+table it read was changed by this block (`Ahead.check`): a table this block did not change reads the same
+before, during and after it. What was not done is done then, as without it. The new bank (the parent's
+bank hash in the recent slot hashes, the clock) and everything after are not touched. -/
+
+/-- `Plan.of`, from what `Parallel.plan` gave (`planning`). -/
+def Plan.after (planned : Array (Array ByteArray)) (uses : Array (Array (ByteArray × Bool))) (txs : Array Tx.Transaction)
+    (planning : Array (Array Nat) × Array (Array Nat) × Array ByteArray × Array UInt64) : Plan :=
+  let (deps, places, firsts, writers) := planning
+  let writesTable := Parallel.tableWriters uses places (lookupCounts txs) firsts.size
+  let (waits, unlocks, free) := Parallel.order deps
+  ⟨planned, uses, deps, places, firsts, writers, writesTable, waits, unlocks, free⟩
+
+/-- The plan of the transactions `txs`, from their addresses and uses (`usesAll`). -/
+def Plan.of (planned : Array (Array ByteArray)) (uses : Array (Array (ByteArray × Bool))) (txs : Array Tx.Transaction) : Plan :=
+  Plan.after planned uses txs (Parallel.plan uses)
+
+/-- The first words of `pairs` (`Leader.keys`), and whether one of them repeats an earlier one of them, as
+`Leader.repeated` finds that. -/
+def seenOf (pairs : Array (UInt64 × UInt64)) : Set64 × Bool := Id.run do
+  let mut size : UInt64 := 16
+  while size < 2 * pairs.size.toUInt64 + 16 && size < 0x100000000 do
+    size := 2 * size
+  let mut seen := Set64.create size.toNat
+  for h : t in [0:pairs.size] do
+    let (a, b) := pairs[t]
+    if seen.contains a then
+      if Leader.pairAt pairs a b t < t then
+        return (seen, true)
+    seen := seen.insert a
+  return (seen, false)
+
+/-- Whether one of `pairs` (`seen`: their first words) is in `block` (of a status cache), as `Leader.repeated`
+finds that. -/
+def repeatsIn (seen : Set64) (pairs : Array (UInt64 × UInt64)) (block : Array UInt64) : Bool := Id.run do
+  for h : i in [0:block.size / 2] do
+    let a := if hi : 2 * i < block.size then block[2 * i] else 0
+    if seen.contains a then
+      let b := if hi : 2 * i + 1 < block.size then block[2 * i + 1] else 0
+      if Leader.pairAt pairs a b pairs.size < pairs.size then
+        return true
+  return false
+
+/-- Nothing worked out yet for block `x`, to be built on block `w` (whose parent's chain is `c`): of `c`'s
+status cache, the blocks `w`'s will keep (as `step` makes it: the last 150, then `w`'s own). -/
+def Ahead.start (x w : Waiting) (c : Chain) : Ahead := Id.run do
+  let mut older : Array (Array UInt64) := Array.emptyWithCapacity 151
+  for hk : k in [(if c.processed.size >= 151 then c.processed.size - 150 else 0):c.processed.size] do
+    older := older.push c.processed[k]
+  return { Ahead.none with
+    slot := x.slot, id := x.id, parent := w.slot, parentId := w.id, txs := x.block.transactions,
+    pairs := Array.emptyWithCapacity x.block.transactions.size, older := older,
+    planned := Array.emptyWithCapacity x.block.transactions.size, uses := Array.emptyWithCapacity x.block.transactions.size,
+    tables := Array.emptyWithCapacity 64,
+    -- (the snapshot's status cache is asked only in the first 151 blocks after it)
+    old := c.processed.size >= 150 }
+
+/-- Whether there is more to work out (`snapshot`: the snapshot's status cache). -/
+def Ahead.pending (a : Ahead) (snapshot : StatusCache.Cache) : Bool :=
+  a.slot != 0 && (!a.done || (snapshot.buckets.size != 0 && !a.old && a.before < a.txs.size))
+
+/-- One small piece more of what is left (`Ahead.pending`), reading address tables in `world`: the keys, eight
+transactions at a time; the block's own repeats; one block of the status cache; the uses, two transactions at a
+time; the plan, sixteen at a time (`Parallel.Planning`); then what follows from it (`Plan.after`); then the
+snapshot's status cache (`snapshot`), eight transactions at a time. -/
+def Ahead.work (a : Ahead) (world : World) (snapshot : StatusCache.Cache) : IO Ahead := do
+  -- (taken apart, so that what is added to does not copy: each array is in `a` alone)
+  let ⟨slot, id, parent, parentId, txs, pairs0, seen0, seenAll, hit0, older, checked, planned0, uses0, tables0, planning0, started,
+    plan0, done, before0, old0⟩ := a
+  if pairs0.size < txs.size then
+    let mut pairs := pairs0
+    for hk : k in [pairs0.size:min txs.size (pairs0.size + 8)] do
+      pairs := pairs.push (Leader.keys (txs[k]'(Nat.lt_of_lt_of_le hk.upper (Nat.min_le_left _ _))))
+    return ⟨slot, id, parent, parentId, txs, pairs, seen0, seenAll, hit0, older, checked, planned0, uses0, tables0, planning0, started,
+      plan0, done, before0, old0⟩
+  if !seenAll then
+    let (seen, hit) := seenOf pairs0
+    return ⟨slot, id, parent, parentId, txs, pairs0, seen, true, hit, older, (if hit then older.size else checked), planned0, uses0,
+      tables0, planning0, started, plan0, done, before0, old0⟩
+  if hc : checked < older.size then
+    let hit := repeatsIn seen0 pairs0 older[checked]
+    return ⟨slot, id, parent, parentId, txs, pairs0, seen0, seenAll, hit0 || hit, older, (if hit then older.size else checked + 1),
+      planned0, uses0, tables0, planning0, started, plan0, done, before0, old0⟩
+  if planned0.size < txs.size then
+    let mut planned := planned0
+    let mut uses := uses0
+    let mut tables := tables0
+    for hk : k in [planned0.size:min txs.size (planned0.size + 2)] do
+      let tx := txs[k]'(Nat.lt_of_lt_of_le hk.upper (Nat.min_le_left _ _))
+      let (keys, use) ← usesOf world tx
+      planned := planned.push keys
+      uses := uses.push use
+      for l in tx.message.lookups do
+        tables := tables.push l.table
+    return ⟨slot, id, parent, parentId, txs, pairs0, seen0, seenAll, hit0, older, checked, planned, uses, tables, planning0, started,
+      plan0, done, before0, old0⟩
+  if !started then
+    return ⟨slot, id, parent, parentId, txs, pairs0, seen0, seenAll, hit0, older, checked, planned0, uses0, tables0,
+      Parallel.Planning.start uses0, true, plan0, done, before0, old0⟩
+  if !planning0.done then
+    return ⟨slot, id, parent, parentId, txs, pairs0, seen0, seenAll, hit0, older, checked, planned0, uses0, tables0,
+      planning0.more 16, started, plan0, done, before0, old0⟩
+  if !done then
+    return ⟨slot, id, parent, parentId, txs, pairs0, seen0, seenAll, hit0, older, checked, planned0, uses0, tables0, planning0, started,
+      Plan.after planned0 uses0 txs planning0.result, true, before0, old0⟩
+  -- (the snapshot's status cache, eight transactions at a time, up to the first found there)
+  let mut before := before0
+  let mut old := old0
+  for _ in [0:8] do
+    if hb : before < txs.size then
+      if !old then
+        let tx := txs[before]
+        if StatusCache.has snapshot tx.message.blockhash (StatusCache.messageHash tx.signed) then
+          old := true
+        else
+          before := before + 1
+  return ⟨slot, id, parent, parentId, txs, pairs0, seen0, seenAll, hit0, older, checked, planned0, uses0, tables0, planning0, started,
+    plan0, done, before, old⟩
+
+/-- `a` as it stands once its parent has run, having changed `touched` (each account it changed, linked in
+`touchedSlots`): without the uses, if an address table they read is among them. -/
+def Ahead.check (a : Ahead) (touchedSlots : Array UInt64) (touched : Array Sbpf.Account) : Ahead := Id.run do
+  for key in a.tables do
+    if Sbpf.accountAt touchedSlots touched key != Sbpf.notFound then
+      return { a with
+        planned := Array.emptyWithCapacity 0, uses := Array.emptyWithCapacity 0, tables := Array.emptyWithCapacity 0,
+        planning := Parallel.Planning.start (Array.emptyWithCapacity 0), started := false, plan := Plan.empty, done := false }
+  return a
+
+/-- `Leader.keys` of each of `txs`, those of the first `done.size` being `done` (worked out ahead). -/
+def pairsOf (txs : Array Tx.Transaction) (done : Array (UInt64 × UInt64)) : Array (UInt64 × UInt64) := Id.run do
+  let mut pairs := done
+  for hk : k in [done.size:txs.size] do
+    pairs := pairs.push (Leader.keys (txs[k]'hk.upper))
+  return pairs
+
+/-- `Leader.repeated cache pairs`, the blocks of `cache` that `a` checked (`Ahead`: nothing if it is `none`) not
+checked again. What is found is told as `Leader.repeated` tells it: it is asked whenever anything is found. -/
+def repeatedAhead (cache : Array (Array UInt64)) (pairs : Array (UInt64 × UInt64)) (a : Ahead) : String := Id.run do
+  let mut clean := false
+  -- (`a`'s blocks are the first of `cache`, all but its newest)
+  if a.slot != 0 && cache.size == a.older.size + 1 then
+    let (seen, repeats) := if a.seenAll then (a.seen, a.hit) else seenOf pairs
+    clean := !repeats
+    for hk : k in [a.checked:cache.size] do
+      if clean && repeatsIn seen pairs (cache[k]'hk.upper) then
+        clean := false
+  return if clean then "" else Leader.repeated cache pairs
+
+/-- The plan of `txs` (`Plan.of`), from their uses as `world` has them (`usesOf`), as `a` worked it out (`Ahead`:
+nothing if it is `none`): all of it, or the uses of the first transactions. -/
+def planAhead (world : World) (txs : Array Tx.Transaction) (a : Ahead) : IO Plan := do
+  if a.slot != 0 && a.done then
+    return a.plan
+  if a.slot != 0 && a.started then
+    return Plan.after a.planned a.uses txs (a.planning.more txs.size).result
+  let mut planned : Array (Array ByteArray) := if a.slot != 0 then a.planned else Array.emptyWithCapacity txs.size
+  let mut uses : Array (Array (ByteArray × Bool)) := if a.slot != 0 then a.uses else Array.emptyWithCapacity txs.size
+  for hk : k in [planned.size:txs.size] do
+    let (keys, use) ← usesOf world (txs[k]'hk.upper)
+    planned := planned.push keys
+    uses := uses.push use
+  return Plan.of planned uses txs
+
+/-- The block of `waiting` expected next on block `w`: the earliest built on it, if one is there. -/
+def nextOn (waiting : Array Waiting) (w : Waiting) : Option Waiting := Id.run do
+  let mut found : Option Waiting := none
+  for x in waiting do
+    if x.parent == w.slot && x.block.parentId == w.id && x.slot > w.slot then
+      match found with
+      | some y => if x.slot < y.slot then found := some x
+      | none => found := some x
+  return found
+
 -- (the official compiler needs more than its default time for a function this long)
 set_option maxHeartbeats 400000 in
 /-- Executes block `w` on its parent's chain `c`, over the final world, which it only reads. The chain it
@@ -1798,9 +2036,10 @@ leaves has one layer more: what the block changed. The signature checkers, if an
 signatures meanwhile. As a leader (`Options.choose`, and `stream0`), the block's transactions are those of
 `stream0.offered` that may go in, and more as they come until the stream's deadline; they go out in batches
 as they are chosen, and the block's blockhash and time are the stream's. With workers (`pool0`), the
-transactions run on them (`Parallel`). -/
+transactions run on them (`Parallel`); what was worked out ahead for this block is `ahead0` (`Ahead`), and
+while they run, what can be for the block expected next, `following` (returned in `Executed.ahead`). -/
 def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bool) (askChecker hearChecker : Array UInt64)
-    (stream0 : Stream) (pool0 : Array Parallel.Worker) : IO Executed := do
+    (stream0 : Stream) (pool0 : Array Parallel.Worker) (ahead0 : Ahead) (following : Option Waiting) : IO Executed := do
   let slot := w.slot
   let parent := c.slot
   let block := w.block
@@ -1824,21 +2063,23 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let lamportsPerSignature := FeeRate.derive (FeeRate.ofBytes manifest.governor) c.lamportsPerSignature c.signatures
   -- A block received: no transaction in it may have been processed before, in it or in one of the last 151
   -- blocks on its chain (Agave's status cache), or the block is dead to Agave, and is not voted on.
-  let mut pairs : Array (UInt64 × UInt64) := Array.emptyWithCapacity (if o.choose then 0 else block.transactions.size)
+  -- (what was worked out ahead is this block's on this parent, or nothing is taken from it)
+  let fits := !o.choose && ahead0.slot != 0 && ahead0.slot == slot && ahead0.id == w.id && ahead0.parent == c.slot
+    && ahead0.parentId == c.id && ahead0.txs.size == block.transactions.size
+  let pairs : Array (UInt64 × UInt64) := if o.choose then Array.emptyWithCapacity 0 else pairsOf block.transactions (if fits then ahead0.pairs else Array.emptyWithCapacity block.transactions.size)
   if !o.choose then
-    for tx in block.transactions do
-      pairs := pairs.push (Leader.keys tx)
-    let again := Leader.repeated c.processed pairs
+    let again := repeatedAhead c.processed pairs (if fits then ahead0 else Ahead.none)
     if again != "" then
-      return ⟨c, again, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
+      return ⟨c, again, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
     -- (and, in the first 151 blocks after the snapshot, the slots before it: the snapshot's status cache, as
     -- Agave looks it up, by its own hash of the message under the transaction's blockhash)
+    -- (those worked out ahead not asked again: up to the first found there, if one was)
     if c.processed.size < 151 && o.snapshot.buckets.size != 0 then
-      for h : t in [0:block.transactions.size] do
+      for h : t in [(if fits then ahead0.before else 0):block.transactions.size] do
         let tx := block.transactions[t]
         if StatusCache.has o.snapshot tx.message.blockhash (StatusCache.messageHash tx.signed) then
           return ⟨c, s!"transaction {t} was processed already, before the snapshot (AlreadyProcessed)", 0, 0,
-            Array.emptyWithCapacity 0, noStream, pool, us⟩
+            Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
   -- (the signature checkers start on the block at once, each reading it for itself)
   for fd in askChecker do
     let _ ← Sys.writeFully fd (u64 slot)
@@ -1961,11 +2202,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (with workers: the accounts each transaction uses, which earlier ones it waits for, the place of each of
   -- its accounts and the address first entered at each place (`Parallel.plan`), which may change an address
   -- table, and whom each frees once kept)
-  let (planned, planUses) ← if parallel then usesAll world block.transactions
-    else pure (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0)
-  let (deps, places, firsts, writers) := Parallel.plan planUses
-  let writesTable := Parallel.tableWriters planUses places (lookupCounts block.transactions) firsts.size
-  let (waits, unlocks, free) := Parallel.order deps
+  -- (as worked out ahead, where it was: the uses of the first transactions, or all of it)
+  let thePlan ← if parallel then planAhead world block.transactions (if fits then ahead0 else Ahead.none)
+    else pure (Plan.of (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) block.transactions)
+  let ⟨planned, planUses, deps, places, firsts, writers, writesTable, waits, unlocks, free⟩ := thePlan
   -- (with workers, the last of them runs no transactions: it hashes, as the block goes, each account that
   -- no later transaction may change (`lastWriter`, one more than the last that may write at each place);
   -- what it sent back is used at the end if the account is then still as it was hashed)
@@ -1995,6 +2235,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     have : k < min n waits.size := hk.upper
     if waits[k]'(by omega) != 0 then
       blocked := blocked + 1
+  -- (with workers: what is worked out meanwhile for the block expected next)
+  let mut ahead : Ahead := match following with
+    | some x => if parallel then Ahead.start x w c else Ahead.none
+    | none => Ahead.none
   -- ---- the transactions, in order
   let mut signatures : UInt64 := 0
   let mut fees : UInt64 := 0
@@ -2173,7 +2417,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         if hashing then
           aside ← aside.poll pool
         -- (an answer is looked for a while before sleeping, until one is seen: waking takes longer than a
-        -- transaction often does)
+        -- transaction often does; meanwhile, between looks, a little of what can be worked out ahead for the
+        -- next block, `Ahead`)
         if !heard && tooLarge.size == 0 then
           for _ in [0:20000] do
             if heard then
@@ -2181,6 +2426,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             for x in pool do
               if x.queue.size != 0 && !(← x.hear.isEmpty) then
                 heard := true
+            if !heard && ahead.pending o.snapshot then
+              ahead ← ahead.work world o.snapshot
         if !heard && tooLarge.size == 0 then
           -- (every answer ring wakes the same waiter)
           if hp : 0 < pool.size then
@@ -2237,7 +2484,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             if got.isNone then
               since ← Parallel.timedOut pool since o.stopFile slot
         drained := drained.push { x with queue := Array.emptyWithCapacity 4 }
-      return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us⟩
+      return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us, Ahead.none⟩
     -- (the machine as it is now: programs were registered while others were sent out)
     let receipt := if answered.size != 0 then Parallel.receiptOf answered { bank with machine := machine } else bank.process tx false
     -- (as a leader: only what is charged, and fits in what is left of the block's limits; its estimated cost
@@ -2438,7 +2685,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   us ← Phase.lap us Phase.drain
   -- (a block received over the limits is dead to Agave, and is not voted on)
   if over != "" then
-    return ⟨c, over, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
+    return ⟨c, over, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
   -- ---- the block's end
   -- (a leader's block: its blockhash is that of the entries sent, and it is made now, within the bounds)
   -- (by the wall clock: a time of day, as the cluster's other validators keep it)
@@ -2460,9 +2707,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- them), and who made the previous block final (their roots advance)
   let certs := Alpenglow.parse block.certificates
   if certs.error != "" then
-    return ⟨c, certs.error, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
+    return ⟨c, certs.error, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
   if certs.rewardSlot != 0 && certs.rewardSlot + 8 != slot then
-    return ⟨c, s!"its footer rewards slot {certs.rewardSlot}, which is not eight slots back", 0, 0, Array.emptyWithCapacity 0, noStream, pool, us⟩
+    return ⟨c, s!"its footer rewards slot {certs.rewardSlot}, which is not eight slots back", 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
   -- (the vote accounts it credits, and for each the account and its state as the footer leaves it)
   let mut voteKeys : Array ByteArray := Array.emptyWithCapacity 1024
   let mut voteSlots : Array UInt64 := Array.replicate 4096 0
@@ -2627,7 +2874,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
     leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push world.top, processed,
     lamportsPerSignature, signatures⟩
-  return ⟨next, "", signatures, bad, kept, stream, pool, us⟩
+  -- (what was worked out for the next block, less what read an address table this block changed)
+  return ⟨next, "", signatures, bad, kept, stream, pool, us, ahead.check touchedSlots touched⟩
 
 /-- Position in `tree` of the chain of block `id` of `slot`, or `Sbpf.notFound`. -/
 def chainAt (tree : Array Chain) (slot : UInt64) (id : ByteArray) : Nat := Id.run do
@@ -2704,7 +2952,7 @@ def lead (world : World) (c : Chain) (o0 : Options) (stream0 : Stream) (chained 
   let block : Block.Contents := ⟨"", offered, Sha256.hash c.latest, ByteArray.empty, (if at_ != 0 then max s0.low (min at_ s0.high) else 0),
     certs, c.id⟩
   let w0 : Waiting := ⟨stream0.slot, c.slot, ByteArray.empty, stream0.version, Alpenglow.parse certs, true, block, true⟩
-  let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0)
+  let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0) Ahead.none none
   -- then the footer, with the bank hash, and the tick that ends the slot
   let s2 ← r.stream.cut (Block.footer r.chain.bankHash r.stream.time producer r.stream.certs) 64 false
   let (tick, _) := Block.entries s2.hash #[#[]]
@@ -3300,6 +3548,8 @@ def main : IO Unit := do
   let mut poolAt : Array UInt64 := Array.emptyWithCapacity 10000
   -- (without --live, with --shadow: the transactions of the block led again last)
   let mut previous : Array Tx.Transaction := Array.emptyWithCapacity 0
+  -- (what the last block executed worked out ahead for the block expected next: `Ahead`)
+  let mut ahead := Ahead.none
   -- (where the time goes, since `since`, when `sinceN` blocks were final: `Phase`)
   let mut phases ← Phase.start
   let mut since := Phase.at_ phases Phase.mark
@@ -3598,12 +3848,13 @@ def main : IO Unit := do
             if earlier.contains (Leader.key tx) then
               again_ := again_ + 1
           let replayed ← step world final { lw with block := { lw.block with bankHash := ByteArray.empty } } { o with live := true }
-            false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0)
+            false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0) Ahead.none none
           pure (some (lr, (Block.verify lr.stream.data leadKey 0 final.latest (Sbpf.zeros ByteArray.empty 32)).error, replayed, again_))
         phases ← Phase.lap phases Phase.lead
-        let r ← step world final w o (n == 0) askChecker hearChecker noStream workers
+        let r ← step world final w o (n == 0) askChecker hearChecker noStream workers ahead (nextOn waiting w)
         phases ← Phase.ofStep phases r.phases
         workers := r.workers
+        ahead := r.ahead
         match tried with
         | none => pure ()
         | some lc =>
@@ -3709,9 +3960,11 @@ def main : IO Unit := do
       waiting := waiting.set best { x with executed := true } hb
       let p := chainAt tree x.parent x.block.parentId
       phases ← Phase.lap phases Phase.certs
-      let r ← step world (if hp : p < tree.size then tree[p]'hp else final) x o false askChecker hearChecker noStream workers
+      let r ← step world (if hp : p < tree.size then tree[p]'hp else final) x o false askChecker hearChecker noStream workers ahead
+        (nextOn waiting x)
       phases ← Phase.ofStep phases r.phases
       workers := r.workers
+      ahead := r.ahead
       let valid := r.error == "" && r.chain.bankHash == x.block.bankHash
       tell sock votes (executedEvent x valid)
       if valid then
