@@ -37,7 +37,7 @@ def main : IO Unit := do
   let ring ← Ipc.Ring.create 128 1536 waiter
   let sh : Shared := {
     metrics := (← Ipc.Metrics.create), sock := noFd, toVerify := #[], toGossip := #[],
-    toNet := (← Ipc.Ring.create 2 1536 waiter), gossipWaiter := waiter, directory := directory, httpFd := noFd,
+    toNet := (← Outbound.create 2 1536 waiter), gossipWaiter := waiter, directory := directory, httpFd := noFd,
     tvuSock := noFd, toBlocks := #[ring], toRepair := (← Ipc.Ring.create 2 256 waiter),
     seenBase := (← Sys.mmapShared (256 * 256)), xdp := Xdp.Port.off, ring := false }
   let cfg : Config := {
