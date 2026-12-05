@@ -1708,8 +1708,8 @@ def changesProgram (a : Sbpf.Account) : Bool :=
 def codeBudget : Nat := 268435456
 
 /-- Accounts hashed aside while a block runs, on the last worker (`step`): the batches sent and not yet
-answered (from `next` on: each account's place in the block's `touched`, and the account as hashed), and
-those answered (the place, the account, its hash). -/
+answered (from `next` on: each account's place in the block's `touched`, or `Sbpf.notFound` for one of the
+footer's vote accounts, and the account as hashed), and those answered (the place, the account, its hash). -/
 structure Aside where
   sentIdx : Array (Array Nat)
   sentAcc : Array (Array Sbpf.Account)
@@ -1788,30 +1788,43 @@ def writesLast (last : Array UInt64) (uses : Array (Array (ByteArray × Bool))) 
 
 /-- The lattice hash moved by what a block changed (`touched`, each as it was, with what it added to the
 hash before if that is on record): each account's present state hashed (by the workers of `pool`), unless it
-is still exactly as it was hashed while the block went (`aside`); each account's new hash noted in the world. -/
+is still exactly as it was hashed while the block went (`aside`); each account's new hash noted in the world.
+(And how many were hashed here, at the end.) -/
 def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array UInt64) (touched : Array Sbpf.Account)
-    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) : IO (World × Array UInt64) := do
+    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) : IO (World × Array UInt64 × Nat) := do
   let doneIdx := aside.doneIdx
   let doneAcc := aside.doneAcc
   let doneHash := aside.doneHash
   let mut world := world0
   let mut earlyAt : Array Nat := Array.replicate touched.size Sbpf.notFound
+  -- (those hashed with no place, the footer's vote accounts: found by their address)
+  let mut byKeys : Array ByteArray := Array.emptyWithCapacity 1024
+  let mut byAt : Array Nat := Array.emptyWithCapacity 1024
+  let mut bySlots : Array UInt64 := Array.replicate 4096 0
   for hk : k in [0:doneIdx.size] do
     let i := doneIdx[k]
     if h : i < earlyAt.size then
       earlyAt := earlyAt.set i k h
+    else if h2 : k < doneAcc.size then
+      bySlots := Leader.keyLinkGrowing bySlots byKeys doneAcc[k].key
+      byKeys := byKeys.push doneAcc[k].key
+      byAt := byAt.push k
   -- (the accounts as they are now are hashed together: sixteen chunks at a time, whoever's they are)
   let mut nows : Array Sbpf.Account := Array.emptyWithCapacity touched.size
   let mut inputs : Array ByteArray := Array.emptyWithCapacity touched.size
   for hk : k in [0:touched.size] do
     let was := touched[k]
     let now ← world.get was.key
-    let e := if h : k < earlyAt.size then earlyAt[k] else Sbpf.notFound
-    let early := if h : e < doneAcc.size then (doneAcc[e]).key == now.key && same doneAcc[e] now
-      && (if h2 : e < doneHash.size then doneHash[e].size == 2048 else false) else false
-    if !early && e != Sbpf.notFound then
-      if h : k < earlyAt.size then
-        earlyAt := earlyAt.set k Sbpf.notFound h
+    let e1 := if h : k < earlyAt.size then earlyAt[k] else Sbpf.notFound
+    let early1 := if h : e1 < doneAcc.size then (doneAcc[e1]).key == now.key && same doneAcc[e1] now
+      && (if h2 : e1 < doneHash.size then doneHash[e1].size == 2048 else false) else false
+    let b := if early1 || byKeys.size == 0 then Sbpf.notFound else Sbpf.keyAt bySlots byKeys now.key
+    let e2 := if h : b < byAt.size then byAt[b] else Sbpf.notFound
+    let early2 := if h : e2 < doneAcc.size then (doneAcc[e2]).key == now.key && same doneAcc[e2] now
+      && (if h2 : e2 < doneHash.size then doneHash[e2].size == 2048 else false) else false
+    let early := early1 || early2
+    if h : k < earlyAt.size then
+      earlyAt := earlyAt.set k (if early1 then e1 else if early2 then e2 else Sbpf.notFound) h
     nows := nows.push now
     if now.lamports != 0 && !early then
       inputs := inputs.push (LtHash.accountInput now.lamports now.data now.executable now.owner now.key)
@@ -1846,7 +1859,193 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
         hashed := hashed + 1
     sumFile := LtHash.addToFile (LtHash.addToFile sumFile before true Fast.quick) after false Fast.quick
     world := world.noteHash now.key after
-  return (world, LtHash.ofFile sumFile)
+  return (world, LtHash.ofFile sumFile, inputs.size)
+
+/-! ## The footer's vote accounts
+
+The footer credits the vote accounts its certificates name (`Footer.work`). What it writes depends on the block's
+certificates and time, on what the block's start fixed (the manifest, the leader schedule, the epoch), and on the
+accounts it reads; on nothing the block's transactions do but through those accounts. So it is worked out while
+the transactions are out with the workers, a little at a time, every account read recorded as read (`reads`);
+at the block's end each is read again, and what was worked out is gone on from only if every one is still the
+same (`Footer.holds`), and else worked out afresh. Both ways it is the same function on the same inputs. -/
+
+/-- The footer's vote accounts as far as worked out: `stage` 0, nothing yet; 1 and 2, the validators of the
+reward certificate (2: from `rank` on); 3 and 4, those of the finality certificate; 5, the leader's share; 6, the
+bytes of each account, from the `rank`th on (`written`: those that have any); 7, done. Of each pass, the slot it
+is about, when it ended (`nanos`), the stake of all, and the epoch's vote rewards (`possible`, `perEpoch`). Every
+account read, as read (`reads`); how many of `written` went to be hashed (`sent`). -/
+structure Footer where
+  stage : Nat
+  rank : Nat
+  migrationEpoch : UInt64
+  rankedOrder : Array Snapshot.Voter
+  rankedEpoch : UInt64
+  about : UInt64
+  nanos : UInt64
+  total : UInt64
+  possible : UInt64
+  perEpoch : UInt64
+  voteKeys : Array ByteArray
+  voteSlots : Array UInt64
+  votes : Array (Sbpf.Account × Alpenglow.VoteState)
+  leaderReward : UInt64
+  leaderCredited : String
+  written : Array Sbpf.Account
+  reads : Array Sbpf.Account
+  sent : Nat
+
+/-- Nothing worked out yet, with the validators in order as the chain had them (`rankedOrder`, of `rankedEpoch`). -/
+def Footer.start (rankedOrder : Array Snapshot.Voter) (rankedEpoch : UInt64) : Footer :=
+  ⟨0, 0, 0, rankedOrder, rankedEpoch, 0, 0, 0, 0, 0, Array.emptyWithCapacity 1024, Array.replicate 4096 0,
+    Array.emptyWithCapacity 1024, 0, "nobody", Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, 0⟩
+
+/-- Whether more is to be worked out. -/
+def Footer.pending (f : Footer) : Bool := f.stage < 7
+
+/-- `count` steps more of the footer's vote accounts of block `slot` of `epoch` (`certs`, produced at
+`producedAt`), reading accounts in `world`: a step is one account read, credited or written, or a pass begun. -/
+def Footer.work (f : Footer) (world : World) (certs : Alpenglow.Certs) (manifest : Snapshot.Manifest) (leaderVotes : ByteArray)
+    (slot epoch producedAt : UInt64) (count : Nat) : IO Footer := do
+  -- (taken apart, so that what is added to does not copy: each array is in `f` alone)
+  let ⟨stage0, rank0, migrationEpoch0, rankedOrder0, rankedEpoch0, about0, nanos0, total0, possible0, perEpoch0, voteKeys0,
+    voteSlots0, votes0, leaderReward0, leaderCredited0, written0, reads0, sent⟩ := f
+  let mut stage := stage0
+  let mut rank := rank0
+  let mut migrationEpoch := migrationEpoch0
+  let mut rankedOrder := rankedOrder0
+  let mut rankedEpoch := rankedEpoch0
+  let mut about := about0
+  let mut nanos := nanos0
+  let mut total := total0
+  let mut possible := possible0
+  let mut perEpoch := perEpoch0
+  let mut voteKeys := voteKeys0
+  let mut voteSlots := voteSlots0
+  let mut votes := votes0
+  let mut leaderReward := leaderReward0
+  let mut leaderCredited := leaderCredited0
+  let mut written := written0
+  let mut reads := reads0
+  let mut budget := count
+  while budget != 0 && stage < 7 do
+    budget := budget - 1
+    if stage == 0 then
+      let genesis ← world.get genesisCertificate
+      reads := reads.push genesis
+      migrationEpoch := if genesis.data.size >= 8 && manifest.slotsPerEpoch != 0 then (scheduleOf manifest).epochOf (Wire.u64 genesis.data 0) else 0xFFFFFFFFFFFFFFFE
+      stage := 1
+    else if stage == 1 || stage == 3 then
+      about := if stage == 1 then certs.rewardSlot else certs.finalSlot
+      if about == 0 then
+        stage := stage + 2
+      else
+        let stakes := stakesOf manifest ((scheduleOf manifest).epochOf about)
+        -- (the validators in order: the same for every block of an epoch)
+        if stakes.epoch != rankedEpoch || rankedOrder.size == 0 then
+          rankedOrder := Alpenglow.ranks stakes.voters
+          rankedEpoch := stakes.epoch
+        total := stakes.total
+        -- when the slot in question ended, counted back from when this block was produced by the time the slots
+        -- after it took (Agave's `calc_slot_timestamp`)
+        nanos := producedAt - SlotTime.span manifest.regimes (about + 1) slot
+        let inflation ← world.get voteRewardAccount
+        reads := reads.push inflation
+        possible := 0
+        perEpoch := 0
+        if Wire.u64 inflation.data 16 == epoch then
+          possible := Wire.u64 inflation.data 0
+          perEpoch := Wire.u64 inflation.data 8
+        else if inflation.data.size >= 49 && Wire.u8 inflation.data 24 == 1 && Wire.u64 inflation.data 41 == epoch then
+          possible := Wire.u64 inflation.data 25
+          perEpoch := Wire.u64 inflation.data 33
+        rank := 0
+        stage := stage + 1
+    else if stage == 2 || stage == 4 then
+      -- (the next validator the certificate names, if any)
+      let bits := if stage == 2 then certs.rewardBits else certs.finalBits
+      while rank < rankedOrder.size && !(Alpenglow.namedByAny bits rank) do
+        rank := rank + 1
+      if hr : rank < rankedOrder.size then
+        let v := rankedOrder[rank]
+        let mut at_ := Sbpf.keyAt voteSlots voteKeys v.vote
+        if at_ == Sbpf.notFound then
+          let account ← world.get v.vote
+          reads := reads.push account
+          let parsed := Alpenglow.VoteState.parse account.data
+          if account.owner == Bank.voteProgram && parsed.ok then
+            at_ := votes.size
+            voteSlots := Sbpf.keyLink voteSlots voteKeys v.vote votes.size
+            voteKeys := voteKeys.push v.vote
+            votes := votes.push (account, parsed)
+        if hv : at_ < votes.size then
+          let (account, was) := votes[at_]'hv
+          let mut st := was
+          if stage == 2 then
+            st := st.voted about nanos
+            let reward := Alpenglow.ratio possible v.stake perEpoch total
+            leaderReward := Alpenglow.saturating leaderReward (reward - reward / 2)
+            if reward / 2 != 0 then
+              st := st.credit migrationEpoch epoch (reward / 2)
+          else
+            st := (st.rooted about).voted about nanos
+          votes := votes.set at_ (account, st) hv
+        rank := rank + 1
+      else
+        stage := stage + 1
+    else if stage == 5 then
+      -- the leader is credited the other half of every reward
+      if certs.rewardSlot != 0 && leaderReward != 0 then
+        let leaderVote := LeaderSchedule.leaderAt leaderVotes slot
+        let mut at_ := Sbpf.keyAt voteSlots voteKeys leaderVote
+        if at_ == Sbpf.notFound && leaderVote.size == 32 then
+          let account ← world.get leaderVote
+          reads := reads.push account
+          let parsed := Alpenglow.VoteState.parse account.data
+          if account.owner == Bank.voteProgram && parsed.ok then
+            at_ := votes.size
+            voteKeys := voteKeys.push leaderVote
+            votes := votes.push (account, parsed)
+        if hv : at_ < votes.size then
+          let (account, st) := votes[at_]'hv
+          votes := votes.set at_ (account, st.credit migrationEpoch epoch leaderReward) hv
+          leaderCredited := Base58.encode leaderVote
+      rank := 0
+      stage := 6
+    else
+      -- (each account as the footer leaves it)
+      if hk : rank < votes.size then
+        let (account, st) := votes[rank]
+        let data := st.bytes
+        if data.size != 0 then
+          written := written.push { account with data := data }
+        rank := rank + 1
+      else
+        stage := 7
+  return ⟨stage, rank, migrationEpoch, rankedOrder, rankedEpoch, about, nanos, total, possible, perEpoch, voteKeys, voteSlots, votes,
+    leaderReward, leaderCredited, written, reads, sent⟩
+
+/-- The next sixteen accounts of `f.written` sent to be hashed aside (`Aside.send`, with no place in the block's
+changes: `latticeMoved` finds them by their address). If there is no room, none are sent, then or later. -/
+def Footer.toAside (f : Footer) (aside : Aside) (pool : Array Parallel.Worker) : IO (Footer × Aside) := do
+  let stop := min f.written.size (f.sent + 16)
+  let mut idx : Array Nat := Array.emptyWithCapacity 16
+  let mut accounts : Array Sbpf.Account := Array.emptyWithCapacity 16
+  for hk : k in [f.sent:stop] do
+    if h : k < f.written.size then
+      idx := idx.push Sbpf.notFound
+      accounts := accounts.push f.written[k]
+  let before := aside.sentIdx.size
+  let after ← aside.send pool idx accounts
+  return ({ f with sent := if after.sentIdx.size > before then stop else f.written.size }, after)
+
+/-- Whether every account `f` read is still as it was read, in `world`. -/
+def Footer.holds (f : Footer) (world : World) : IO Bool := do
+  for was in f.reads do
+    let now ← world.get was.key
+    if !(same was now) then
+      return false
+  return true
 
 /-! ## Working ahead
 
@@ -2240,6 +2439,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut ahead : Ahead := match following with
     | some x => if parallel then Ahead.start x w c else Ahead.none
     | none => Ahead.none
+  -- (and for this block's footer: its vote accounts (`Footer`), then their hashes, by the worker that hashes)
+  let earlyCerts := Alpenglow.parse (if parallel && !o.choose then block.certificates else ByteArray.empty)
+  let footing := parallel && !o.choose && earlyCerts.error == "" && (earlyCerts.rewardSlot == 0 || earlyCerts.rewardSlot + 8 == slot)
+  let mut footerSpec := Footer.start rankedOrder rankedEpoch
   -- ---- the transactions, in order
   let mut signatures : UInt64 := 0
   let mut fees : UInt64 := 0
@@ -2427,8 +2630,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             for x in pool do
               if x.queue.size != 0 && !(← x.hear.isEmpty) then
                 heard := true
-            if !heard && ahead.pending o.snapshot then
-              ahead ← ahead.work world o.snapshot
+            if !heard then
+              if footing && footerSpec.pending then
+                footerSpec ← footerSpec.work world earlyCerts manifest leaderVotes slot epoch block.producedAt 4
+              else if footing && hashing && footerSpec.sent < footerSpec.written.size && aside.sentIdx.size - aside.next < 2 then
+                let (f, a) ← footerSpec.toAside aside pool
+                footerSpec := f
+                aside := a
+              else if ahead.pending o.snapshot then
+                ahead ← ahead.work world o.snapshot
         if !heard && tooLarge.size == 0 then
           -- (every answer ring wakes the same waiter)
           if hp : 0 < pool.size then
@@ -2711,79 +2921,24 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     return ⟨c, certs.error, 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
   if certs.rewardSlot != 0 && certs.rewardSlot + 8 != slot then
     return ⟨c, s!"its footer rewards slot {certs.rewardSlot}, which is not eight slots back", 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
-  -- (the vote accounts it credits, and for each the account and its state as the footer leaves it)
-  let mut voteKeys : Array ByteArray := Array.emptyWithCapacity 1024
-  let mut voteSlots : Array UInt64 := Array.replicate 4096 0
-  let mut votes : Array (Sbpf.Account × Alpenglow.VoteState) := Array.emptyWithCapacity 1024
-  let mut leaderReward : UInt64 := 0
-  let mut leaderCredited := "nobody"
-  let genesis ← world.get genesisCertificate
-  let migrationEpoch := if genesis.data.size >= 8 && manifest.slotsPerEpoch != 0 then (scheduleOf manifest).epochOf (Wire.u64 genesis.data 0) else 0xFFFFFFFFFFFFFFFE
-  for pass in [0:2] do
-    let about := if pass == 0 then certs.rewardSlot else certs.finalSlot
-    if about != 0 then
-      let stakes := stakesOf manifest ((scheduleOf manifest).epochOf about)
-      -- (the validators in order: the same for every block of an epoch)
-      if stakes.epoch != rankedEpoch || rankedOrder.size == 0 then
-        rankedOrder := Alpenglow.ranks stakes.voters
-        rankedEpoch := stakes.epoch
-      let ranked := rankedOrder
-      -- when the slot in question ended, counted back from when this block was produced by the time the slots
-      -- after it took (Agave's `calc_slot_timestamp`)
-      let nanos := block.producedAt - SlotTime.span manifest.regimes (about + 1) slot
-      let inflation ← world.get voteRewardAccount
-      let mut possible : UInt64 := 0
-      let mut perEpoch : UInt64 := 0
-      if Wire.u64 inflation.data 16 == epoch then
-        possible := Wire.u64 inflation.data 0
-        perEpoch := Wire.u64 inflation.data 8
-      else if inflation.data.size >= 49 && Wire.u8 inflation.data 24 == 1 && Wire.u64 inflation.data 41 == epoch then
-        possible := Wire.u64 inflation.data 25
-        perEpoch := Wire.u64 inflation.data 33
-      for hr : rank in [0:ranked.size] do
-        if Alpenglow.namedByAny (if pass == 0 then certs.rewardBits else certs.finalBits) rank then
-          let v := ranked[rank]'hr.upper
-          let mut at_ := Sbpf.keyAt voteSlots voteKeys v.vote
-          if at_ == Sbpf.notFound then
-            let account ← world.get v.vote
-            let parsed := Alpenglow.VoteState.parse account.data
-            if account.owner == Bank.voteProgram && parsed.ok then
-              at_ := votes.size
-              voteSlots := Sbpf.keyLink voteSlots voteKeys v.vote votes.size
-              voteKeys := voteKeys.push v.vote
-              votes := votes.push (account, parsed)
-          if hv : at_ < votes.size then
-            let (account, was) := votes[at_]'hv
-            let mut st := was
-            if pass == 0 then
-              st := st.voted about nanos
-              let reward := Alpenglow.ratio possible v.stake perEpoch stakes.total
-              leaderReward := Alpenglow.saturating leaderReward (reward - reward / 2)
-              if reward / 2 != 0 then
-                st := st.credit migrationEpoch epoch (reward / 2)
-            else
-              st := (st.rooted about).voted about nanos
-            votes := votes.set at_ (account, st) hv
-  -- the leader is credited the other half of every reward
-  if certs.rewardSlot != 0 && leaderReward != 0 then
-    let leaderVote := LeaderSchedule.leaderAt leaderVotes slot
-    let mut at_ := Sbpf.keyAt voteSlots voteKeys leaderVote
-    if at_ == Sbpf.notFound && leaderVote.size == 32 then
-      let account ← world.get leaderVote
-      let parsed := Alpenglow.VoteState.parse account.data
-      if account.owner == Bank.voteProgram && parsed.ok then
-        at_ := votes.size
-        voteKeys := voteKeys.push leaderVote
-        votes := votes.push (account, parsed)
-    if hv : at_ < votes.size then
-      let (account, st) := votes[at_]'hv
-      votes := votes.set at_ (account, st.credit migrationEpoch epoch leaderReward) hv
-      leaderCredited := Base58.encode leaderVote
-  for vote in votes do
-    let (account, st) := vote
-    let data := st.bytes
-    if data.size != 0 then
-      closing := closing.push { account with data := data }
+  -- (the vote accounts it credits, and for each the account as the footer leaves it: `Footer`; as far as it was
+  -- worked out while the transactions ran, if every account it read is still the same)
+  let mut footer := Footer.start rankedOrder rankedEpoch
+  let mut footerAhead := false
+  if footerSpec.stage != 0 then
+    if ← footerSpec.holds world then
+      footer := footerSpec
+      footerAhead := true
+  while footer.pending do
+    footer ← footer.work world certs manifest leaderVotes slot epoch block.producedAt 1048576
+  rankedOrder := footer.rankedOrder
+  rankedEpoch := footer.rankedEpoch
+  let votes := footer.votes
+  let leaderReward := footer.leaderReward
+  let leaderCredited := footer.leaderCredited
+  let migrationEpoch := footer.migrationEpoch
+  for a in footer.written do
+    closing := closing.push a
   -- the block's hash joins the recent blockhashes
   let oldRecent ← world.get recentBlockhashesSysvar
   closing := closing.push { oldRecent with data := recentBlockhashesWith oldRecent.data block.blockhash lamportsPerSignature }
@@ -2841,13 +2996,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   processed := processed.push cached
   us ← Phase.lap us Phase.footer
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
-  let (moved, sum) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot
+  let (moved, sum, hashedAtEnd) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot
   world := moved
   if o.lines then
     for was in touched do
       let now ← world.get was.key
       IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   us ← Phase.lap us Phase.lattice
+  if o.timing && parallel then
+    IO.println s!"timing: footer worked out ahead {if footerAhead then "yes" else "no"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
   if o.timing then
     IO.println s!"timing: accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
   let inner := Sha256.hash (c.bankHash ++ u64 signatures ++ block.blockhash)
