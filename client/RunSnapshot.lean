@@ -325,7 +325,10 @@ def probe (sources : Array (UInt32 × UInt16 × String)) : IO (Array Probe) := d
   let mut probes : Array Probe := #[]
   for h : k in [0:pids.size] do
     let at_ := page + 32 * k.toUInt64
-    probes := probes.push (if Sys.isErr (pids[k]'h.upper) then ⟨0, 0, 0⟩ else ⟨← Mem.load64 at_, ← Mem.load64 (at_ + 8), ← Mem.load64 (at_ + 16)⟩)
+    let status ← Mem.load64 at_
+    let bytes ← Mem.load64 (at_ + 8)
+    let us ← Mem.load64 (at_ + 16)
+    probes := probes.push (if Sys.isErr (pids[k]'h.upper) then ⟨0, 0, 0⟩ else ⟨status, bytes, us⟩)
   Sys.unmap page 4096
   return probes
 
@@ -479,19 +482,19 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
       let mut rest := offers
       IO.println s!"    read from each that serves it for {probeMs / 1000} s, all at once, the fastest first:"
       for _ in [0:offers.size] do
-        let mut best := 0
-        let mut bestRate : UInt64 := 0
+        let mut fastestAt := 0
+        let mut fastestRate : UInt64 := 0
         let mut i := 0
         for offer in rest do
           let (_, _, sent) := offer
-          if i == 0 || sent.rate > bestRate then
-            best := i
-            bestRate := sent.rate
+          if i == 0 || sent.rate > fastestRate then
+            fastestAt := i
+            fastestRate := sent.rate
           i := i + 1
         let mut others : Array (String × String × Probe) := #[]
         i := 0
         for offer in rest do
-          if i == best then
+          if i == fastestAt then
             let (at_, line, p) := offer
             let what := if p.bytes != 0 then s!"{size p.bytes} in {Fmt.tenths (p.us / 100000)} s, {size p.rate}/s"
               else if p.status == 0 then s!"no answer in {probeMs / 1000} s"
