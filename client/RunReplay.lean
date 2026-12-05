@@ -2354,7 +2354,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     -- (the stake rewards a block pays: by the slot params of this, the epoch's first block, the slot-time
     -- features just turned on included, as Agave sets them before it counts the blocks)
     let perBlock := Epoch.rewardsPerBlock (SlotTime.at_ manifest.regimes slot)
+    let turnFrom ← Sys.monoMs
     let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest (Epoch.distinct (world.allStakeKeys manifest)) epoch supply height latest perBlock
+    if o.timing then
+      IO.println s!"slot {slot}: epoch {epoch} begins at block height {height}: its stake rewards worked out in {(← Sys.monoMs) - turnFrom} ms"
     opening := writes
     supply := supplyNow
     owing := rows
@@ -2367,7 +2370,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
     let share := (height - first).toNat
     if hs : height >= first ∧ share < owingFrom.size ∧ share + 1 < owingFrom.size then
+      let payFrom ← Sys.monoMs
       let (writes, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) (share + 2 == owingFrom.size)
+      if o.timing then
+        IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'(by omega) - owingFrom[share]'(by omega)} accounts paid in {(← Sys.monoMs) - payFrom} ms"
       opening := writes
       supply := supply + created
       if share + 2 == owingFrom.size then
@@ -3004,9 +3010,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   us ← Phase.lap us Phase.lattice
   if o.timing && parallel then
-    IO.println s!"timing: footer worked out ahead {if footerAhead then "yes" else "no"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
+    IO.println s!"timing: slot {slot}: footer worked out ahead {if footerAhead then "yes" else "no"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
   if o.timing then
-    IO.println s!"timing: accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
+    IO.println s!"timing: slot {slot}: new bank {Phase.at_ us Phase.bank / 1000} ms, accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
   let inner := Sha256.hash (c.bankHash ++ u64 signatures ++ block.blockhash)
   let bankHash := Sha256.hash (inner ++ LtHash.bytes sum)
   -- what the signature checkers found
@@ -3017,14 +3023,26 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     bad := bad + (if answer.size == 8 then Wire.u64 answer 0 else 0xFFFFFFFF)
   us ← Phase.lap us Phase.checks
   if o.timing && hearChecker.size != 0 then
-    IO.println s!"timing: waited {Phase.at_ us Phase.checks / 1000} ms for the signature checks"
+    IO.println s!"timing: slot {slot}: waited {Phase.at_ us Phase.checks / 1000} ms for the signature checks"
   let took := (← Sys.monoMs) - started
+  -- (following the chain, with --timing: what each block held, beside where its time went)
+  if o.live && o.timing && !(block.bankHash.size == 32 && bankHash != block.bankHash) then
+    IO.println s!"timing: slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
   if !o.live || (block.bankHash.size == 32 && bankHash != block.bankHash) then
     IO.println s!"slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
     if o.lines then
       IO.println s!"footer: final slot {certs.finalSlot} ({certs.finalBits.size} bitmaps), reward slot {certs.rewardSlot} ({certs.rewardBits.size} bitmaps), leader reward {leaderReward} to {leaderCredited}, migration epoch {migrationEpoch}"
     IO.println s!"  bank hash  {Base58.encode bankHash}"
     IO.println s!"  the block's {Base58.encode block.bankHash}  {if bankHash == block.bankHash then "MATCH" else "(differs)"}{if hearChecker.size == 0 then "" else if bad == 0 then " · signatures valid" else s!" · {bad} SIGNATURES DO NOT VERIFY"}"
+    -- (following the chain, a block shows up here only if its bank hash differs: then what went into it, as
+    -- Agave logs a bank it freezes, and every account the block changed, as `--lines` shows them, to compare)
+    if o.live then
+      IO.println s!"  made of: parent bank hash {Base58.encode c.bankHash}, signatures {signatures}, last blockhash {Base58.encode block.blockhash}, accounts lattice hash checksum {Base58.encode (LtHash.checksum sum)}"
+      IO.println s!"  epoch {epoch}, block height {height}, parent slot {c.slot}{if owing.size != 0 then s!", stake rewards still owed to {owing.size / 56} accounts" else ""}"
+      if !o.lines then
+        for was in touched do
+          let now ← world.get was.key
+          IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   -- the programs' machine code, kept within its budget (`Sbpf.Machine.trim`)
   machine := machine.trim codeBudget slot
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
