@@ -11,9 +11,10 @@ worse: a program that measures how long something took as the difference of two 
 gets a time below zero. The clocks that only move forward are left alone, and so are the processes the
 command starts (they are not traced). Exits as the command does.
 
-Only a reading that reaches the kernel is seen. The client's programs make the system call themselves,
-so on x86-64 Linux every one is; an x86-64 program run under an emulator on arm64 (Rosetta, qemu) has
-its readings answered without a system call, and runs here with its clock as it is.
+Only a reading that reaches the kernel is seen. The client's programs make the system call themselves
+when they are traced (untraced, they read the clocks through the vDSO: `Sys.vdsoClock`), so on x86-64
+Linux every one is; an x86-64 program run under an emulator on arm64 (Rosetta, qemu) has its readings
+answered without a system call, and runs here with its clock as it is.
 """
 import ctypes
 import os

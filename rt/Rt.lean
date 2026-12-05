@@ -89,6 +89,8 @@ same memory can be written. Its first 16 bytes there hold the memory file's desc
 is handed out. -/
 def codeArena : UInt64 := 0x20000030
 def freeLists : UInt64 := 0x20000100
+/-- Where the vDSO's `clock_gettime` is, once `Sys.vdsoClock` has looked (1: there is none to use). -/
+def vdsoClock : UInt64 := 0x20000F00
 def chunkSize : UInt64 := 0x400000
 def bigThreshold : UInt64 := 0x100000
 def hugeThreshold : UInt64 := 0x4000000
