@@ -74,7 +74,8 @@ def usage : String :=
   "  --workers N    run the transactions of each block on N processes, each as soon as those it depends on\n" ++
   "                 are kept (default 0: here, one after another)\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
-  "  --follow       after a block whose hash differs, continue from the block's own hash\n" ++
+  "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
+  "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
   "  --timing       say where each block's time went\n" ++
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
@@ -2603,7 +2604,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   if o.timing then
     IO.println s!"timing: accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
   let inner := Sha256.hash (c.bankHash ++ u64 signatures ++ block.blockhash)
-  let mut bankHash := Sha256.hash (inner ++ LtHash.bytes sum)
+  let bankHash := Sha256.hash (inner ++ LtHash.bytes sum)
   -- what the signature checkers found
   us ← Phase.lap us Phase.close
   let mut bad : UInt64 := 0
@@ -2620,8 +2621,6 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       IO.println s!"footer: final slot {certs.finalSlot} ({certs.finalBits.size} bitmaps), reward slot {certs.rewardSlot} ({certs.rewardBits.size} bitmaps), leader reward {leaderReward} to {leaderCredited}, migration epoch {migrationEpoch}"
     IO.println s!"  bank hash  {Base58.encode bankHash}"
     IO.println s!"  the block's {Base58.encode block.bankHash}  {if bankHash == block.bankHash then "MATCH" else "(differs)"}{if hearChecker.size == 0 then "" else if bad == 0 then " · signatures valid" else s!" · {bad} SIGNATURES DO NOT VERIFY"}"
-  if o.follow && block.bankHash.size == 32 then
-    bankHash := block.bankHash
   -- the programs' machine code, kept within its budget (`Sbpf.Machine.trim`)
   machine := machine.trim codeBudget slot
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
@@ -2840,7 +2839,8 @@ def main : IO Unit := do
   let mut votes : UInt16 := 0
   let mut lines := false
   -- for looking into a block that does not match: carry on from the block's own bank hash, so that what
-  -- later blocks read of it (the slot hashes) is right and their transactions can still be compared
+  -- later blocks read of it (the slot hashes) is right and their transactions can still be compared (offline
+  -- only: a run with --live must never build on a block whose bank hash differs)
   let mut follow := false
   -- say where each block's time went
   let mut timing := false
@@ -2918,6 +2918,9 @@ def main : IO Unit := do
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
+  if live && follow then
+    fail "--follow is not for --live: a live run never builds on a block whose bank hash differs from the one its footer states"
+    return
   if stateDir == "" || blocksDir == "" then
     fail usage
   -- how long the genesis made slots (`SlotTime.genesis`): mainnet's, 400 ms, unless given
@@ -3621,7 +3624,9 @@ def main : IO Unit := do
         tell sock votes (executedEvent w (r.chain.bankHash == w.block.bankHash))
         if live && r.chain.bankHash != w.block.bankHash then
           stopAt stopFile w.slot s!"slot {w.slot}: its bank hash differs from the one its footer states, on slot {final.slot}. The state saved is that of slot {savedSlot}, and the blocks since are in {blocksDir}"
-        c := r.chain
+        -- (with --follow, offline only, the chain goes on from the bank hash the block's footer states: what was
+        -- worked out here stays what the block is checked against, above, and is never replaced by it)
+        c := if o.follow && !live && w.block.bankHash.size == 32 then { r.chain with bankHash := w.block.bankHash } else r.chain
       -- it is final: what it changed joins the final world, and of the chains executed ahead only those
       -- built on it stay
       let turned := c.manifest.epochStakes.size != final.manifest.epochStakes.size
