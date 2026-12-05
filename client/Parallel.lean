@@ -311,13 +311,23 @@ def receiptOf (b : ByteArray) (bank : Bank.Bank) : Bank.Receipt := Id.run do
   return ⟨String.fromUTF8! error, Wire.u8 b 0 == 1, fee, units, limit, loaded, Array.emptyWithCapacity 0, ByteArray.empty,
     { bank with accounts := accounts }, "", Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
 
-/-- An answer followed by how long the worker took over the transaction, from its message to the answer
-(microseconds): `receiptOf` reads nothing past the accounts. -/
-def withTook (b : ByteArray) (us : UInt64) : ByteArray := Wire.putU64 b us
+/-- An answer followed by when the worker was busy (microseconds; `receiptOf` reads nothing past the
+accounts): how long it worked after it sent its answer before this one (on what it keeps for the block),
+when it sent that answer and when it began this transaction (`Sys.nowUs`: the monotonic clock, the same in
+every process; 0 for no answer before), and last how long it took over the transaction, from its message to
+the answer. Only clocks are read: nothing is decided by them. -/
+def withTimes (b : ByteArray) (after answered began took : UInt64) : ByteArray :=
+  Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 b after) answered) began) took
 
-/-- How long the worker took, by an answer (`withTook`; 0 if it does not say). -/
+/-- How long the worker took, by an answer (`withTimes`; 0 if it does not say). -/
 def tookOf (b : ByteArray) : UInt64 :=
   if b.size >= 45 then Wire.u64 b (b.size - 8) else 0
+
+/-- The rest of what an answer says of its worker's time (`withTimes`): how long it worked after its answer
+before, when it sent that answer, and when it began this transaction (all 0 if it does not say: an answer
+is 41 bytes at least). -/
+def timesOf (b : ByteArray) : UInt64 × UInt64 × UInt64 :=
+  if b.size >= 73 then (Wire.u64 b (b.size - 32), Wire.u64 b (b.size - 24), Wire.u64 b (b.size - 16)) else (0, 0, 0)
 
 /-- `m` with no program registered (their machine code given back first). -/
 def forgetPrograms (m0 : Sbpf.Machine) : Sbpf.Machine :=
@@ -757,6 +767,10 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
   -- (the accounts held for the block, `cachePlace`)
   let mut slots : Array Nat := Array.replicate 65536 0
   let mut holding : Array Sbpf.Account := Array.emptyWithCapacity 4096
+  -- (when it last sent an answer, and how long it worked after that before it looked for the next message:
+  -- told with the next answer, `withTimes`)
+  let mut answered : UInt64 := 0
+  let mut after : UInt64 := 0
   repeat
     let quick ← spinPop ask 2000000
     let got ← if quick.isSome then pure quick else ask.recv 1000
@@ -826,10 +840,10 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
           let bank : Bank.Bank := (⟨machine, accounts, blockhash, machine.lamportsPerSignature⟩ : Bank.Bank).withPrograms again true
           let receipt := bank.process tx false
           machine := { receipt.bank.machine with clock := machine.clock }
-          -- (with how long it took, from the message to the answer: `tookOf`)
+          -- (with how long it took, from the message to the answer: `tookOf`; and when it was busy: `timesOf`)
           let reply := answer receipt accounts
           let ran ← Sys.nowUs
-          send hear (withTook reply (if ran >= began then ran - began else 0))
+          send hear (withTimes reply after answered began (if ran >= began then ran - began else 0))
           let done ← Sys.nowUs
           usage := usage.add receipt.frames machine (1000 * (done - started))
           if done - written >= 30000000 then
@@ -843,6 +857,9 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
             let (s2, h2) := cachePut slots holding now
             slots := s2
             holding := h2
+          let free ← Sys.nowUs
+          answered := done
+          after := if free >= done then free - done else 0
 
 -- ------------------------------------------------------------------------- the order
 

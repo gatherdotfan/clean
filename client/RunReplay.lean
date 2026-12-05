@@ -1204,7 +1204,34 @@ def mark : Nat := 26
 def faultBase : Nat := 27
 /-- the process's major page faults when the last phase ended (`Sys.majorFaults`) -/
 def faultMark : Nat := 49
-def size : Nat := 50
+-- (the workers, for the `workers` line: `workersLine`)
+/-- the times `step`'s loop waited for an answer (`wait`); at each, added up: the workers that run transactions
+with none in hand, the transactions free to go but not sent, and those not sent that wait for others -/
+def waits : Nat := 50
+def emptySum : Nat := 51
+def readySum : Nat := 52
+def blockedSum : Nat := 53
+/-- the same three, each times the microseconds of that wait -/
+def emptyUs : Nat := 54
+def readyUs : Nat := 55
+def blockedUs : Nat := 56
+/-- transactions sent to a worker with others in hand: how many, the microseconds from their sending to the
+worker starting them, added up, and the most of one -/
+def queued : Nat := 57
+def queuedUs : Nat := 58
+def queuedMost : Nat := 59
+/-- the same, of those sent to a worker with none in hand -/
+def picked : Nat := 60
+def pickedUs : Nat := 61
+def pickedMost : Nat := 62
+/-- for each worker, from `byWorker + perWorker * wi`: its answers; the microseconds it worked after sending
+an answer before it looked for the next message, added up, and the most once; and of its transactions that
+were sent to it before it sent the answer before theirs: how many, the microseconds from that answer to it
+starting them, added up, and the most of one -/
+def byWorker : Nat := 63
+def perWorker : Nat := 6
+def workersMost : Nat := 33
+def size : Nat := byWorker + perWorker * workersMost
 
 def names : Array String := #["cache", "bank", "plan", "send", "wait", "load", "run", "take", "keep", "drain",
   "footer", "lattice", "checks", "close", "blocks", "certs", "ask", "settle", "save", "lead", "sleep", "loop"]
@@ -1230,6 +1257,46 @@ def restart (us : Array UInt64) : Array UInt64 :=
 
 /-- The major page faults counted in phase `p`. -/
 def faultsIn (us : Array UInt64) (p : Nat) : UInt64 := at_ us (faultBase + p)
+
+/-- `us` with `v` at `p` if it is more than what is there. -/
+def keepMost (us : Array UInt64) (p : Nat) (v : UInt64) : Array UInt64 :=
+  if h : p < us.size then (if v > us[p] then us.set p v h else us) else us
+
+/-- Whether the workers' count at `k` is the most of one, not a sum. -/
+def isMost (k : Nat) : Bool :=
+  k == queuedMost || k == pickedMost || (k >= byWorker && ((k - byWorker) % perWorker == 2 || (k - byWorker) % perWorker == 5))
+
+/-- `us` with a wait for an answer counted (`waits`): `empty` workers that run transactions had none in hand,
+`ready` transactions were free to go but not sent, `blocked` not sent waited for others, for `waited`
+microseconds. -/
+def waitSeen (us : Array UInt64) (empty ready blocked waited : UInt64) : Array UInt64 :=
+  let us := add (add (add (add us waits 1) emptySum empty) readySum ready) blockedSum blocked
+  add (add (add us emptyUs (empty * waited)) readyUs (ready * waited)) blockedUs (blocked * waited)
+
+/-- The top bit of when a transaction was sent (`step`'s `sentAt`): its worker had others in hand. -/
+def behind : UInt64 := 0x8000000000000000
+
+/-- `us` with what worker `wi`'s answer `b` says of its time counted, for a transaction sent at `sent`
+(`Sys.nowUs`, with `behind`): see `queued`, `picked` and `byWorker`. -/
+def answerSeen (us0 : Array UInt64) (wi : Nat) (sent : UInt64) (b : ByteArray) : Array UInt64 := Id.run do
+  let (after, answered, began) := Parallel.timesOf b
+  if began == 0 then
+    return us0
+  let sentUs := sent &&& ~~~behind
+  let waited := if began >= sentUs then began - sentUs else 0
+  let mut us := us0
+  if sent &&& behind != 0 then
+    us := keepMost (add (add us queued 1) queuedUs waited) queuedMost waited
+  else
+    us := keepMost (add (add us picked 1) pickedUs waited) pickedMost waited
+  if wi < workersMost then
+    let p := byWorker + perWorker * wi
+    us := keepMost (add (add us p 1) (p + 1) after) (p + 2) after
+    -- (sent to it before it sent the answer before: from that answer on, only the worker kept it waiting)
+    if answered != 0 && sentUs <= answered then
+      let gap := if began >= answered then began - answered else 0
+      us := keepMost (add (add us (p + 3) 1) (p + 4) gap) (p + 5) gap
+  return us
 
 /-- `us` with the time since it was last marked added at `p`, and the major page faults since then too, and
 marked now. -/
@@ -1265,6 +1332,9 @@ def ofStep (us0 step : Array UInt64) : IO (Array UInt64) := do
     us := add us (faultBase + p) v
     countedFaults := countedFaults + v
   us := add us (faultBase + close) (if faulted >= countedFaults then faulted - countedFaults else 0)
+  -- (the workers': added up, or the most kept)
+  for k in [waits:size] do
+    us := if isMost k then keepMost us k (at_ step k) else add us k (at_ step k)
   return put (put (add (add us close (if took >= counted then took - counted else 0)) steps 1) mark now) faultMark faults
 
 /-- The sum of the timed phases. -/
@@ -1306,6 +1376,35 @@ def line (phases : Array UInt64) (us final workerFaults : UInt64) : String := Id
     if faultsIn phases k != 0 then
       s := s ++ s!" {names[k]} {faultsIn phases k}"
   return s ++ s!", the workers' {workerFaults}"
+
+/-- `n / d` to a tenth (0 if `d` is 0). -/
+def ratio (n d : UInt64) : String := Fmt.tenths (if d == 0 then 0 else n * 10 / d)
+
+/-- The workers in an interval, as a line (microseconds):
+- at the waits for an answer (`waits`), on average, and weighed by the time each took: the workers that run
+  transactions with none in hand (`empty`), the transactions free to go not sent (`ready`), and those not
+  sent that wait for others (`blocked`);
+- the transactions sent to a worker with others in hand (`behind others`), and those sent to one with none:
+  how many, and from their sending to the worker starting them, added up and the most of one;
+- for each worker that answered (`w` and its number): its answers, then the time it worked after sending an
+  answer before it looked for the next message (added up/the most once), and of its transactions sent to it
+  before it sent the answer before theirs, how many, then from that answer to it starting them (added up/the
+  most of one).
+The time between blocks, when no worker runs a transaction, is that of the phases outside `send`, `wait`,
+`load`, `run`, `take` and `keep` (`line`). -/
+def workersLine (us : Array UInt64) : String := Id.run do
+  let n := at_ us waits
+  let w := at_ us wait
+  let mut s := s!"workers      at {n} waits for an answer, on average: {ratio (at_ us emptySum) n} empty, {ratio (at_ us readySum) n} ready, {ratio (at_ us blockedSum) n} blocked"
+  s := s ++ s!" (by the time waited: {ratio (at_ us emptyUs) w}, {ratio (at_ us readyUs) w}, {ratio (at_ us blockedUs) w})"
+  s := s ++ s!"; sent behind others {at_ us queued}, waited {at_ us queuedUs} us (most {at_ us queuedMost})"
+  s := s ++ s!"; sent to an empty worker {at_ us picked}, waited {at_ us pickedUs} us (most {at_ us pickedMost})"
+  s := s ++ "; by worker, answers: after answering us/most, next already there: count, answer to start us/most:"
+  for wi in [0:workersMost] do
+    let p := byWorker + perWorker * wi
+    if at_ us p != 0 then
+      s := s ++ s!" w{wi} {at_ us p}: {at_ us (p + 1)}/{at_ us (p + 2)}, {at_ us (p + 3)}: {at_ us (p + 4)}/{at_ us (p + 5)}"
+  return s
 
 end Phase
 
@@ -1887,6 +1986,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut holders : Array UInt64 := Array.replicate firsts.size 0
   let mut onWorker : Array Nat := Array.replicate n Parallel.idle
   let mut chained : Array (Array Nat) := Array.replicate pool.size (Array.emptyWithCapacity 0)
+  -- (for the `workers` line, `Phase`: when each was sent (`Sys.nowUs`, with `Phase.behind` if its worker had
+  -- others in hand), how many are not sent yet, and how many of those wait for others)
+  let mut sentAt : Array UInt64 := Array.replicate n 0
+  let mut unsent : UInt64 := n.toUInt64
+  let mut blocked : UInt64 := 0
+  for hk : k in [0:min n waits.size] do
+    have : k < min n waits.size := hk.upper
+    if waits[k]'(by omega) != 0 then
+      blocked := blocked + 1
   -- ---- the transactions, in order
   let mut signatures : UInt64 := 0
   let mut fees : UInt64 := 0
@@ -2028,12 +2136,26 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                   holders := Parallel.noteHolders holders mine owns uses aligned wi
                   -- (those that wait for it may follow it there)
                   chained := Parallel.offer chained (if hu : u < unlocks.size then unlocks[u] else Array.emptyWithCapacity 0) deps onWorker writesTable
+                  let sent ← Sys.nowUs
+                  if hs : u < sentAt.size then
+                    sentAt := sentAt.set u (if inHand != 0 then sent ||| Phase.behind else sent) hs
+                  unsent := unsent - 1
+                  if early then
+                    blocked := blocked - 1
                 else if !early then
                   tooLarge := tooLarge.push u
                   if ho : u < onWorker.size then
                     onWorker := onWorker.set u Parallel.here ho
                   holders := Array.replicate holders.size 0
+                  unsent := unsent - 1
         us ← Phase.lap us Phase.send
+        -- (what this wait is for: `Phase.waitSeen`)
+        let mut empty : UInt64 := 0
+        for wi in [0:txWorkers] do
+          if hw : wi < pool.size then
+            if pool[wi].queue.size == 0 then
+              empty := empty + 1
+        let waitedBefore := Phase.at_ us Phase.wait
         let mut heard := false
         for wi in [0:pool.size] do
           if hw : wi < pool.size then
@@ -2077,6 +2199,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             else
               waiter.cancel
         us ← Phase.lap us Phase.wait
+        us := Phase.waitSeen us empty (unsent - blocked) blocked (Phase.at_ us Phase.wait - waitedBefore)
     let tx := if h : t < candidates.size then candidates[t] else Tx.failed ""
     let raw := if h : t < stream.offered.size then stream.offered[t] else ByteArray.empty
     let msg := tx.message
@@ -2155,6 +2278,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     us ← Phase.lap us (if fromWorker then Phase.take else Phase.run)
     if fromWorker then
       us := Phase.add (Phase.add us Phase.onWorkers 1) Phase.workerUs (Parallel.tookOf answered)
+      us := Phase.answerSeen us (if ho : t < onWorker.size then onWorker[t] else Parallel.idle)
+        (if hs : t < sentAt.size then sentAt[t] else 0) answered
     else
       us := Phase.add us Phase.here 1
     machine := { receipt.bank.machine with clock := clock }
@@ -2305,6 +2430,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           waitsFor := waitsFor.set v left hv
           if left == 0 && (if ho : v < onWorker.size then onWorker[v] else 0) == Parallel.idle then
             ready := Parallel.insertSorted ready v
+            blocked := blocked - 1
       chained := Parallel.offer chained freed deps onWorker writesTable
   -- (the hashes still to come back)
   if hashing then
@@ -3550,6 +3676,8 @@ def main : IO Unit := do
         IO.println s!"slot {final.slot}: {n} blocks executed, every bank hash matching, {early} of them before they were final, {certified} certificates checked{if invalid != 0 then s!", {invalid} blocks not valid" else ""} · {(now - reported) / (n - reportedAt)} ms a block · {if tip > final.slot then tip - final.slot else 0} slots behind"
         IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults)
         IO.println (fetch.line fetchNow)
+        if workers.size != 0 then
+          IO.println (Phase.workersLine phases)
         fetch := {}
         reported := now
         reportedAt := n
@@ -3559,6 +3687,8 @@ def main : IO Unit := do
       else if !live && timing && Phase.at_ phases Phase.mark - since >= 5000000 then
         let wf ← faultsOf workerPids
         IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) (if wf >= workerFaultsAt then wf - workerFaultsAt else 0))
+        if workers.size != 0 then
+          IO.println (Phase.workersLine phases)
         workerFaultsAt := wf
         since := Phase.at_ phases Phase.mark
         phases := Phase.restart phases
@@ -3624,6 +3754,8 @@ def main : IO Unit := do
         IO.println s!"slot {final.slot}: {n - reportedAt} blocks made final in the last {(now - reported) / 1000} s, none now · {if tip > final.slot then tip - final.slot else 0} slots behind"
         IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) workerFaults)
         IO.println (fetch.line fetchNow)
+        if workers.size != 0 then
+          IO.println (Phase.workersLine phases)
         fetch := {}
         reported := now
         reportedAt := n
@@ -3639,6 +3771,8 @@ def main : IO Unit := do
     IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) (if wf >= workerFaultsAt then wf - workerFaultsAt else 0))
     if live then
       IO.println (fetch.line (Fetch.sample askSlot askFirst final.slot (← Sys.monoMs) askFetcher.size.toUInt64 asking.busy waiting).1)
+    if workers.size != 0 then
+      IO.println (Phase.workersLine phases)
   if live then
     let _ ← checkpoint world dir blocksDir savedSlot final
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"
