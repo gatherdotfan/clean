@@ -1,0 +1,3 @@
+status cache: 300 of 300 agree (179 found a repeat)
+plan, its table unchanged: kept
+plan, its table changed: dropped
