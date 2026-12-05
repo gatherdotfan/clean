@@ -13,6 +13,10 @@
 #   deploy/ec2/step2-follow.sh stop       # 3. stop the watcher and both (ctrl-c of `run` does too)
 #   deploy/ec2/step2-follow.sh status     #    one line: running or not, slot, lag, egress; and the machine's
 #   deploy/ec2/step2-follow.sh profile [S] #    S seconds (60) of CPU profile of the executor and its busiest worker
+#   deploy/ec2/step2-follow.sh profile-at SLOT [S]  # the same, S seconds (300), once the executor passes SLOT
+#   deploy/ec2/step2-follow.sh copy-state NAME      # after `stop`: a copy of the saved state, $DATA/state-NAME
+#   deploy/ec2/step2-follow.sh upload s3://B/P      # after `stop`: $DATA/step2, the state copies and the files
+#                                                   #    an epoch's turn leaves, to S3 (needs the AWS CLI and a role)
 #
 # It never votes and never leads a block: the executor is started without --identity (with it, the
 # executor would make blocks in the slots the schedule gives that identity) and without --votes, no
@@ -518,6 +522,70 @@ cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and it
   cat "$out"
 }
 
+executed_slot() {  # the slot of the executor's last "N blocks executed" line in replay.log (0 if none yet)
+  local s
+  s=$(grep -E '^slot [0-9]+: [0-9]+ blocks executed' "$RUN/replay.log" 2>/dev/null | tail -n 1 | sed -nE 's/^slot ([0-9]+):.*/\1/p')
+  echo "${s:-0}"
+}
+
+cmd_profile_at() {  # profile-at SLOT [SECONDS]: waits for the executor to pass SLOT, then profiles it for SECONDS (300)
+  local slot=${1:-} secs=${2:-300} now
+  case "$slot" in ''|*[!0-9]*) echo "step2: profile-at SLOT [SECONDS], SLOT a slot number"; exit 1 ;; esac
+  case "$secs" in ''|*[!0-9]*|0) echo "step2: profile-at SLOT [SECONDS], SECONDS a whole number"; exit 1 ;; esac
+  alive replay || { echo "step2: the executor is not running"; exit 1; }
+  say "profile-at: a ${secs}s profile once the executor passes slot $slot (now at $(executed_slot))"
+  # (it ends by itself: when the slot is passed, or when the executor is no longer running)
+  while :; do
+    now=$(executed_slot)
+    if [ "$now" -ge "$slot" ]; then
+      say "profile-at: the executor is at slot $now: profiling"
+      cmd_profile "$secs"
+      say "profile-at: done"
+      return 0
+    fi
+    alive replay || { say "profile-at: the executor stopped before slot $slot (it was at $now): no profile"; exit 1; }
+    sleep "${PROFILE_AT_EVERY:-2}"
+  done
+}
+
+cmd_copy_state() {  # copy-state NAME: a copy of the saved state in $DATA/state-NAME, with nothing running
+  local name=${1:-} to
+  case "$name" in ''|*[!A-Za-z0-9_-]*) echo "step2: copy-state NAME, NAME of letters, digits, - and _"; exit 1 ;; esac
+  to="$DATA/state-$name"
+  if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (the executor saves its state as it stops)"; exit 1; fi
+  [ -n "$(ls -A "$STATE" 2>/dev/null)" ] || { echo "step2: no state in $STATE"; exit 1; }
+  [ -e "$to" ] && { echo "step2: $to is there already"; exit 1; }
+  say "copy-state: copying $STATE ($(du -sh "$STATE" | cut -f1)) to $to, at slot $(grep -oE '"slot": [0-9]+' "$STATE/state.json" 2>/dev/null | grep -oE '[0-9]+')"
+  local t=$SECONDS
+  if ! cp -a --reflink=auto "$STATE" "$to.part"; then say "copy-state: the copy failed (the partial one is $to.part)"; exit 1; fi
+  mv "$to.part" "$to"
+  say "copy-state: done in $((SECONDS - t)) s: $to"
+}
+
+cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with nothing running
+  local dest=${1:-} rc=0 d f t=$SECONDS
+  case "$dest" in s3://?*) ;; *) echo "step2: upload s3://BUCKET/PREFIX"; exit 1 ;; esac
+  dest=${dest%/}
+  # (after the run only: what goes to S3 leaves by the network interface, which the egress cap counts)
+  if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (an upload now would count against the egress cap)"; exit 1; fi
+  command -v aws >/dev/null || { echo "step2: the AWS CLI is not installed (sudo snap install aws-cli --classic)"; exit 1; }
+  say "upload: $RUN (logs, samples, profiles, blocks) to $dest/step2"
+  aws s3 sync --only-show-errors "$RUN" "$dest/step2" >> "$RUN/upload.log" 2>&1 || rc=1
+  for d in "$DATA"/state-*; do
+    [ -d "$d" ] || continue
+    case "$d" in *.part) continue ;; esac
+    say "upload: $d ($(du -sh "$d" | cut -f1)) to $dest/$(basename "$d")"
+    aws s3 sync --only-show-errors "$d" "$dest/$(basename "$d")" >> "$RUN/upload.log" 2>&1 || rc=1
+  done
+  # (the state itself is the size of the copies: only what an epoch's turn and the last save leave beside it)
+  for f in "$STATE"/rewards.bin "$STATE"/stakes-*.bin "$STATE"/bank.bin "$STATE"/state.json; do
+    [ -f "$f" ] || continue
+    aws s3 cp --only-show-errors "$f" "$dest/state-final/$(basename "$f")" >> "$RUN/upload.log" 2>&1 || rc=1
+  done
+  if [ "$rc" = 0 ]; then say "upload: done in $((SECONDS - t)) s"
+  else say "upload: FAILED in part after $((SECONDS - t)) s (see $RUN/upload.log; rerun: sync sends only what is missing)"; exit 1; fi
+}
+
 case "${1:-}" in
   snapshot) cmd_snapshot ;;
   run) cmd_run ;;
@@ -525,5 +593,8 @@ case "${1:-}" in
   stop) cmd_stop ;;
   status) cmd_status ;;
   profile) cmd_profile "${2:-}" ;;
+  profile-at) cmd_profile_at "${2:-}" "${3:-}" ;;
+  copy-state) cmd_copy_state "${2:-}" ;;
+  upload) cmd_upload "${2:-}" ;;
   *) sed -n '2,40p' "$0"; exit 1 ;;
 esac

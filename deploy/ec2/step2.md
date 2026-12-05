@@ -168,3 +168,20 @@ never those of a later `run`, and `stop` then ends anything still running.
 
 Then copy off `/var/lib/leansol/step2/` and the step 1 results, and stop or terminate the instance.
 Instance store is erased on stop, including the 210 GB state, and the next run loads a snapshot again.
+
+## A profile at a given slot, a copy of the state, the upload
+
+```sh
+setsid deploy/ec2/step2-follow.sh profile-at 478223950 300 &   # 300 s of profile once the executor passes the slot
+deploy/ec2/step2-follow.sh stop; deploy/ec2/step2-follow.sh copy-state pre; setsid deploy/ec2/step2-follow.sh run &
+deploy/ec2/step2-follow.sh upload s3://BUCKET/run4             # after the last `stop`
+```
+
+`profile-at` waits on the executor's `N blocks executed` lines (the final slot) and ends by itself, profiled
+or not, once the slot is passed or the executor stops. `copy-state` refuses while anything runs (the executor
+saves its state as it stops), and writes `$DATA/state-NAME.part` first, renamed when whole: on the i4i's ext4
+RAID there is no reflink, so 210 GB takes minutes. `upload` also refuses while anything runs, since what it
+sends leaves by the network interface and would count against `EGRESS_CAP_GB`; it sends `$DATA/step2` (logs,
+samples, profiles, the blocks kept), each `$DATA/state-*` copy, and from the state only `rewards.bin`,
+`stakes-*.bin`, `bank.bin` and `state.json`. It needs the AWS CLI (`sudo snap install aws-cli --classic`)
+and an instance role allowed to write to the bucket. A rerun sends only what is missing.
