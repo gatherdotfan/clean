@@ -35,6 +35,8 @@ stakes-12.bin shorter than its header: STOPS: stakes-12.bin is not an epoch's st
 stakes-12.bin of another epoch: STOPS: stakes-12.bin holds the stakes of epoch 11
 stakes-12.bin longer than it may be: STOPS: stakes-12.bin is longer than it may be (1000 bytes)
 rewards.bin as the turn writes it: taken
+rewards.bin as the turn writes it, with no reward (one block pays none): taken
+rewards.bin as the turn writes it, with blocks that pay none: taken
 rewards.bin missing: STOPS: the epoch's stake rewards are being paid, but rewards.bin, which records them, is missing
 rewards.bin not readable: STOPS: rewards.bin cannot be read (errno 13)
 rewards.bin empty: STOPS: rewards.bin is cut short (0 bytes)
@@ -42,6 +44,13 @@ rewards.bin cut inside the shares: STOPS: rewards.bin is cut short: 4 shares, 20
 rewards.bin cut inside a reward: STOPS: rewards.bin is damaged: its rewards are not whole (1697 bytes)
 rewards.bin a count of shares past its end: STOPS: rewards.bin is cut short: 18374686479671623684 shares, 40 bytes
 rewards.bin longer than it may be: STOPS: rewards.bin is longer than it may be (4096 bytes)
+rewards.bin whose blocks pay none of its reward: STOPS: rewards.bin is damaged: its blocks pay 0 of its rewards, but it holds 1
+rewards.bin whose blocks pay all but its last reward: STOPS: rewards.bin is damaged: its blocks pay 2 of its rewards, but it holds 3
+rewards.bin whose blocks pay past its rewards: STOPS: rewards.bin is damaged: its blocks pay 4 of its rewards, but it holds 3
+rewards.bin whose first block starts past its first reward: STOPS: rewards.bin is damaged: its first block pays from reward 1, not from the first
+rewards.bin whose blocks go back: STOPS: rewards.bin is damaged: its share bounds go back
+rewards.bin with no block: STOPS: rewards.bin is damaged: 1 share bound(s), where a payout of one block has two
+rewards.bin with no share at all: STOPS: rewards.bin is damaged: 0 share bound(s), where a payout of one block has two
 processed-1096.bin as a checkpoint writes it: 3 blocks, 6 words
 processed-1096.bin missing: STOPS: has a bank.bin of slot 1096 but no processed-1096.bin, the transactions its last blocks processed (a state saved before they were kept: move it away to start from the snapshot)
 processed-1096.bin a directory: STOPS: processed-1096.bin cannot be read (errno 21)
