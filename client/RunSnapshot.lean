@@ -50,7 +50,8 @@ def usage : String :=
   "    --nodes HOST:PORT a running leansol node (default 127.0.0.1:9184): its view of gossip says\n" ++
   "                      how many validators announce the snapshot being loaded\n" ++
   "    --find            list the full snapshots validators announce in gossip, each with the newest\n" ++
-  "                      incremental snapshot on it, and who serves them\n" ++
+  "                      incremental snapshot on it, and who serves them (up to 4; of two or more, each\n" ++
+  "                      is read from for 3 s, all at once, and the fastest is listed first)\n" ++
   "      --base SLOT     only the full snapshot of SLOT (an incremental for a store loaded from it)\n" ++
   "      --private       ask sources at private addresses too (a test cluster)\n" ++
   "    --incremental-file ARCHIVE, --incremental-url URL\n" ++
@@ -252,6 +253,82 @@ structure Announced where
 def redirected (status : Nat) : Bool :=
   status == 303 || status == 302 || status == 301 || status == 307
 
+/-- How long each source of a snapshot is read from, to find the fastest. -/
+def probeMs : UInt64 := 3000
+
+/-- What a source sent when read from for `probeMs`: its answer, the bytes of the archive, in how many
+microseconds from asking. -/
+structure Probe where
+  status : UInt64
+  bytes : UInt64
+  us : UInt64
+  deriving Inhabited
+
+/-- Bytes a second. -/
+def Probe.rate (p : Probe) : UInt64 := p.bytes * 1000000 / max p.us 1
+
+/-- Asks each source (address, port, path of the archive) for the archive, all at once, each in a process
+of its own, and reads what comes for `probeMs`. The server sets the pace, as on mainnet, where one sent
+20 MiB/s and another serving the same snapshot three times that: the load takes the time the archive
+takes to arrive. A source that does not answer in time is stopped, and is counted as having sent nothing. -/
+def probe (sources : Array (UInt32 × UInt16 × String)) : IO (Array Probe) := do
+  -- (for each source: its answer, the bytes, the time)
+  let page ← Sys.mmapShared 4096
+  let mut pids : Array UInt64 := #[]
+  for h : k in [0:min sources.size 128] do
+    let (ip, port, path) := sources[k]'(Nat.lt_of_lt_of_le h.upper (Nat.min_le_left _ _))
+    let at_ := page + 32 * k.toUInt64
+    let pid ← Sys.fork
+    if pid == 0 then
+      Sys.dieWithParent
+      let started ← Sys.nowUs
+      let r ← httpOpen "GET" ip port path 0 probeMs
+      Mem.store64 at_ r.status.toUInt64
+      if r.status == 200 then
+        -- (each read waits half a second at most, so that the time is kept to)
+        Sys.setTimeout r.fd 20 500
+        let mut bytes := r.body.size.toUInt64
+        repeat
+          if (← Sys.nowUs) - started >= probeMs * 1000 then
+            break
+          let chunk ← Sys.read r.fd 1048576
+          if chunk.size == 0 then
+            break
+          bytes := bytes + chunk.size.toUInt64
+        Mem.store64 (at_ + 16) ((← Sys.nowUs) - started)
+        Mem.store64 (at_ + 8) bytes
+      if r.fd != 0 then
+        Sys.close r.fd
+      Sys.exit 0
+    pids := pids.push pid
+  -- each has had its time, and a second more; one still going then is stopped
+  let deadline := (← Sys.monoMs) + probeMs + 1000
+  -- (the processes not yet ended: those that started, until each is reaped)
+  let mut running : Array UInt64 := #[]
+  for pid in pids do
+    if !(Sys.isErr pid) then
+      running := running.push pid
+  while running.size != 0 && (← Sys.monoMs) < deadline do
+    let pid ← Sys.reapChild
+    if pid == 0 then
+      IO.sleep 20
+    else
+      let mut still : Array UInt64 := #[]
+      for other in running do
+        if other != pid then
+          still := still.push other
+      running := still
+  for pid in running do
+    Sys.kill pid 9
+  for _ in running do
+    let _ ← Sys.waitChild
+  let mut probes : Array Probe := #[]
+  for h : k in [0:pids.size] do
+    let at_ := page + 32 * k.toUInt64
+    probes := probes.push (if Sys.isErr (pids[k]'h.upper) then ⟨0, 0, 0⟩ else ⟨← Mem.load64 at_, ← Mem.load64 (at_ + 8), ← Mem.load64 (at_ + 16)⟩)
+  Sys.unmap page 4096
+  return probes
+
 /-- `leansol snapshot --find`: which full snapshots validators announce, with the newest incremental snapshot on
 each, and who serves them. With `base`, only the full snapshot of that slot (to find an incremental for a store
 loaded from it). Sources at addresses that are not public are asked only with `allowPrivate`. -/
@@ -331,12 +408,18 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
     let mut serving := 0
     let mut silent : UInt64 := 0
     let mut hidden : UInt64 := 0
+    -- what is said of each source, in the order asked, and whether it serves the snapshot; and of those
+    -- that do, where, and what is said of them
+    let mut notes : Array (Bool × String) := #[]
+    let mut servers : Array (UInt32 × UInt16 × String) := #[]
+    let mut servingNotes : Array String := #[]
     for source in RunProgram.split e.sources 32 do
       let (ip, port) := RunBlock.parseAddr source
       let mut note := ""
+      let mut serves := false
       if ip != 0 && !(Ip.isPublic ip) && !allowPrivate then
         hidden := hidden + 1
-      if ip != 0 && (Ip.isPublic ip || allowPrivate) && asked < 12 && serving < 2 then
+      if ip != 0 && (Ip.isPublic ip || allowPrivate) && asked < 12 && serving < 4 then
         asked := asked + 1
         let r ← httpOpen "HEAD" ip port "/snapshot.tar.bz2" 0 3000
         if r.fd != 0 then
@@ -348,6 +431,8 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
               Sys.close file.fd
             if file.status == 200 then
               serving := serving + 1
+              serves := true
+              servers := servers.push (ip, port, r.location)
               note := s!"serves it, {size file.length}:\n      leansol snapshot --url http://{source}{r.location}"
               -- and the newest incremental it has on it (Agave's RPC: on its newest full snapshot, this one)
               let ri ← httpOpen "HEAD" ip port "/incremental-snapshot.tar.bz2" 0 3000
@@ -373,7 +458,60 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
         else
           silent := silent + 1
       if note != "" then
-        IO.println s!"    {source} {note}"
+        notes := notes.push (serves, s!"    {source} {note}")
+        if serves then
+          servingNotes := servingNotes.push s!"    {source} {note}"
+    -- Of two or more that serve it, the fastest first: the load takes the first. (Not with --base: that is
+    -- asked while a full snapshot loads, whose download a probe would slow, for an incremental snapshot.)
+    let mut fastest : Array String := #[]
+    if base == 0 && servers.size > 1 then
+      let probes ← probe servers
+      -- each that serves it: where, what is said of it, what it sent
+      let mut offers : Array (String × String × Probe) := #[]
+      let mut k := 0
+      for server in servers do
+        let (ip, port, _) := server
+        let sent : Probe := if h : k < probes.size then probes[k] else ⟨0, 0, 0⟩
+        let line := if h : k < servingNotes.size then servingNotes[k] else ""
+        offers := offers.push (s!"{Ip.toString ip}:{port}", line, sent)
+        k := k + 1
+      -- the fastest first (of equal speeds, and of those that sent nothing, the one asked first)
+      let mut rest := offers
+      IO.println s!"    read from each that serves it for {probeMs / 1000} s, all at once, the fastest first:"
+      for _ in [0:offers.size] do
+        let mut best := 0
+        let mut bestRate : UInt64 := 0
+        let mut i := 0
+        for offer in rest do
+          let (_, _, sent) := offer
+          if i == 0 || sent.rate > bestRate then
+            best := i
+            bestRate := sent.rate
+          i := i + 1
+        let mut others : Array (String × String × Probe) := #[]
+        i := 0
+        for offer in rest do
+          if i == best then
+            let (at_, line, p) := offer
+            let what := if p.bytes != 0 then s!"{size p.bytes} in {Fmt.tenths (p.us / 100000)} s, {size p.rate}/s"
+              else if p.status == 0 then s!"no answer in {probeMs / 1000} s"
+              else if p.status != 200 then s!"answers {p.status}"
+              else s!"sent nothing in {probeMs / 1000} s"
+            IO.println s!"      {at_} {what}"
+            fastest := fastest.push line
+          else
+            others := others.push offer
+          i := i + 1
+        rest := others
+    -- (the n-th line of one that serves it is that of the n-th fastest, when they were read from)
+    let mut n := 0
+    for entry in notes do
+      let (serves, line) := entry
+      if serves then
+        IO.println (if h : n < fastest.size then fastest[n] else line)
+        n := n + 1
+      else
+        IO.println line
     if silent != 0 then
       IO.println s!"    ({silent} more advertise an RPC port that does not answer from here)"
     if hidden != 0 then
