@@ -275,6 +275,12 @@ def finv (a : Fp) : Fp := fpow a (p.set 0 (p[0]'(by omega) - 2) (by omega))
 def fsqrt (a : Fp) : Fp :=
   fpow a #v[0xee7fbfffffffeaab, 0x07aaffffac54ffff, 0xd9cc34a83dac3d89, 0xd91dd2e13ce144af, 0x92c6e9ed90d2eb35, 0x0680447a8e5ff9a6]
 
+/-- The power `(p − 3)/4`. Times `a` it is `fsqrt a`; where that is a root of `a` (not 0), it is that root's
+inverse, since their product is the power `(p − 1)/2`, which is 1 for a square. (For 0 it is 0, as the
+inverse of 0 is taken to be.) -/
+def fsqrtLess (a : Fp) : Fp :=
+  fpow a #v[0xee7fbfffffffeaaa, 0x07aaffffac54ffff, 0xd9cc34a83dac3d89, 0xd91dd2e13ce144af, 0x92c6e9ed90d2eb35, 0x0680447a8e5ff9a6]
+
 /-- Is `r` a square root of `a`? -/
 def isRoot (r a : Fp) : Bool := same (fmul r r) a
 
@@ -361,13 +367,16 @@ def sqrt (x : Fp2) : Option Fp2 := Id.run do
   if !isRoot alpha norm then
     return none
   let first := fmul (fadd x.a alpha) half
-  let mut r := fsqrt first
+  -- (`c`: the power that gives the root `r` and, halved, the inverse of `2r`)
+  let mut c := fsqrtLess first
+  let mut r := fmul c first
   if !isRoot r first then
     let second := fmul (fsub x.a alpha) half
-    r := fsqrt second
+    c := fsqrtLess second
+    r := fmul c second
     if !isRoot r second then
       return none
-  let root : Fp2 := ⟨r, fmul x.b (finv (fadd r r))⟩
+  let root : Fp2 := ⟨r, fmul x.b (fmul c half)⟩
   return if same (sqr root) x then some root else none
 
 /-- Is a number larger than its negative? (Of a point's two possible `y`, this tells which one it has.) -/
@@ -448,7 +457,7 @@ def scale (a : Point) (k : Array UInt64) : Point := Id.run do
 
 /-- The same point with `z = 1`. -/
 def affine (a : Point) : Point :=
-  if a.isInfinity then a
+  if a.isInfinity || a.z.same Fp2.one then a
   else
     let zi := a.z.inv
     ⟨a.x.mul zi.sqr, (a.y.mul zi.sqr).mul zi, Fp2.one⟩
@@ -459,6 +468,32 @@ def same (a b : Point) : Bool :=
     let za := a.z.sqr
     let zb := b.z.sqr
     (a.x.mul zb).same (b.x.mul za) && ((a.y.mul zb).mul b.z).same ((b.y.mul za).mul a.z)
+
+/-- `affine` of each point (none the point at infinity), with one inversion for all of them: the inverse of
+each `z` is the inverse of the product of all, times the product of the others. -/
+def affineAll (pts : Array Point) : Array Point := Id.run do
+  -- the product of the `z` before each point (those that are not 1 already)
+  let mut before : Array Fp2 := Array.emptyWithCapacity pts.size
+  let mut all := Fp2.one
+  for q in pts do
+    before := before.push all
+    if !q.z.same Fp2.one then
+      all := all.mul q.z
+  -- from the last point back: the inverse of the product of the `z` up to and including it
+  let mut inverse := all.inv
+  let mut out := pts
+  for hj : j in [0:pts.size] do
+    have : j < pts.size := hj.upper
+    let k := pts.size - 1 - j
+    let q := pts[pts.size - 1 - j]'(by omega)
+    if !q.z.same Fp2.one then
+      if hb : k < before.size then
+        let zi := inverse.mul before[k]
+        inverse := inverse.mul q.z
+        if ho : k < out.size then
+          let zz := zi.sqr
+          out := out.set k ⟨q.x.mul zz, (q.y.mul zz).mul zi, Fp2.one⟩ ho
+  return out
 
 /-- The curve's parameter is minus this; its bits steer the pairing. -/
 def parameter : UInt64 := 0xd201000000010000
@@ -536,6 +571,59 @@ def toWide (a : Point) : ByteArray :=
 
 end Point
 
+/-- A point of the plain curve over the numbers themselves: `Point` holds it over pairs whose second halves
+are zero, which costs three times the work. The same coordinates, `(x/z², y/z³)`, and the same steps, so
+the same numbers come out: for adding up many keys. -/
+structure G1 where
+  x : Fp
+  y : Fp
+  z : Fp
+  deriving Inhabited
+
+namespace G1
+def infinity : G1 := ⟨one, one, zero⟩
+def isInfinity (a : G1) : Bool := Bls12381.isZero a.z
+/-- A point of the plain curve (the second halves of its coordinates are zero). -/
+def ofPoint (a : Point) : G1 := ⟨a.x.a, a.y.a, a.z.a⟩
+def toPoint (a : G1) : Point := ⟨⟨a.x, zero⟩, ⟨a.y, zero⟩, ⟨a.z, zero⟩⟩
+def neg (a : G1) : G1 := ⟨a.x, fneg a.y, a.z⟩
+
+/-- `Point.double`. -/
+def double (a : G1) : G1 :=
+  let xx := fmul a.x a.x
+  let yy := fmul a.y a.y
+  let yyyy := fmul yy yy
+  let s := fadd a.x yy
+  let d1 := fsub (fsub (fmul s s) xx) yyyy
+  let d := fadd d1 d1
+  let e := fadd (fadd xx xx) xx
+  let x := fsub (fsub (fmul e e) d) d
+  let y2 := fadd yyyy yyyy
+  let y4 := fadd y2 y2
+  let yz := fmul a.y a.z
+  ⟨x, fsub (fmul e (fsub d x)) (fadd y4 y4), fadd yz yz⟩
+
+/-- `Point.add`. Where `b` has `z = 1` (a key as read), the products by 1 are left out. -/
+def add (a b : G1) : G1 :=
+  if a.isInfinity then b
+  else if b.isInfinity then a
+  else
+    let za := fmul a.z a.z
+    let unit := same b.z one
+    let ua := if unit then a.x else fmul a.x (fmul b.z b.z)
+    let sa := if unit then a.y else fmul (fmul a.y b.z) (fmul b.z b.z)
+    let h := fsub (fmul b.x za) ua
+    let r := fsub (fmul (fmul b.y a.z) za) sa
+    if isZero h then
+      if isZero r then a.double else infinity
+    else
+      let hh := fmul h h
+      let hhh := fmul h hh
+      let v := fmul ua hh
+      let x := fsub (fsub (fsub (fmul r r) hhh) v) v
+      ⟨x, fsub (fmul r (fsub v x)) (fmul sa hhh), fmul (if unit then a.z else fmul a.z b.z) h⟩
+end G1
+
 /-- The order of both groups: a point of either, times this, is nothing. Four words, least significant first. -/
 def orderWords : Vector UInt64 4 := #v[0xffffffff00000001, 0x53bda402fffe5bfe, 0x3339d80809a1d805, 0x73eda753299d7d48]
 def order : Array UInt64 := orderWords.toArray
@@ -605,6 +693,9 @@ def polynomial (coefficients : Array Fp2) (x : Fp2) : Fp2 := Id.run do
     r := (r.mul x).add coefficients[coefficients.size - 1 - k]
   return r
 
+/-- `−b/a` of the curve `mapToCurve` maps to first. -/
+def minusBOverA : Fp2 := (Fp2.neg ⟨small 1012, small 1012⟩).mul (Fp2.inv ⟨zero, small 240⟩)
+
 /-- A point of the twisted curve from a pair of numbers. The simplified SWU map finds a point of
 another curve, `y² = x³ + 240u·x + 1012(1 + u)`, and a map of degree three (whose coefficients are small
 fractions; the nines and twenty-sevens under them go into `z`) carries it to the twisted curve. -/
@@ -614,7 +705,7 @@ def mapToCurve (t : Fp2) : Point := Id.run do
   let z : Fp2 := ⟨minus 2, minus 1⟩
   let zt := z.mul t.sqr
   let v := zt.sqr.add zt
-  let mut x := if v.isZero then b.mul (z.mul a).inv else (b.neg.mul a.inv).mul (Fp2.one.add v.inv)
+  let mut x := if v.isZero then b.mul (z.mul a).inv else minusBOverA.mul (Fp2.one.add v.inv)
   -- `x` if `x³ + a·x + b` has a root, or else `z·t²·x`, which then has one
   let mut root := Fp2.zero
   match (((x.sqr.add a).mul x).add b).sqrt with
@@ -649,34 +740,56 @@ abbrev Fp12 := Vector Fp2 6
 
 def one12 : Fp12 := #v[Fp2.one, Fp2.zero, Fp2.zero, Fp2.zero, Fp2.zero, Fp2.zero]
 
-/-- Eleven coefficients brought down to six. -/
-def reduce (r : Vector Fp2 11) : Fp12 :=
-  #v[(r[0]'(by omega)).add (r[6]'(by omega)).timesXi, (r[1]'(by omega)).add (r[7]'(by omega)).timesXi,
-    (r[2]'(by omega)).add (r[8]'(by omega)).timesXi, (r[3]'(by omega)).add (r[9]'(by omega)).timesXi,
-    (r[4]'(by omega)).add (r[10]'(by omega)).timesXi, r[5]'(by omega)]
+/-- The even or the odd half of a twelve-fold number: `c0 + c1·v + c2·v²` with `v = w²` (so `v³ = 1 + u`), the
+coefficients of 1, w², w⁴ or of w, w³, w⁵. Two halves multiply as numbers of degree two (Karatsuba: six
+products of pairs), and two twelve-fold numbers as numbers of degree one in `w` over them (three of those). -/
+structure Fp6 where
+  c0 : Fp2
+  c1 : Fp2
+  c2 : Fp2
+  deriving Inhabited
 
-def mul12 (x y : Fp12) : Fp12 := Id.run do
-  let mut r : Vector Fp2 11 := Vector.replicate 11 Fp2.zero
-  for hi : i in [0:6] do
-    have : i < 6 := hi.upper
-    for hj : j in [0:6] do
-      have : j < 6 := hj.upper
-      have : i + j < 11 := by omega
-      if !y[j].isZero then
-        r := r.set (i + j) (r[i + j].add (x[i].mul y[j]))
-  return reduce r
+namespace Fp6
+def add (x y : Fp6) : Fp6 := ⟨x.c0.add y.c0, x.c1.add y.c1, x.c2.add y.c2⟩
+def sub (x y : Fp6) : Fp6 := ⟨x.c0.sub y.c0, x.c1.sub y.c1, x.c2.sub y.c2⟩
+/-- Times `v`. -/
+def timesV (x : Fp6) : Fp6 := ⟨x.c2.timesXi, x.c0, x.c1⟩
+def mul (x y : Fp6) : Fp6 :=
+  let t0 := x.c0.mul y.c0
+  let t1 := x.c1.mul y.c1
+  let t2 := x.c2.mul y.c2
+  ⟨t0.add ((((x.c1.add x.c2).mul (y.c1.add y.c2)).sub t1).sub t2).timesXi,
+    ((((x.c0.add x.c1).mul (y.c0.add y.c1)).sub t0).sub t1).add t2.timesXi,
+    ((((x.c0.add x.c2).mul (y.c0.add y.c2)).sub t0).sub t2).add t1⟩
+/-- Times `d0 + d1·v`: five products. -/
+def mul01 (x : Fp6) (d0 d1 : Fp2) : Fp6 :=
+  let t0 := x.c0.mul d0
+  let t1 := x.c1.mul d1
+  ⟨t0.add (x.c2.mul d1).timesXi, (((x.c0.add x.c1).mul (d0.add d1)).sub t0).sub t1, (x.c2.mul d0).add t1⟩
+/-- Times `d·v`: three products. -/
+def mul1 (x : Fp6) (d : Fp2) : Fp6 := ⟨(x.c2.mul d).timesXi, x.c0.mul d, x.c1.mul d⟩
+end Fp6
 
-def sqr12 (x : Fp12) : Fp12 := Id.run do
-  let mut r : Vector Fp2 11 := Vector.replicate 11 Fp2.zero
-  for hi : i in [0:6] do
-    have : i < 6 := hi.upper
-    have : 2 * i < 11 := by omega
-    r := r.set (2 * i) (r[2 * i].add x[i].sqr)
-    for hj : j in [i + 1:6] do
-      have : j < 6 := hj.upper
-      have : i + j < 11 := by omega
-      r := r.set (i + j) (r[i + j].add (x[i].mul x[j]).twice)
-  return reduce r
+def evens (x : Fp12) : Fp6 := ⟨x[0]'(by omega), x[2]'(by omega), x[4]'(by omega)⟩
+def odds (x : Fp12) : Fp6 := ⟨x[1]'(by omega), x[3]'(by omega), x[5]'(by omega)⟩
+def join (e o : Fp6) : Fp12 := #v[e.c0, o.c0, e.c1, o.c1, e.c2, o.c2]
+
+/-- `(a + b·w)(c + d·w) = (ac + v·bd) + ((a + b)(c + d) − ac − bd)·w`: eighteen products of pairs. -/
+def mul12 (x y : Fp12) : Fp12 :=
+  let a := evens x
+  let b := odds x
+  let c := evens y
+  let d := odds y
+  let t0 := a.mul c
+  let t1 := b.mul d
+  join (t0.add t1.timesV) ((((a.add b).mul (c.add d)).sub t0).sub t1)
+
+/-- `(a + b·w)² = ((a + b)(a + v·b) − ab − v·ab) + 2ab·w`: twelve products of pairs. -/
+def sqr12 (x : Fp12) : Fp12 :=
+  let a := evens x
+  let b := odds x
+  let t := a.mul b
+  join ((((a.add b).mul (a.add b.timesV)).sub t).sub t.timesV) (t.add t)
 
 /-- The power `p⁶`, which for the numbers a pairing ends in is the inverse. -/
 def conj12 (x : Fp12) : Fp12 :=
@@ -719,11 +832,31 @@ def isOne12 (x : Fp12) : Bool := Id.run do
 
 def line (c0 c2 c3 : Fp2) : Fp12 := #v[c0, Fp2.zero, c2, c3, Fp2.zero, Fp2.zero]
 
-/-- The tangent at `t`, taken at `(x, y)`. -/
-def tangent (t : Point) (x y : Fp) : Fp12 :=
-  let e := t.x.sqr.thrice
+/-- The tangent at `t`, taken at `(x, y)`, and twice `t` (`Point.double`): the squares they share are
+worked out once. -/
+def tangentDouble (t : Point) (x y : Fp) : Fp12 × Point :=
+  let xx := t.x.sqr
+  let yy := t.y.sqr
+  let yyyy := yy.sqr
+  let e := xx.thrice
   let zz := t.z.sqr
-  line ((t.x.mul e).sub t.y.sqr.twice) ((e.mul zz).scale x).neg ((((t.y.mul t.z).twice).mul zz).scale y)
+  let yz := (t.y.mul t.z).twice
+  let d := ((((t.x.add yy).sqr).sub xx).sub yyyy).twice
+  let x2 := (e.sqr.sub d).sub d
+  (line ((t.x.mul e).sub yy.twice) ((e.mul zz).scale x).neg ((yz.mul zz).scale y),
+    ⟨x2, (e.mul (d.sub x2)).sub yyyy.twice.twice.twice, yz⟩)
+
+/-- `f` times a line, whose coefficients of w, w⁴ and w⁵ are zero: as `mul12`, with the halves of the line
+`c0 + c2·v` and `c3·v` (thirteen products of pairs). -/
+def mulLine (f l : Fp12) : Fp12 :=
+  let c0 := l[0]'(by omega)
+  let c2 := l[2]'(by omega)
+  let c3 := l[3]'(by omega)
+  let a := evens f
+  let b := odds f
+  let t0 := a.mul01 c0 c2
+  let t1 := b.mul1 c3
+  join (t0.add t1.timesV) ((((a.add b).mul01 c0 (c2.add c3)).sub t0).sub t1)
 
 /-- The line through `t` and `q` (which has `z = 1`), taken at `(x, y)`. -/
 def chord (t q : Point) (x y : Fp) : Fp12 :=
@@ -744,13 +877,14 @@ def miller (plain twisted : Array Point) : Fp12 := Id.run do
       for hk : k in [0:plain.size] do
         have : k < plain.size := hk.upper
         have : k < twisted.size := by omega
-        f := mul12 f (tangent ts[k] plain[k].x.a plain[k].y.a)
-        ts := ts.set k ts[k].double
+        let (l, t2) := tangentDouble ts[k] plain[k].x.a plain[k].y.a
+        f := mulLine f l
+        ts := ts.set k t2
       if (Point.parameter >>> i.toUInt64) &&& 1 == 1 then
         for hk : k in [0:plain.size] do
           have : k < plain.size := hk.upper
           have : k < twisted.size := by omega
-          f := mul12 f (chord ts[k] twisted[k] plain[k].x.a plain[k].y.a)
+          f := mulLine f (chord ts[k] twisted[k] plain[k].x.a plain[k].y.a)
           ts := ts.set k (ts[k].add twisted[k])
     return f
   else
@@ -775,8 +909,10 @@ def sqrUnitary (x : Fp12) : Fp12 :=
   let (a0, a1) := sqr4 x0 x3
   let (b0, b1) := sqr4 x1 x4
   let (c0, c1) := sqr4 x2 x5
-  #v[a0.thrice.sub x0.twice, c1.timesXi.thrice.add x1.twice, b0.thrice.sub x2.twice,
-    a1.thrice.add x3.twice, c0.thrice.sub x4.twice, b1.thrice.add x5.twice]
+  -- (3a − 2x as 2(a − x) + a, and 3a + 2x as 2(a + x) + a: one addition fewer)
+  let c1x := c1.timesXi
+  #v[(a0.sub x0).twice.add a0, (c1x.add x1).twice.add c1x, (b0.sub x2).twice.add b0,
+    (a1.add x3).twice.add a1, (c0.sub x4).twice.add c0, (b1.add x5).twice.add b1]
 
 /-- The power minus the parameter, of a number whose conjugate is its inverse. -/
 def powParameter (x : Fp12) : Fp12 := Id.run do
@@ -810,9 +946,9 @@ def pairingsCancel (plain twisted : Array Point) : Bool := Id.run do
       have : k < twisted.size := by omega
       if plain[k].isInfinity || twisted[k].isInfinity then
         return false
-      ps := ps.push plain[k].affine
-      qs := qs.push twisted[k].affine
-    return isOne12 (finalPower (miller ps qs))
+      ps := ps.push plain[k]
+      qs := qs.push twisted[k]
+    return isOne12 (finalPower (miller (Point.affineAll ps) (Point.affineAll qs)))
   else
     return false
 
