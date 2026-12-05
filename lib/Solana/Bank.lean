@@ -134,9 +134,19 @@ was closed stops being callable. With `all` unset, programs that are already
 registered are left alone; with it, they are read again where their data
 account is among the accounts. -/
 def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank := Id.run do
+  -- (only an account a loader owns can be a program: each such account, by the first eight bytes of its owner,
+  -- sets a bit for its address, so that a key whose bit is not set need not be looked for among them all)
+  let v1 := Wire.u64 loaderV1 0
+  let v2 := Wire.u64 loaderV2 0
+  let v3 := Wire.u64 Sbpf.loaderId 0
+  let mut owned : UInt64 := 0
+  for a in bank.accounts do
+    let head := Wire.u64 a.owner 0
+    if head == v1 || head == v2 || head == v3 then
+      owned := owned ||| ((1 : UInt64) <<< (Wire.u64 a.key 0 &&& 63))
   let mut out := bank
   for key in keys do
-    let at_ := find out.accounts key
+    let at_ := if (owned >>> (Wire.u64 key 0 &&& 63)) &&& 1 == 0 then Sbpf.notFound else find out.accounts key
     if h : at_ < out.accounts.size then
       let account := out.accounts[at_]
       if (account.owner == loaderV2 || account.owner == loaderV1) && account.executable && (all || !(hasProgram out key)) then

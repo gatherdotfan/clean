@@ -180,7 +180,7 @@ def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts :
 of its code), or empty if none is. -/
 def versionOf (m : Sbpf.Machine) (key : ByteArray) : ByteArray :=
   let at_ := m.find key
-  if h : at_ < m.programs.size then Wire.putU64 (Wire.putU64 (key ++ ByteArray.empty) m.programs[at_].since) m.programs[at_].holderSize.toUInt64
+  if h : at_ < m.programs.size then Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 48 ++ key) m.programs[at_].since) m.programs[at_].holderSize.toUInt64
   else ByteArray.empty
 
 /-- The open-addressed `index` of `programs`, by the first eight bytes of each address. -/
