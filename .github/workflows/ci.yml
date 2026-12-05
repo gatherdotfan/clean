@@ -67,6 +67,8 @@ jobs:
           tests/checkpoint_durable.sh
       - name: a signed transaction is applied, from the command line
         run: examples/transaction.sh | grep -q 'fee          5,120 lamports'
+      - name: instruction conformance compares remaining compute units on failure
+        run: tests/conformance_failed_units.sh
       - name: leansol tx names each transaction format and shows every balance change, address tables included
         run: tests/tx_output.sh
       - name: the outputs are static and freestanding
