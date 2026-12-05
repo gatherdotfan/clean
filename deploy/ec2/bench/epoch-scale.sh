@@ -30,10 +30,15 @@ watched() {
   out=$1; shift
   "$@" > "$out" 2>&1 &
   pid=$!
-  peak=0
+  peak=0 anon=0 file=0
   while kill -0 "$pid" 2>/dev/null; do
-    p=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p' "/proc/$pid/status" 2>/dev/null)
+    st=$(cat "/proc/$pid/status" 2>/dev/null)
+    p=$(echo "$st" | sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p')
+    a=$(echo "$st" | sed -n 's/^RssAnon:[[:space:]]*\([0-9]*\) kB/\1/p')
+    f=$(echo "$st" | sed -n 's/^RssFile:[[:space:]]*\([0-9]*\) kB/\1/p')
     [ -n "$p" ] && [ "$p" -gt "$peak" ] && peak=$p
+    [ -n "$a" ] && [ "$a" -gt "$anon" ] && anon=$a
+    [ -n "$f" ] && [ "$f" -gt "$file" ] && file=$f
     sleep 0.2
   done
   wait "$pid"
@@ -89,8 +94,8 @@ run() {  # run NAME TREE
   stats=$(awk -v turn="$turn" -v pay="${payout:-0}" '
     function med(a, n,   i, j, t) { for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }; return n ? a[int((n + 1) / 2)] : -1 }
     { k++; if ($1 + 0 == turn) { tb = $2; at = k } else if (at && k > at && k <= at + pay) { p[++np] = $2 } else if (k > 1) { q[++nq] = $2 } }
-    END { printf "turn block %s ms; paying blocks median %s ms (%d); other blocks median %s ms (%d)", tb, med(p, np), np, med(q, nq), nq }' "$W/hashes-$name.txt")
-  say "run $name ($tree): exit $code, $wall ms, $(wc -l < "$W/hashes-$name.txt") blocks, $match MATCH; main process peak $peak KB; turn ${tturn:-?} ms (${rows:-?}); $payout payout blocks; $stats"
+    END { mx = 0; for (i = 1; i <= np; i++) if (p[i] + 0 > mx) mx = p[i] + 0; printf "turn block %s ms; paying blocks median %s ms, slowest %s ms (%d); other blocks median %s ms (%d)", tb, med(p, np), mx, np, med(q, nq), nq }' "$W/hashes-$name.txt")
+  say "run $name ($tree): exit $code, $wall ms, $(wc -l < "$W/hashes-$name.txt") blocks, $match MATCH; main process peak $peak KB (largest own/anonymous $anon KB, file-backed $file KB); turn ${tturn:-?} ms (${rows:-?}); $payout payout blocks; $stats"
   grep '^timing: rewards block ' "$W/run-$name.out" | awk '{ s += $(NF-1) + 0 } END { if (NR) printf "    pay: %d blocks, %.1f ms each on average\n", NR, s / NR }' | tee -a "$SUM"
 }
 r=1
