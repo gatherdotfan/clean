@@ -85,4 +85,4 @@ def main : IO Unit := do
   let rewards := dir ++ "/rewards.bin"
   Sys.unlink rewards
   let (rWhy, rFile) ← Sys.readFileOrWhy rewards 4097
-  IO.println s!"rewards.bin missing while rewards are paid: STOPS: {Resume.rewardsOf rWhy rFile 4096}"
+  IO.println s!"rewards.bin missing while rewards are paid: STOPS: {Resume.rewardsOf rWhy rFile 4096 ByteArray.empty}"

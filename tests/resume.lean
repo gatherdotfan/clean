@@ -21,20 +21,26 @@ being 3), and their total. -/
 def stakes (epoch : UInt64) (voters : Nat) : ByteArray :=
   Wire.putU64 (Wire.putU64 ByteArray.empty epoch) (voters.toUInt64 * 0x0303030303030303) ++ bytes (160 * voters) 3
 
+/-- The EpochRewards sysvar's data during a payout from block height `from_` over `blocks` blocks, from the
+parent blockhash all `seed`. -/
+def payout (from_ blocks : UInt64) (seed : UInt8) : ByteArray :=
+  (Wire.putU64 (Wire.putU64 ByteArray.empty from_) blocks ++ bytes 32 seed ++ bytes 32 0).push 1
+
+/-- The head of a rewards.bin of the payout from block height 1000 over `blocks` blocks, from the parent
+blockhash all 4s, as the turn writes it. -/
+def head (blocks : UInt64) : ByteArray := Resume.rewardsTag ++ (payout 1000 blocks 4).extract 0 48
+
 /-- A rewards.bin saying it has `count` shares, with `shares` starts written, then `rows` rewards and `extra` bytes. -/
 def rewards (count : UInt64) (shares rows extra : Nat) : ByteArray := Id.run do
-  let mut b := Wire.putU64 ByteArray.empty count
+  let mut b := Wire.putU64 (head (count - 1)) count
   for k in [0:shares] do
     b := Wire.putU64 b k.toUInt64
   return b ++ bytes (56 * rows + extra) 5
 
 /-- A rewards.bin with the share boundaries `starts` (each block pays the rewards from its start to the next's),
-then `rows` rewards. -/
-def rewardsWith (starts : Array UInt64) (rows : Nat) : ByteArray := Id.run do
-  let mut b := Wire.putU64 ByteArray.empty starts.size.toUInt64
-  for k in starts do
-    b := Wire.putU64 b k
-  return b ++ bytes (56 * rows) 5
+then `rows` rewards, as the turn writes it (`Resume.rewardsFile`). -/
+def rewardsWith (starts : Array UInt64) (rows : Nat) : ByteArray :=
+  Resume.rewardsFile (payout 1000 (starts.size.toUInt64 - 1) 4) starts (bytes (56 * rows) 5)
 
 def keysSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
   let (wrong, keys) := Resume.stakeKeysOf why file 128
@@ -44,9 +50,18 @@ def stakesSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
   let (wrong, there) := Resume.stakesOf 12 why file 1000
   IO.println s!"stakes-12.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else if there then "taken" else "none further"}"
 
-def rewardsSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
-  let wrong := Resume.rewardsOf why file 4096
-  IO.println s!"rewards.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else "taken"}"
+/-- What a run going on from a state saved during a payout does with `file`: the payout it was written for, as the
+EpochRewards sysvar of the state says (`payout`), unless `record` is given. -/
+def rewardsAgainst (what : String) (why : UInt64) (file record : ByteArray) : IO Unit := do
+  let wrong := Resume.rewardsOf why file 4096 record
+  if wrong != "" then
+    IO.println s!"rewards.bin {what}: STOPS: {wrong}"
+  else
+    let (bounds, rows) := Resume.rewardsParts file
+    IO.println s!"rewards.bin {what}: taken, {bounds.size} share bounds, {rows.size / 56} rewards"
+
+def rewardsSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit :=
+  rewardsAgainst what why file (if file.size >= 56 then (file.extract 8 56 ++ bytes 32 0).push 1 else payout 1000 3 4)
 
 def processedSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
   let (wrong, kept) := Resume.processedOf 1096 why file 4096
@@ -120,7 +135,7 @@ def main : IO Unit := do
   rewardsSay "missing" 2 ByteArray.empty
   rewardsSay "not readable" 13 ByteArray.empty
   rewardsSay "empty" 0 ByteArray.empty
-  rewardsSay "cut inside the shares" 0 ((rewards 4 4 30 0).extract 0 20)
+  rewardsSay "cut inside the shares" 0 ((rewards 4 4 30 0).extract 0 76)
   rewardsSay "cut inside a reward" 0 (rewards 4 4 30 17)
   rewardsSay "a count of shares past its end" 0 (rewards 0xFF00000000000004 4 0 0)
   rewardsSay "longer than it may be" 0 (rewards 4 4 100 0)
@@ -131,6 +146,14 @@ def main : IO Unit := do
   rewardsSay "whose blocks go back" 0 (rewardsWith #[0, 2, 1, 3] 3)
   rewardsSay "with no block" 0 (rewardsWith #[0] 0)
   rewardsSay "with no share at all" 0 (rewardsWith #[] 0)
+  -- (the payout the saved state is in: rewards.bin must be the one its turn wrote)
+  rewardsAgainst "of the payout the state is in" 0 (rewardsWith #[0, 10, 20, 30] 30) (payout 1000 3 4)
+  rewardsAgainst "of the next epoch's payout" 0 (rewardsWith #[0, 10, 20, 30] 30) (payout 432000 3 6)
+  rewardsAgainst "of a payout over other blocks" 0 (rewardsWith #[0, 10, 20, 30] 30) (payout 1000 2 4)
+  rewardsAgainst "of a payout from another parent blockhash" 0 (rewardsWith #[0, 10, 20, 30] 30) (payout 1000 3 6)
+  rewardsAgainst "with fewer share bounds than the payout's blocks" 0
+    (Resume.rewardsFile (payout 1000 4 4) #[0, 10, 20, 30] (bytes (56 * 30) 5)) (payout 1000 4 4)
+  rewardsAgainst "as an older build wrote it, with no head" 0 ((rewardsWith #[0, 10, 20, 30] 30).extract 56 (56 + 8 + 32 + 56 * 30)) (payout 1000 3 4)
   -- the status cache saved with the state (`processed-{slot}.bin`): it must be there beside a bank.bin
   let own := StatusCache.save #[#[1, 2], #[], #[3, 4, 5, 6]]
   processedSay "as a checkpoint writes it" 0 own

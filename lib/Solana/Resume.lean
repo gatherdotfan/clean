@@ -107,31 +107,69 @@ def sharesInOrder (file : ByteArray) (at_ shares : Nat) : Bool := Id.run do
       return false
   return true
 
+/-- The tag of `rewards.bin` as an epoch's turn writes it, and the length of its head: the tag, then the payout it
+records as the EpochRewards sysvar does (from which block height, over how many blocks, and the parent blockhash
+that seeds the partition hasher: the sysvar's first 48 bytes). -/
+def rewardsTag : ByteArray := "LSREWD01".toUTF8
+def rewardsHead : Nat := 56
+
+/-- `rewards.bin` as an epoch's turn writes it: the head (`rewardsTag`, then the first 48 bytes of the
+EpochRewards sysvar's data, `record`, as the turn leaves it), the count of share bounds, the bounds
+(`owingFrom`), and the rewards (`owing`). -/
+def rewardsFile (record : ByteArray) (owingFrom : Array UInt64) (owing : ByteArray) : ByteArray := Id.run do
+  let mut b := Wire.putU64 (rewardsTag ++ record.extract 0 48) owingFrom.size.toUInt64
+  for from_ in owingFrom do
+    b := Wire.putU64 b from_
+  return b ++ owing
+
+/-- The share bounds and the rewards of a `rewards.bin` that `rewardsOf` took. -/
+def rewardsParts (file : ByteArray) : Array UInt64 × ByteArray := Id.run do
+  let shares := (Wire.u64 file rewardsHead).toNat
+  let mut bounds : Array UInt64 := Array.emptyWithCapacity shares
+  for k in [0:shares] do
+    bounds := bounds.push (Wire.u64 file (rewardsHead + 8 + 8 * k))
+  return (bounds, file.extract (rewardsHead + 8 + 8 * shares) file.size)
+
 /-- The stake rewards still being paid, from `rewards.bin` as `Sys.readFileOrWhy` read it (asked for one byte
-more than `most`): read only when the EpochRewards sysvar says they are being paid, so it must be there (the
-epoch's turn writes it before any state after the turn is saved). It is what the turn writes: the count of
-share bounds, the bounds, and the rewards, 56 bytes each. Block `k` of the payout pays the rewards from bound
-`k` to bound `k + 1`, and the last block clears what is owed: so the bounds, one more than the blocks (one block
-at least), must start at the first reward, never go back, and end at the last. Bounds that stopped short would
-leave the rewards past them unpaid. Returns what is wrong ("" if nothing). -/
-def rewardsOf (why : UInt64) (file : ByteArray) (most : Nat) : String :=
+more than `most`): read only when the EpochRewards sysvar (`record`, its data in the saved state) says they are
+being paid, so it must be there (the epoch's turn writes it before any state after the turn is saved). It is
+what the turn writes (`rewardsFile`): the head, the count of share bounds, the bounds, and the rewards, 56 bytes
+each.
+
+* It must be the payout the saved state is in: its head must be the sysvar's (from which block height, over how
+  many blocks, from which parent blockhash). Each turn writes the file anew, before the state saved next, so a
+  state saved during one epoch's payout and a file of a later epoch's can be found together; paying those
+  rewards would not be what the chain pays.
+* Block `k` of the payout pays the rewards from bound `k` to bound `k + 1`, and the last block clears what is
+  owed: so the bounds, one more than the blocks, must start at the first reward, never go back, and end at the
+  last. Bounds that stopped short would leave the rewards past them unpaid.
+
+Returns what is wrong ("" if nothing). -/
+def rewardsOf (why : UInt64) (file : ByteArray) (most : Nat) (record : ByteArray) : String :=
+  let at_ := rewardsHead + 8
   if why == 2 then "the epoch's stake rewards are being paid, but rewards.bin, which records them, is missing"
   else if why != 0 then s!"rewards.bin cannot be read (errno {why})"
   else if file.size > most then s!"rewards.bin is longer than it may be ({most} bytes)"
-  else if file.size < 8 then s!"rewards.bin is cut short ({file.size} bytes)"
+  else if file.size < 8 || file.extract 0 8 != rewardsTag then
+    s!"rewards.bin is not one this client writes ({file.size} bytes, without its tag): it does not say which payout it holds"
+  else if file.size < at_ then s!"rewards.bin is cut short ({file.size} bytes)"
+  else if record.size < 48 || file.extract 8 rewardsHead != record.extract 0 48 then
+    s!"rewards.bin holds another payout than the saved state's: from block height {Wire.u64 file 8} over {Wire.u64 file 16} blocks, where the EpochRewards sysvar says from {Wire.u64 record 0} over {Wire.u64 record 8}{if Wire.u64 file 8 == Wire.u64 record 0 && Wire.u64 file 16 == Wire.u64 record 8 then ", from another parent blockhash" else ""}"
   else
-    let shares := Wire.u64 file 0
-    if shares > (file.size / 8).toUInt64 || 8 + 8 * shares.toNat > file.size then
+    let shares := Wire.u64 file rewardsHead
+    if shares > (file.size / 8).toUInt64 || at_ + 8 * shares.toNat > file.size then
       s!"rewards.bin is cut short: {shares} shares, {file.size} bytes"
-    else if (file.size - 8 - 8 * shares.toNat) % 56 != 0 then
-      s!"rewards.bin is damaged: its rewards are not whole ({file.size - 8 - 8 * shares.toNat} bytes)"
+    else if (file.size - at_ - 8 * shares.toNat) % 56 != 0 then
+      s!"rewards.bin is damaged: its rewards are not whole ({file.size - at_ - 8 * shares.toNat} bytes)"
     else
-      let rows := ((file.size - 8 - 8 * shares.toNat) / 56).toUInt64
+      let rows := ((file.size - at_ - 8 * shares.toNat) / 56).toUInt64
       if shares < 2 then s!"rewards.bin is damaged: {shares} share bound(s), where a payout of one block has two"
-      else if Wire.u64 file 8 != 0 then s!"rewards.bin is damaged: its first block pays from reward {Wire.u64 file 8}, not from the first"
-      else if !sharesInOrder file 8 shares.toNat then "rewards.bin is damaged: its share bounds go back"
-      else if Wire.u64 file (8 * shares.toNat) != rows then
-        s!"rewards.bin is damaged: its blocks pay {Wire.u64 file (8 * shares.toNat)} of its rewards, but it holds {rows}"
+      else if shares != Wire.u64 record 8 + 1 then
+        s!"rewards.bin is damaged: {shares} share bounds, for a payout over {Wire.u64 record 8} blocks"
+      else if Wire.u64 file at_ != 0 then s!"rewards.bin is damaged: its first block pays from reward {Wire.u64 file at_}, not from the first"
+      else if !sharesInOrder file at_ shares.toNat then "rewards.bin is damaged: its share bounds go back"
+      else if Wire.u64 file (at_ + 8 * (shares.toNat - 1)) != rows then
+        s!"rewards.bin is damaged: its blocks pay {Wire.u64 file (at_ + 8 * (shares.toNat - 1))} of its rewards, but it holds {rows}"
       else ""
 
 /-- What a run that starts from the snapshot does when the snapshot's EpochRewards sysvar (`record`, its data) says
