@@ -144,6 +144,20 @@ def compile (payer : ByteArray) (instructions : Array Instruction) (blockhash : 
 
 def Message.serialize (m : Message) : ByteArray := Id.run do
   let mut b := ByteArray.emptyWithCapacity 512
+  if m.v1 then
+    -- the layout `parseV1` reads, as Agave writes it (solana-message 4.6.0, src/versions/v1/message.rs:566-615):
+    -- `config` is the settings mask, then the settings
+    b := (((b.push 0x81).push m.signers.toUInt8).push m.readonlySigned.toUInt8).push m.readonlyUnsigned.toUInt8
+    b := b ++ m.config.extract 0 4 ++ m.blockhash
+    b := (b.push m.instructions.size.toUInt8).push m.keys.size.toUInt8
+    for key in m.keys do
+      b := b ++ key
+    b := b ++ m.config.extract 4 m.config.size
+    for ix in m.instructions do
+      b := Wire.putU16 ((b.push ix.program.toUInt8).push ix.accounts.size.toUInt8) ix.data.size.toUInt64
+    for ix in m.instructions do
+      b := b ++ ix.accounts ++ ix.data
+    return b
   if m.versioned then
     b := b.push 0x80
   b := ((b.push m.signers.toUInt8).push m.readonlySigned.toUInt8).push m.readonlyUnsigned.toUInt8
