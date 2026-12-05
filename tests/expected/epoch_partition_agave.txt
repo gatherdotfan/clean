@@ -1,0 +1,2 @@
+siphash-1-3 reference vectors: 64 of 64 agree
+Agave's blocks: 400 of 400 agree; SipHash-1-3 of seed then address: 400 of 400 agree
