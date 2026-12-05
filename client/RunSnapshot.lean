@@ -320,10 +320,10 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
     last := bestSlot
     shown := shown + 1
     let (_, hash) := Snapshot.nameParts s!"snapshot-{e.name}.tar.zst"
-    IO.println s!"slot {bestSlot} ({Fmt.thousands (tip - bestSlot)} slots ago) · hash {hash} · announced by {e.count} validators"
+    IO.println s!"slot {bestSlot} ({Fmt.slotsAgo tip bestSlot}) · hash {hash} · announced by {e.count} validators"
     if e.incrSlot != 0 then
       let (_, incrHash) := Snapshot.nameParts s!"snapshot-{e.incr}.tar.zst"
-      IO.println s!"  incremental on it: slot {e.incrSlot} ({Fmt.thousands (tip - e.incrSlot)} slots ago) · hash {incrHash} · announced by {e.incrCount} validators"
+      IO.println s!"  incremental on it: slot {e.incrSlot} ({Fmt.slotsAgo tip e.incrSlot}) · hash {incrHash} · announced by {e.incrCount} validators"
     else
       IO.println "  incremental on it: none announced"
     -- ask a few of its sources what they would send (the headers only)
@@ -359,7 +359,7 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
                 if fi.fd != 0 then
                   Sys.close fi.fd
                 if fi.status == 200 then
-                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.thousands (tip - incrSlot)} slots ago), {size fi.length}:\n      leansol snapshot --incremental-url http://{source}{ri.location}"
+                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.slotsAgo tip incrSlot}), {size fi.length}:\n      leansol snapshot --incremental-url http://{source}{ri.location}"
                 else
                   note := note ++ s!"\n    (its incremental {baseName ri.location}: answers {fi.status})"
               else
