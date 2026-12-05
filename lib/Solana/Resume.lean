@@ -134,6 +134,17 @@ def rewardsOf (why : UInt64) (file : ByteArray) (most : Nat) : String :=
         s!"rewards.bin is damaged: its blocks pay {Wire.u64 file (8 * shares.toNat)} of its rewards, but it holds {rows}"
       else ""
 
+/-- What a run that starts from the snapshot does when the snapshot's EpochRewards sysvar (`record`, its data) says
+the stake rewards of the epoch that ended are being paid: it stops, with what is wrong ("" if they are not). Agave
+works out again what is still owed when it loads such a snapshot (`recalculate_partitioned_rewards_if_active`);
+this client keeps what an epoch's turn works out (`rewards.bin`, read only going on from a saved state) and
+cannot, so going on would pay none of it and leave the sysvar active: every bank hash from the next block that
+pays would differ from Agave's. -/
+def payoutAtStart (record : ByteArray) : String :=
+  if record.size >= 81 && Wire.u8 record 80 == 1 then
+    s!"was taken while an epoch's stake rewards were being paid (the EpochRewards sysvar is active: from block height {Wire.u64 record 0}, over {Wire.u64 record 8} blocks), and this client cannot work out again what is still owed: start from a snapshot taken before the epoch's first block, or after its rewards are paid"
+  else ""
+
 /-- The status cache of the last 151 blocks saved with the state of `slot` (`processed-{slot}.bin`, `StatusCache.save`),
 as `Sys.readFileOrWhy` read it (asked for one byte more than `most`). A checkpoint writes it before every `bank.bin`,
 named by the slot, so with a `bank.bin` of `slot` it must be there: no file is an error (a state saved before the

@@ -1,0 +1,4 @@
+a snapshot taken during the payout: STOPS: the snapshot was taken while an epoch's stake rewards were being paid (the EpochRewards sysvar is active: from block height 455286731, over 293 blocks), and this client cannot work out again what is still owed: start from a snapshot taken before the epoch's first block, or after its rewards are paid
+a snapshot taken after the payout: goes on
+a snapshot with no EpochRewards sysvar: goes on
+a snapshot whose EpochRewards sysvar is cut short: goes on
