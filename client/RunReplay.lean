@@ -3505,6 +3505,12 @@ def main : IO Unit := do
     let (keys, hashes) := StatusCache.size cache
     IO.println s!"status cache {keys} keys under {hashes} blockhashes, from the snapshot"
   let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  -- (a snapshot taken while an epoch's stake rewards are being paid: what is still owed is not known here)
+  if !resumed then
+    let payout := Resume.payoutAtStart (← world.get Sbpf.epochRewardsSysvar).data
+    if payout != "" then
+      fail s!"the snapshot of slot {manifest.slot} {payout}"
+      return
   -- the stake rewards of the epoch that ended, while they are being paid (see `turn`)
   let mut owing := ByteArray.empty
   let mut owingFrom : Array UInt64 := Array.emptyWithCapacity 0
