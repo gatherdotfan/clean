@@ -21,6 +21,8 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
+      - name: a current-rules instruction difference fails the conformance target
+        run: tests/conformance_exit.sh
       - name: a Lean program calls the token programs, from the command line
         run: examples/amm.sh | grep -q 'units     4,690 of 200,000'
       - name: a block of mainnet verifies offline

@@ -267,3 +267,5 @@ def main : IO Unit := do
       next := next.push (at0 total j + at0 c j)
     total := next
   IO.println (row "all" total)
+  if at0 total 1 != 0 then
+    Sys.exit 1
