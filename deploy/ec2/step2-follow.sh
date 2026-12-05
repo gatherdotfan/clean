@@ -23,7 +23,10 @@
 # UDP in the security group), WORKERS (8, processes the executor runs transactions on), FETCHERS
 # (unset: the executor's own default of 24; processes fetching the blocks the node missed, which bound
 # how fast it catches up: 96 kept the back-fill above mainnet's rate on 2026-12-04),
-# EGRESS_CAP_GB (50), MAX_HOURS (12), DISK_MAX_PCT (90), EVERY (60 seconds between samples),
+# TIMING (1: the executor's --timing, two lines a block on where its time went, among them whether the
+# footer was worked out while the transactions ran; 0: without them), EGRESS_CAP_GB (50), MAX_HOURS (12),
+# DISK_MAX_PCT (90), EVERY (60 seconds between samples), ARCHIVE (1: every block of the run kept in
+# $DATA/step2/blocks, as hard links made each sample, though the executor prunes the spool; 0: not),
 # INCR_COPY_EVERY (600: during the full load, seconds between copies kept of the newest incremental on it).
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
@@ -35,9 +38,10 @@
 # of the data disk, a RAID's members included: reads a second, kB read, ms a read, % busy, as iostat -x),
 # vm.log (major page faults a second, kB paged in, swap, CPU split, as vmstat), procs.log (the executor's
 # main process, each worker and fetcher: % CPU, major faults a second, % of the time waiting on disk and
-# waiting for a CPU), and machine.last, their summary, which `status` prints. `profile` records with perf
-# (perf.data files in $DATA/step2/perf, which are kept: remove them when done) and writes the top of the
-# report to $DATA/step2/profile-TIME.txt. Neither stops or changes what runs.
+# waiting for a CPU, the memory each holds of its own and of files mapped), and machine.last, their
+# summary, which `status` prints. `profile` records with perf (perf.data files in $DATA/step2/perf, which
+# are kept: remove them when done) and writes the top of the report to $DATA/step2/profile-TIME.txt.
+# Neither stops or changes what runs.
 set -uo pipefail
 
 if [ "${LIVE_OK:-}" != the-user-lifted-the-no-live-network-rule ]; then
@@ -52,6 +56,8 @@ DATA=${DATA:-/var/lib/leansol}
 PORT=${PORT:-8001}
 WORKERS=${WORKERS:-8}
 FETCHERS=${FETCHERS:-}
+TIMING=${TIMING:-1}
+ARCHIVE=${ARCHIVE:-1}
 EGRESS_CAP_GB=${EGRESS_CAP_GB:-50}
 MAX_HOURS=${MAX_HOURS:-12}
 DISK_MAX_PCT=${DISK_MAX_PCT:-90}
@@ -61,6 +67,7 @@ METRICS=127.0.0.1:9184
 RUN="$DATA/step2"
 STATE="$DATA/state"
 SPOOL="$DATA/spool"
+BLOCKS_KEPT="$RUN/blocks"  # (with ARCHIVE=1: every block of the run, kept, see keep_blocks)
 IDENTITY="$DATA/identity.key"
 mkdir -p "$RUN"
 
@@ -120,13 +127,16 @@ run_workers() {  # the --workers the executor was started with (capped at 32, as
   if [ "$w" -gt 32 ]; then w=32; fi
   echo "$w"
 }
-proc_raw() {  # proc_raw ROLE PID: "P ROLE PID majflt utime stime blkio-ticks run-ns wait-ns"
+proc_raw() {  # proc_raw ROLE PID: "P ROLE PID majflt utime stime blkio-ticks run-ns wait-ns rss-anon-kB rss-file-kB"
   # (/proc/PID/stat fields 12, 14, 15 and 42, the last being the time waiting on block I/O, page-fault
   # reads included, counted only with kernel.task_delayacct = 1; /proc/PID/schedstat: on the CPU, waiting
-  # for one)
-  awk -v role="$1" -v pid="$2" 'FNR == 1 && NR == 1 {sub(/^.*\) /, ""); split($0, f, " "); m = f[10]; u = f[12]; s = f[13]; b = f[40]}
-    FNR == 1 && NR > 1 {r = $1; w = $2}
-    END {if (m != "") print "P", role, pid, m, u, s, b + 0, r + 0, w + 0}' "/proc/$2/stat" "/proc/$2/schedstat" 2>/dev/null
+  # for one; /proc/PID/status: the memory resident, its own (RssAnon) and of files mapped (RssFile: for
+  # the executor, mostly the store's pages))
+  awk -v role="$1" -v pid="$2" 'FILENAME ~ /\/stat$/ {sub(/^.*\) /, ""); split($0, f, " "); m = f[10]; u = f[12]; s = f[13]; b = f[40]; next}
+    FILENAME ~ /schedstat$/ {r = $1; w = $2; next}
+    $1 == "RssAnon:" {ra = $2}
+    $1 == "RssFile:" {rf = $2}
+    END {if (m != "") print "P", role, pid, m, u, s, b + 0, r + 0, w + 0, ra + 0, rf + 0}' "/proc/$2/stat" "/proc/$2/schedstat" "/proc/$2/status" 2>/dev/null
 }
 machine_raw() {  # the counters a machine sample compares, as of now
   local d p i=0 w
@@ -151,7 +161,7 @@ machine_sample() {  # one machine sample: the change since the last one, appende
   if [ -s "$RUN/machine.prev" ]; then
     [ -f "$RUN/disk.log" ] || echo "time device r/s rkB/s r_await_ms w/s wkB/s w_await_ms aqu %util" > "$RUN/disk.log"
     [ -f "$RUN/vm.log" ] || echo "time majflt/s pgpgin_kB/s swapin/s swapout/s %user %sys %iowait %idle %steal" > "$RUN/vm.log"
-    [ -f "$RUN/procs.log" ] || echo "time role pid %cpu majflt/s %io_wait %runq_wait" > "$RUN/procs.log"
+    [ -f "$RUN/procs.log" ] || echo "time role pid %cpu majflt/s %io_wait %runq_wait rss_own_MB rss_files_MB" > "$RUN/procs.log"
     awk -v t="$(date -u +%FT%TZ)" -v hz="$CLK_TCK" -v disk="$RUN/disk.log" -v vm="$RUN/vm.log" \
         -v procs="$RUN/procs.log" -v last="$RUN/machine.last" '
       function key() { if ($1 == "D" || $1 == "V") return $1 " " $2; if ($1 == "P") return "P " $3; return $1 }
@@ -174,9 +184,9 @@ machine_sample() {  # one machine sample: the change since the last one, appende
         next }
       $1 == "P" {
         c = (d(5) + d(6)) / hz / dt * 100; m = d(4) / dt; b = d(7) / hz / dt * 100; q = d(9) / 1e9 / dt * 100
-        printf "%s %s %s %s %.0f %s %s\n", t, $2, $3, pct(c), m, pct(b), pct(q) >> procs
+        printf "%s %s %s %s %.0f %s %s %.0f %.0f\n", t, $2, $3, pct(c), m, pct(b), pct(q), $10 / 1024, $11 / 1024 >> procs
         g = $2 == "main" ? "main" : ($2 == "hash" || $2 ~ /^w/) ? "workers" : "fetchers"
-        gc[g] += c; gm[g] += m; gb[g] += b; gn[g]++
+        gc[g] += c; gm[g] += m; gb[g] += b; gn[g]++; gr[g] += $10 / 1024
         if (g == "workers" && c >= wc) { wc = c; wr = $2 }
         next
       }
@@ -184,9 +194,9 @@ machine_sample() {  # one machine sample: the change since the last one, appende
         if (dt < 1) exit
         printf "%s %.0f %.0f %.1f %.1f %s %s %s %s %s\n", t, v["pgmajfault"] / dt, v["pgpgin"] / dt, v["pswpin"] / dt, v["pswpout"] / dt,
           pct(us), pct(sy), pct(io), pct(id), pct(st) >> vm
-        for (g in gn) if (g != "main") printf "%s %s(%d) - %s %.0f %s -\n", t, g, gn[g], pct(gc[g]), gm[g], pct(gb[g]) >> procs
+        for (g in gn) if (g != "main") printf "%s %s(%d) - %s %.0f %s - %.0f -\n", t, g, gn[g], pct(gc[g]), gm[g], pct(gb[g]), gr[g] >> procs
         s = "machine " t " · disk: " (devs == "" ? "?" : devs)
-        if ("main" in gn) s = s sprintf(" · executor main %s%% CPU, %.0f major faults/s, %s%% waiting on disk", pct(gc["main"]), gm["main"], pct(gb["main"]))
+        if ("main" in gn) s = s sprintf(" · executor main %s%% CPU, %.0f major faults/s, %s%% waiting on disk, %.0f MB its own", pct(gc["main"]), gm["main"], pct(gb["main"]), gr["main"])
         if ("workers" in gn) s = s sprintf(" · %d workers %s%% CPU in all (busiest %s %s%%), %.0f major faults/s", gn["workers"], pct(gc["workers"]), wr, pct(wc), gm["workers"])
         if ("fetchers" in gn) s = s sprintf(" · %d fetchers %s%% CPU in all", gn["fetchers"], pct(gc["fetchers"]))
         s = s sprintf(" · system %.0f major faults/s, %s%% iowait", v["pgmajfault"] / dt, pct(io))
@@ -347,12 +357,14 @@ cmd_run() {
   txbytes > "$RUN/tx0"
   date +%s > "$RUN/t0"
   echo "$WORKERS" > "$RUN/workers"
-  say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}"
+  say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}"
   start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL"
   sleep 20
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
   # No --identity (it would lead blocks), no --votes, no --transactions.
-  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} \
+  local timing=""
+  [ "$TIMING" = 1 ] && timing=--timing
+  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} $timing \
     >> "$RUN/replay.log" 2>&1 < /dev/null &
   echo $! > "$RUN/replay.pid"
   cmd_watch
@@ -393,6 +405,14 @@ on_signal() {
   exit 0
 }
 
+keep_blocks() {  # with ARCHIVE=1: a hard link in $BLOCKS_KEPT to each block saved in the spool so far
+  # (the executor removes the blocks below each state it saves; a link made here keeps the file, at no cost
+  # in copying, as the spool and $RUN share the data disk. Links already there are left as they are.)
+  [ "$ARCHIVE" = 1 ] || return 0
+  mkdir -p "$BLOCKS_KEPT"
+  find "$SPOOL" -maxdepth 1 -name '*.block' -exec cp -aln -t "$BLOCKS_KEPT" {} + 2>/dev/null
+  return 0
+}
 cmd_watch() {
   [ -f "$RUN/t0" ] || { echo "step2: nothing started"; exit 1; }
   if watcher_alive; then echo "step2: another watcher is running (pid $(cat "$RUN/watch.pid")); '$0 stop' ends it"; exit 1; fi
@@ -407,12 +427,14 @@ cmd_watch() {
     "egress over $EGRESS_CAP_GB GB, disk at $DISK_MAX_PCT%, $MAX_HOURS hours"
   DEVICES=$(data_devices | tr '\n' ' ')
   say "machine samples: disk ${DEVICES:-?}into disk.log, vm.log, procs.log"
+  if [ "$ARCHIVE" = 1 ]; then say "keeping every block of the run: hard links in $BLOCKS_KEPT, each sample"; fi
   if [ "$(cat /proc/sys/kernel/task_delayacct 2>/dev/null)" != 1 ]; then
     say "kernel.task_delayacct is off: the time waiting on disk per process reads 0 (deploy/ec2/setup.sh sets it)"
   fi
   machine_raw > "$RUN/machine.prev"  # (from now: not from an earlier watcher's last sample)
   while :; do
     machine_sample  # (the first, at once, is too short a time to count and writes nothing)
+    keep_blocks
     sample
     if [ -s "$RUN/machine.last" ]; then say "$(cat "$RUN/machine.last")"; fi
     if [ -n "$why" ]; then

@@ -37,6 +37,11 @@ deploy/ec2/step2-follow.sh run        # node, executor, and a sample line every 
 up: on 2026-12-04, 24 fetchers back-filled 0.6–1.5 blocks a second, below mainnet's 4.66 slots a second,
 and 96 kept it above that.
 
+`TIMING=0 deploy/ec2/step2-follow.sh run` starts the executor without `--timing`. By default it has it: two
+`timing:` lines a block in `replay.log` (about 4–8 MB an hour) on where its time went, one of them saying
+whether the block's footer was worked out while its transactions ran and how many of the footer's accounts
+were hashed then. They carry no slot number: count them, or read them beside the `phases` lines.
+
 What it starts (`step2-follow.sh run`):
 
 ```
