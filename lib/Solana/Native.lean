@@ -535,8 +535,8 @@ def voteInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : Byt
     let entries := state.credits.size
     if owed != 0 then
       return programError st 6
-    if h : entries ≥ 3 then
-      if m.clock.epoch < state.credits[entries - 3] + 2 then
+    if entries ≥ 24 then
+      if m.clock.epoch < Wire.u64 state.credits (entries - 24) + 2 then
         return customError st 18
     if !(metaAt metas 0).writable then
       return st.stop accountRule ruleReadOnly

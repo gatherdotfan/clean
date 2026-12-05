@@ -290,14 +290,15 @@ structure VoteState where
   root : UInt64
   /-- the authorised voters as stored: a count, then 40 bytes each -/
   voters : ByteArray
-  /-- (epoch, credits, credits before the epoch), flattened -/
-  credits : Array UInt64
+  /-- (epoch, credits, credits before the epoch) for each entry, 24 bytes each, as stored (after their count):
+  a footer changes at most the last entries, and the rest is copied as it is -/
+  credits : ByteArray
   timestampSlot : UInt64
   timestamp : UInt64
   size : Nat
   deriving Inhabited
 
-def notVoteState : VoteState := ⟨false, ByteArray.empty, ByteArray.empty, false, 0, ByteArray.empty, Array.emptyWithCapacity 0, 0, 0, 0⟩
+def notVoteState : VoteState := ⟨false, ByteArray.empty, ByteArray.empty, false, 0, ByteArray.empty, ByteArray.empty, 0, 0, 0⟩
 
 
 /-- Authorised voters (a count, then epoch and key, 40 bytes each) as Agave holds them, in a map by epoch:
@@ -363,9 +364,7 @@ def VoteState.read (d key : ByteArray) : VoteState := Id.run do
   let creditsCount := Wire.u64 d o
   if creditsCount > 128 || o + 8 + 24 * creditsCount.toNat + 16 > d.size then
     return notVoteState
-  let mut credits : Array UInt64 := Array.emptyWithCapacity (3 * creditsCount.toNat + 3)
-  for i in [0:3 * creditsCount.toNat] do
-    credits := credits.push (Wire.u64 d (o + 8 + 8 * i))
+  let credits := d.extract (o + 8) (o + 8 + 24 * creditsCount.toNat)
   let after := o + 8 + 24 * creditsCount.toNat
   let mut head := d.extract 0 votesAt
   let mut votes := d.extract votesAt votesEnd
@@ -392,9 +391,7 @@ def VoteState.serial (s : VoteState) : ByteArray := Id.run do
   else
     b := b.push 0
   b := b ++ s.voters
-  b := Wire.putU64 b (s.credits.size / 3).toUInt64
-  for c in s.credits do
-    b := Wire.putU64 b c
+  b := Wire.putU64 b (s.credits.size / 24).toUInt64 ++ s.credits
   return Wire.putU64 (Wire.putU64 b s.timestampSlot) s.timestamp
 
 /-- The state as account data again, padded to the account's size. Empty if it no longer fits. -/
@@ -407,7 +404,7 @@ collects the rewards' commission (`commission` percent) and the node all of the 
 def VoteState.fresh (key node voter withdrawer : ByteArray) (commission : UInt8) (epoch : UInt64) : VoteState :=
   let head := Wire.putU32 (ByteArray.emptyWithCapacity 145) 3 ++ node ++ withdrawer ++ key ++ node
   ⟨true, (Wire.putU64 (Wire.putU16 (Wire.putU16 head (commission.toUInt64 * 100)) 10000) 0).push 0,
-    Wire.putU64 ByteArray.empty 0, false, 0, Wire.putU64 (Wire.putU64 ByteArray.empty 1) epoch ++ voter, Array.emptyWithCapacity 0, 0, 0, 3762⟩
+    Wire.putU64 ByteArray.empty 0, false, 0, Wire.putU64 (Wire.putU64 ByteArray.empty 1) epoch ++ voter, ByteArray.empty, 0, 0, 3762⟩
 
 /-- Who may vote for an account is a list of (epoch, key), in order: a key holds from its epoch until
 the next entry's. This is the entry for `epoch`: its own, or the latest before it; empty if there is none. -/
@@ -510,41 +507,35 @@ def VoteState.credit (s : VoteState) (migrationEpoch epoch new : UInt64) : VoteS
   let mut c := s.credits
   if epoch == migrationEpoch then
     let mut marked := false
-    for h : i in [0:c.size / 3] do
-      have : i < c.size / 3 := h.upper
-      if c[3 * i]'(by omega) == marker && c[3 * i + 1]'(by omega) == marker && c[3 * i + 2]'(by omega) == marker then
+    for i in [0:c.size / 24] do
+      if Wire.u64 c (24 * i) == marker && Wire.u64 c (24 * i + 8) == marker && Wire.u64 c (24 * i + 16) == marker then
         marked := true
     if !marked then
-      c := (c.push marker).push marker
-      c := c.push marker
-  let n := c.size / 3
+      c := Wire.putU64 (Wire.putU64 (Wire.putU64 c marker) marker) marker
+  let n := c.size / 24
   if h : n = 0 then
-    return { s with credits := #[epoch, new, 0] }
+    return { s with credits := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 24) epoch) new) 0 }
   else
-  let last := 3 * (n - 1)
+  let last := 24 * (n - 1)
   -- the last entry: its epoch, the credits up to it and those before it
-  let lastEpoch := c[last]'(by omega)
-  let total := c[last + 1]'(by omega)
-  let prior := c[last + 2]'(by omega)
+  let lastEpoch := Wire.u64 c last
+  let total := Wire.u64 c (last + 8)
+  let prior := Wire.u64 c (last + 16)
   let mut pushed := false
   if lastEpoch == marker && total == marker && prior == marker then
-    let before := if n >= 2 then c[last - 2]'(by omega) else 0
-    c := (c.push epoch).push (saturating new before)
-    c := c.push before
+    let before := if n >= 2 then Wire.u64 c (last - 16) else 0
+    c := Wire.putU64 (Wire.putU64 (Wire.putU64 c epoch) (saturating new before)) before
     pushed := true
   else if lastEpoch == epoch then
-    c := c.set (last + 1) (saturating total new) (by omega)
+    c := Fast.put64 c (last + 8) (saturating total new)
   else if total == prior then
-    c := (c.set last epoch (by omega)).set (last + 1) (saturating total new) (by rw [Array.size_set]; omega)
+    let set := Fast.put64 c (last + 8) (saturating total new)
+    c := if h : last + 8 ≤ set.size then Fast.put64 set last epoch else set
   else
-    c := (c.push epoch).push (saturating new total)
-    c := c.push total
+    c := Wire.putU64 (Wire.putU64 (Wire.putU64 c epoch) (saturating new total)) total
     pushed := true
-  if pushed && c.size / 3 > 64 then
-    let mut kept : Array UInt64 := Array.emptyWithCapacity 192
-    for h : i in [c.size - 192:c.size] do
-      kept := kept.push (c[i]'h.upper)
-    c := kept
+  if pushed && c.size / 24 > 64 then
+    c := c.extract (c.size - 1536) c.size
   return { s with credits := c }
 
 -- ------------------------------------------------------------------ rewards

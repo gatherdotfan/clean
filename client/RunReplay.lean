@@ -692,10 +692,10 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
       let later := if earlier != 0xFFFFFFFFFFFFFFFF then earlier else commissionIn manifest epoch a.key
       terms := terms.set (4 * v) (if later != 0xFFFFFFFFFFFFFFFF then later else Wire.u16 a.data 132) (by omega)
       let credits := (Alpenglow.VoteState.parse a.data).credits
-      if h2 : credits.size >= 3 then
+      if credits.size >= 24 then
         for h3 : i in [0:3] do
           have : i < 3 := h3.upper
-          terms := terms.set (4 * v + 1 + i) (credits[credits.size - 3 + i]'(by omega)) (by omega)
+          terms := terms.set (4 * v + 1 + i) (Wire.u64 credits (credits.size - 24 + 8 * i)) (by omega)
   for s in stakes do
     let v := s.validator
     if h : v < validators.size then
