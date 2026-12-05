@@ -96,7 +96,7 @@ def stopAt (file : String) (slot : UInt64) (why : String) : IO Unit := do
     let _ ← Sys.writeFileAtomic file s!"\{\"slot\": {slot}, \"stopped\": true, \"why\": {Json.quote why}, \"at\": {← Sys.nowMs}}".toUTF8
   fail why
 
-/-- Accounts held in memory as they are now, found by address (`Sbpf.accountAt`). -/
+/-- Accounts held in memory as they are now, found by address (`heldAt`). -/
 structure Held where
   slots : Array UInt64
   accounts : Array Sbpf.Account
@@ -116,8 +116,40 @@ structure Held where
 def Held.empty (size : Nat) : Held :=
   ⟨Array.replicate size 0, Array.emptyWithCapacity 1024, 0, Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, ByteArray.empty, 0⟩
 
+/-- A held table is `Sbpf.accountAt`'s, but each slot holds 32 bits of its address (its last four bytes:
+`slotOf` reads others) above the position + 1, which stays below 2^32 as `Sbpf.notFound` does. A slot of
+another address is then passed over without reading that account: three reads of memory that is seldom in
+the cache (the account in the array, the account, its address), on every lookup of every transaction. -/
+@[inline] def heldTag (key : ByteArray) : UInt64 := Wire.u64 key 24 &&& 0xFFFFFFFF00000000
+
+/-- `Sbpf.accountAt` for a held table. -/
+def heldAt (slots : Array UInt64) (accounts : Array Sbpf.Account) (key : ByteArray) : Nat := Id.run do
+  let first := Sbpf.slotOf key slots.size
+  for hi : i in [0:slots.size] do
+    let s := slots[(first + i.toUInt64).toNat % slots.size]'(Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper))
+    if s == 0 then
+      return Sbpf.notFound
+    if s &&& 0xFFFFFFFF00000000 == heldTag key then
+      let at_ := (s &&& 0xFFFFFFFF).toNat - 1
+      if (if h : at_ < accounts.size then (accounts[at_]'h).key == key else false) then
+        return at_
+  return Sbpf.notFound
+
+/-- `Sbpf.accountLink` for a held table. -/
+def heldLink (slots : Array UInt64) (accounts : Array Sbpf.Account) (key : ByteArray) (position : Nat) : Array UInt64 := Id.run do
+  let first := Sbpf.slotOf key slots.size
+  let tag := heldTag key
+  for hi : i in [0:slots.size] do
+    let at_ := (first + i.toUInt64).toNat % slots.size
+    have : at_ < slots.size := Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper)
+    let s := slots[at_]
+    if s == 0 || (s &&& 0xFFFFFFFF00000000 == tag &&
+        (if h : (s &&& 0xFFFFFFFF).toNat - 1 < accounts.size then (accounts[(s &&& 0xFFFFFFFF).toNat - 1]'h).key == key else false)) then
+      return slots.set at_ (tag ||| (position.toUInt64 + 1))
+  return slots
+
 /-- Where the account at `key` is among those held, or `Sbpf.notFound`. -/
-def Held.find (l : Held) (key : ByteArray) : Nat := Sbpf.accountAt l.slots l.accounts key
+def Held.find (l : Held) (key : ByteArray) : Nat := heldAt l.slots l.accounts key
 
 def Held.hashAt (l : Held) (at_ : Nat) : ByteArray := if h : at_ < l.hashes.size then l.hashes[at_] else ByteArray.empty
 
@@ -125,14 +157,14 @@ def Held.hashAt (l : Held) (at_ : Nat) : ByteArray := if h : at_ < l.hashes.size
 def relinked (slots : Array UInt64) (accounts : Array Sbpf.Account) : Array UInt64 := Id.run do
   let mut t : Array UInt64 := Array.replicate (slots.size + slots.size + 1024) 0
   for h : k in [0:accounts.size] do
-    t := Sbpf.accountLink t accounts (accounts[k]'h.upper).key k
+    t := heldLink t accounts (accounts[k]'h.upper).key k
   return t
 
 /-- Holds an account as it is now, with what it adds to the lattice hash (empty if not known); `changed`
 says it differs from what the logs and the snapshot have. -/
 def Held.keep (l : Held) (a : Sbpf.Account) (changed : Bool) (hash : ByteArray) : Held :=
   let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
-  let at_ := Sbpf.accountAt slots accounts a.key
+  let at_ := heldAt slots accounts a.key
   -- (what is held of each account lies side by side: an account held has all of it)
   if h : at_ < accounts.size ∧ at_ < hashes.size ∧ at_ < unsaved.size then
     let before := (accounts[at_]'h.left).data.size.toUInt64
@@ -141,12 +173,12 @@ def Held.keep (l : Held) (a : Sbpf.Account) (changed : Bool) (hash : ByteArray) 
   else
     -- (the table is kept at most half full)
     let room := if accounts.size >= slots.size / 2 then relinked slots accounts else slots
-    ⟨Sbpf.accountLink room accounts a.key accounts.size, accounts.push a, bytes + a.data.size.toUInt64, hashes.push hash,
+    ⟨heldLink room accounts a.key accounts.size, accounts.push a, bytes + a.data.size.toUInt64, hashes.push hash,
       unsaved.push (if changed then 1 else 0), stakes, kept⟩
 
 def Held.noteHash (l : Held) (key c : ByteArray) : Held :=
   let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
-  let at_ := Sbpf.accountAt slots accounts key
+  let at_ := heldAt slots accounts key
   ⟨slots, accounts, bytes, (if h : at_ < hashes.size then hashes.set at_ c h else hashes), unsaved, stakes, kept⟩
 
 def Held.staked (l : Held) (key : ByteArray) : Held :=
