@@ -28,6 +28,14 @@ def rewards (count : UInt64) (shares rows extra : Nat) : ByteArray := Id.run do
     b := Wire.putU64 b k.toUInt64
   return b ++ bytes (56 * rows + extra) 5
 
+/-- A rewards.bin with the share boundaries `starts` (each block pays the rewards from its start to the next's),
+then `rows` rewards. -/
+def rewardsWith (starts : Array UInt64) (rows : Nat) : ByteArray := Id.run do
+  let mut b := Wire.putU64 ByteArray.empty starts.size.toUInt64
+  for k in starts do
+    b := Wire.putU64 b k
+  return b ++ bytes (56 * rows) 5
+
 def keysSay (what : String) (why : UInt64) (file : ByteArray) : IO Unit := do
   let (wrong, keys) := Resume.stakeKeysOf why file 128
   IO.println s!"stake-keys.bin {what}: {if wrong != "" then s!"STOPS: {wrong}" else s!"{keys.size / 32} addresses"}"
@@ -106,7 +114,9 @@ def main : IO Unit := do
   stakesSay "of another epoch" 0 (stakes 11 3)
   stakesSay "longer than it may be" 0 (stakes 12 7)
   -- rewards.bin
-  rewardsSay "as the turn writes it" 0 (rewards 4 4 30 0)
+  rewardsSay "as the turn writes it" 0 (rewardsWith #[0, 10, 20, 30] 30)
+  rewardsSay "as the turn writes it, with no reward (one block pays none)" 0 (rewardsWith #[0, 0] 0)
+  rewardsSay "as the turn writes it, with blocks that pay none" 0 (rewardsWith #[0, 0, 2, 2, 3] 3)
   rewardsSay "missing" 2 ByteArray.empty
   rewardsSay "not readable" 13 ByteArray.empty
   rewardsSay "empty" 0 ByteArray.empty
@@ -114,6 +124,13 @@ def main : IO Unit := do
   rewardsSay "cut inside a reward" 0 (rewards 4 4 30 17)
   rewardsSay "a count of shares past its end" 0 (rewards 0xFF00000000000004 4 0 0)
   rewardsSay "longer than it may be" 0 (rewards 4 4 100 0)
+  rewardsSay "whose blocks pay none of its reward" 0 (rewardsWith #[0, 0, 0] 1)
+  rewardsSay "whose blocks pay all but its last reward" 0 (rewardsWith #[0, 1, 2] 3)
+  rewardsSay "whose blocks pay past its rewards" 0 (rewardsWith #[0, 2, 4] 3)
+  rewardsSay "whose first block starts past its first reward" 0 (rewardsWith #[1, 2, 3] 3)
+  rewardsSay "whose blocks go back" 0 (rewardsWith #[0, 2, 1, 3] 3)
+  rewardsSay "with no block" 0 (rewardsWith #[0] 0)
+  rewardsSay "with no share at all" 0 (rewardsWith #[] 0)
   -- the status cache saved with the state (`processed-{slot}.bin`): it must be there beside a bank.bin
   let own := StatusCache.save #[#[1, 2], #[], #[3, 4, 5, 6]]
   processedSay "as a checkpoint writes it" 0 own

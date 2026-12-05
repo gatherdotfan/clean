@@ -14,6 +14,8 @@
 #   1. --live --follow is refused: an exit that is not 0, saying why, and nothing executed;
 #   2. --live: 445 is not valid (said, and told), and 446 is not executed, as it is built on 445; the run stops
 #      on SIGINT with the state saved at 444;
+#   2b. --live: with 445 come the parts of its bank hash (parent's bank hash, signatures, last blockhash, the
+#      lattice hash's checksum), its epoch, height and parent, and a `changed` line for each account it changed;
 #   3. offline, --follow: 445 differs (said, and told not valid), 446 matches, as the chain went on from 445's
 #      footer;
 #   4. offline, without --follow: 445 and 446 both differ (446 is built on the hash worked out for 445).
@@ -146,6 +148,15 @@ if [ "$(cat $W/alone.heard)" = "445 NOT VALID" ] && grep -q "^slot 445: its bank
   ok "--live: 445 is not valid, 446 is not built on it, and the run stops on SIGINT at slot 444"
 else
   bad "--live (exit $code; heard: $(tr '\n' ',' < $W/alone.heard))"; grep -E "^slot 44[56]|^state" $W/alone.out
+fi
+
+# 2b. --live: the block whose bank hash differs comes with what went into the hash and every account it changed
+madeOf=$(grep -A4 "^slot 445: [0-9]* transactions" $W/alone.out | grep -c "^  made of: parent bank hash .*, signatures [0-9]*, last blockhash .*, accounts lattice hash checksum ")
+changedLines=$(grep -c "^changed " $W/alone.out)
+if [ "$madeOf" = 1 ] && [ "$changedLines" -gt 0 ] && grep -q "^  epoch [0-9]*, block height [0-9]*, parent slot 444" $W/alone.out; then
+  ok "--live: 445's bank hash parts and its $changedLines changed accounts are printed"
+else
+  bad "--live: 445's evidence (made of: $madeOf, changed lines: $changedLines)"; grep -A4 "^slot 445: [0-9]* transactions" $W/alone.out
 fi
 
 # 3. offline, --follow

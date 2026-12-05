@@ -1,0 +1,1 @@
+before stakes: accepted true, forwarded 0; after publishing: written true, forwarded true

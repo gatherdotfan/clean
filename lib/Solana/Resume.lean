@@ -100,10 +100,20 @@ def stakesOf (epoch : UInt64) (why : UInt64) (file : ByteArray) (most : Nat) : S
       (s!"stakes-{epoch}.bin is damaged or cut short: its validators' stakes add up to {sum}, not to the total it gives, {Wire.u64 file 8}", false)
     else ("", true)
 
+/-- Whether the share bounds of `rewards.bin` (`shares` of them, 8 bytes each from byte `at_`) never go back. -/
+def sharesInOrder (file : ByteArray) (at_ shares : Nat) : Bool := Id.run do
+  for k in [1:shares] do
+    if Wire.u64 file (at_ + 8 * k) < Wire.u64 file (at_ + 8 * (k - 1)) then
+      return false
+  return true
+
 /-- The stake rewards still being paid, from `rewards.bin` as `Sys.readFileOrWhy` read it (asked for one byte
 more than `most`): read only when the EpochRewards sysvar says they are being paid, so it must be there (the
 epoch's turn writes it before any state after the turn is saved). It is what the turn writes: the count of
-shares, where each share starts, and the rewards, 56 bytes each. Returns what is wrong ("" if nothing). -/
+share bounds, the bounds, and the rewards, 56 bytes each. Block `k` of the payout pays the rewards from bound
+`k` to bound `k + 1`, and the last block clears what is owed: so the bounds, one more than the blocks (one block
+at least), must start at the first reward, never go back, and end at the last. Bounds that stopped short would
+leave the rewards past them unpaid. Returns what is wrong ("" if nothing). -/
 def rewardsOf (why : UInt64) (file : ByteArray) (most : Nat) : String :=
   if why == 2 then "the epoch's stake rewards are being paid, but rewards.bin, which records them, is missing"
   else if why != 0 then s!"rewards.bin cannot be read (errno {why})"
@@ -115,7 +125,14 @@ def rewardsOf (why : UInt64) (file : ByteArray) (most : Nat) : String :=
       s!"rewards.bin is cut short: {shares} shares, {file.size} bytes"
     else if (file.size - 8 - 8 * shares.toNat) % 56 != 0 then
       s!"rewards.bin is damaged: its rewards are not whole ({file.size - 8 - 8 * shares.toNat} bytes)"
-    else ""
+    else
+      let rows := ((file.size - 8 - 8 * shares.toNat) / 56).toUInt64
+      if shares < 2 then s!"rewards.bin is damaged: {shares} share bound(s), where a payout of one block has two"
+      else if Wire.u64 file 8 != 0 then s!"rewards.bin is damaged: its first block pays from reward {Wire.u64 file 8}, not from the first"
+      else if !sharesInOrder file 8 shares.toNat then "rewards.bin is damaged: its share bounds go back"
+      else if Wire.u64 file (8 * shares.toNat) != rows then
+        s!"rewards.bin is damaged: its blocks pay {Wire.u64 file (8 * shares.toNat)} of its rewards, but it holds {rows}"
+      else ""
 
 /-- What a run that starts from the snapshot does when the snapshot's EpochRewards sysvar (`record`, its data) says
 the stake rewards of the epoch that ended are being paid: it stops, with what is wrong ("" if they are not). Agave
