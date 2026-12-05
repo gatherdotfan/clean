@@ -3025,6 +3025,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   if o.timing && hearChecker.size != 0 then
     IO.println s!"timing: slot {slot}: waited {Phase.at_ us Phase.checks / 1000} ms for the signature checks"
   let took := (← Sys.monoMs) - started
+  -- (following the chain, with --timing: what each block held, beside where its time went)
+  if o.live && o.timing && !(block.bankHash.size == 32 && bankHash != block.bankHash) then
+    IO.println s!"timing: slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
   if !o.live || (block.bankHash.size == 32 && bankHash != block.bankHash) then
     IO.println s!"slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
     if o.lines then
