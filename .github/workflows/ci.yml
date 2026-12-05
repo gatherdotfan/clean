@@ -27,6 +27,8 @@ jobs:
         run: examples/amm.sh | grep -q 'units     4,690 of 200,000'
       - name: a block of mainnet verifies offline
         run: ./build/leansol block --file tests/blocks/mainnet-474319150.block | grep -q '203 signatures, all valid'
+      - name: conformance requires a complete fixture list
+        run: tests/conformance_list.sh
       - name: a snapshot written by Agave loads, verifies and answers lookups
         run: |
           ./build/leansol snapshot --file tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst --accounts build/state --workers 4 | grep -q '= the hash the snapshot is named after'

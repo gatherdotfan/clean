@@ -153,7 +153,8 @@ build/image: $(LEANC) $(LEAN_SRC) conformance/Image.lean
 	$(LEANC) -v --whole $(PROVEN) $(INCLUDE) -o $@ conformance/Image.lean
 
 conformance: build/conformance
-	find $(VECTORS)/instr/fixtures -name '*.fix' | sort > build/conformance-list.txt
+	find "$(VECTORS)/instr/fixtures" -name '*.fix' > build/conformance-list.txt
+	sort -o build/conformance-list.txt build/conformance-list.txt
 	build/conformance build/conformance-list.txt $(FEATURES)
 
 # Optional: have the official Lean toolchain type-check every Lean file here
