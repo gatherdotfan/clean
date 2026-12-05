@@ -53,6 +53,9 @@ Each run is a single measurement, except where a table says it took several roun
 | At the tip | **0–2 slots behind** from 05:17 to 05:45 (28 min), 204–238 ms a block | 0–9 behind for 8 min |
 | Executed in all | 35,156 blocks, **every bank hash matching mainnet's**. 5,767 executed before they were final; 6,386 certificates checked | 24,197 |
 | ms a block | **catch-up: 90.7 ms on average** (26,337 blocks in 2,388 s; 1-minute samples 70–105 ms). At the tip: 213 ms, keeping pace with the chain | catch-up 174 ms; tip 219 ms |
+| Transactions a block | **catch-up 380, at the tip 351**: run 3 ran at 04:35–05:45 UTC, when blocks were ~38% lighter | catch-up 609, at the tip 559 |
+| µs a transaction, catch-up | **239.5** (−16%). The main process's own work 142.6 (−38%); the wait for the workers 96.8 (**+79%**) | 285.7; own work 231.5; wait 54.2 |
+| Worker time a transaction | 449 µs (the workers' summed time); 1.9 of the 9 workers busy on average | 416 µs; 1.5 busy |
 | Where blocks came from | 18,648 from the node (turbine), 16,523 fetched by repair. The larger repair share follows from starting further behind | 20,263 and 3,954 |
 | Fetch, ask to found | median of the nonzero 5-second medians 276 ms (p10 116, p90 768) | 1,126 ms (p10 111, p90 2,399) |
 | Blocks held, not executed | median 249 during catch-up (never fetch-bound), 1 at the tip | 255 and 2 |
@@ -103,10 +106,10 @@ The machine used 49 of 247 GiB at the end.
 
 ### What run 3 shows
 
-- **Catch-up is 1.9× faster:** 90.7 ms a block against 174 ms in run 2, with every bank hash matching. The node caught up 15,563 slots in 41 minutes and held the tip 0–2 behind.
-- **The main process's own work fell from ~141 ms a block to ~54 ms** (catch-up time less the wait). send 34 → 14 ms, take 27 → 4.5, keep 23 → 4.5, footer 15 → 5, plan 10 → 5, lattice 11 → 8.
-- **The limit has moved to the workers.** The main process now waits for them 41% of the time (36.8 ms a block, against 33 in run 2), so the next gains are on the worker side: transaction execution, or more of it in parallel. Even the busiest worker spends ~44% of its time spinning on its ring. That points at the dependencies between a block's transactions, or at how the work is handed out, rather than at worker CPU. It is not measured yet.
-- **At the tip, finality certificates are the largest active cost:** 23 ms a block (13 in run 2). BLS12-381 field arithmetic (`fmul`, `subRaw`, `fadd`) is ~16% of the main process there. The node still sleeps half the time at the tip.
+- **Catch-up is 16% faster per transaction**, with every bank hash matching. Per block it was 1.9× faster (90.7 ms against 174), but run 3's blocks were ~38% lighter (380 transactions against 609), so compare per transaction. The node caught up 15,563 slots in 41 minutes and held the tip 0–2 behind (median 1, run 2 median 4).
+- **The main process's own work fell 38% per transaction** (232 → 143 µs; per block ~141 → ~54 ms). Per transaction: send −32%, take −74%, keep −69%.
+- **The limit has moved to the workers.** The main process now waits for them 41% of the time. The wait per transaction rose 79% (54 → 97 µs) and gives back most of what the main process saved. Only ~1.9 of the 9 workers are busy on average. So the next gains are on the worker side: transaction execution, or more of it in parallel. Even the busiest worker spends ~44% of its time spinning on its ring. That points at the dependencies between a block's transactions, or at how the work is handed out, rather than at worker CPU. It is not measured yet.
+- **At the tip, the pace is the chain's** (213 ms a block against 214 in run 2), but run 3 sits closer to it and works less. Its active time is 108 ms a block (178 in run 2), and it sleeps the rest. Two costs a block rose. Finality certificates went 13 → 23 ms: each one costs the same ~30 ms, but run 3 executes 71% of blocks before they are final (23% in run 2), so it checks 0.78 certificates a block against 0.43. BLS12-381 field arithmetic (`fmul`, `subRaw`, `fadd`) is ~16% of the main process there. The wait for the workers went 25.5 → 31.9 ms, with 37% fewer transactions a block.
 - **The snapshot download depends on the server.** The client takes the first server listed and does not compare their speeds. This time that server gave 20 MiB/s against 68 in run 2, and the load took 98 minutes against 32.
 
 ### Costs of run 3
