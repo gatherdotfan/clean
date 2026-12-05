@@ -162,7 +162,7 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
           pings := pings + 1
           let token := (Sha256.hash (cfg.seed ++ Wire.putU64 (Wire.putU64 ByteArray.empty pings) now)).extract 0 8
             ++ Sbpf.zeros ByteArray.empty 24
-          let _ ← sh.toNet.push msg.tag (Repair.ping kind cfg.seed cfg.pubkey token)
+          let _ ← sh.toNet.repair.push msg.tag (Repair.ping kind cfg.seed cfg.pubkey token)
           sh.metrics.add M.repairPings 1
           asked := asked.note key (now + 1500) now 4096
           askedHash := askedHash.note (key ++ Repair.pongHash token) (now + 5000) now 4096
@@ -187,6 +187,6 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
         ids := (ids.note slotKey now (now - 60000) 1024).note (slotKey ++ held) now (now - 60000) 1024
       for r in replies do
         if r.size <= 1232 && r.size.toUInt64 <= allowance then
-          let _ ← sh.toNet.push msg.tag r
+          let _ ← sh.toNet.repair.push msg.tag r
           sh.metrics.add M.repairsServed 1
           allowance := allowance - r.size.toUInt64
