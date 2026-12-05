@@ -394,8 +394,8 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
   let mut treeEpoch : UInt64 := 0xFFFFFFFFFFFFFFFF
   let mut treeNodes : Array Snapshot.Voter := Array.emptyWithCapacity 0
   let mut mine := 0
-  -- (the epochs whose tree is not known, as reported: each said once)
-  let mut treeUnknown : Array UInt64 := Array.emptyWithCapacity 4
+  -- Epochs reported missing and the time of their last failed read.
+  let mut treeUnknown : Array (UInt64 × UInt64) := Array.emptyWithCapacity 4
   repeat
     let now ← Sys.monoMs
     if now - refreshed > 3000 then
@@ -543,32 +543,41 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
             -- passed on down its tree, when this node's place in it gives it nodes to send to (shreds that came
             -- by repair never are: they do not come this way)
             -- (the slot's epoch, as the schedule lays epochs out: the bank's, not 432,000 slots each)
-            let slotEpoch := match LeaderSchedule.epochAt schedule h.slot with
+            let epoch := LeaderSchedule.epochAt schedule h.slot
+            let slotEpoch := match epoch with
               | some e => e
               | none => treeEpoch
-            if cfg.stateDir != "" && schedule.size != 0 && slotEpoch != treeEpoch then
-              treeEpoch := slotEpoch
-              -- (the epoch's stakes: the snapshot's, for an epoch it records, as Agave's bank has them; else only
-              -- from a whole file of that epoch, as from part of one, or another epoch's, the tree would be wrong,
-              -- and shreds passed on to the wrong nodes; with none, none are)
-              let (wrong, got) ← LeaderSchedule.readTreeStakes cfg.epochStakes s!"{cfg.stateDir}/live" treeEpoch
-              treeNodes := match got with
-                | some stakes => Turbine.nodes stakes.voters
-                | none => Array.emptyWithCapacity 0
-              let mut said := false
-              for e in treeUnknown do
-                said := said || e == treeEpoch
-              if got.isNone && !said then
-                treeUnknown := treeUnknown.push treeEpoch
-                if wrong != "" then
-                  IO.eprintln s!"leansol: {cfg.stateDir}/live {wrong}: not passing shreds on in epoch {treeEpoch}"
-                else
-                  IO.eprintln s!"leansol: no stakes of epoch {treeEpoch} in the snapshot or in {cfg.stateDir}/live (stakes-{treeEpoch}.bin): not passing shreds on in it"
-              mine := treeNodes.size
-              for hk : k in [0:treeNodes.size] do
-                if treeNodes[k].vote == cfg.pubkey then
-                  mine := k
-            if mine < treeNodes.size && schedule.size != 0 then
+            if cfg.stateDir != "" && slotEpoch != treeEpoch then
+              -- A file may appear after the schedule is known. Retry at most once a second per
+              -- missing epoch, including when shreds of two epochs arrive interleaved.
+              let mut tried := treeUnknown.size
+              let mut due := true
+              for hk : k in [0:treeUnknown.size] do
+                let e := treeUnknown[k]'hk.upper
+                if e.1 == slotEpoch then
+                  tried := k
+                  due := now - e.2 >= 1000
+                  break
+              if due then
+                let (wrong, got) ← LeaderSchedule.readTreeStakes cfg.epochStakes s!"{cfg.stateDir}/live" slotEpoch
+                match got with
+                | some stakes =>
+                  treeEpoch := slotEpoch
+                  treeNodes := Turbine.nodes stakes.voters
+                  mine := treeNodes.size
+                  for hk : k in [0:treeNodes.size] do
+                    if treeNodes[k].vote == cfg.pubkey then
+                      mine := k
+                | none =>
+                  if ht : tried < treeUnknown.size then
+                    treeUnknown := treeUnknown.set tried (slotEpoch, now) ht
+                  else
+                    treeUnknown := treeUnknown.push (slotEpoch, now)
+                    if wrong != "" then
+                      IO.eprintln s!"leansol: {cfg.stateDir}/live {wrong}: not passing shreds on in epoch {slotEpoch}"
+                    else
+                      IO.eprintln s!"leansol: no stakes of epoch {slotEpoch} in the snapshot or in {cfg.stateDir}/live (stakes-{slotEpoch}.bin): not passing shreds on in it"
+            if mine < treeNodes.size && epoch.isSome && slotEpoch == treeEpoch then
               let mut leaderAt := treeNodes.size
               for hk : k in [0:treeNodes.size] do
                 if treeNodes[k].vote == s.leader then

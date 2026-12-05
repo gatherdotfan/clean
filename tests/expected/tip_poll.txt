@@ -1,0 +1,8 @@
+first look: 2000
+failed look: 2000
+no tipSlot: 2000
+next look: 2010
+a lower tip: 2010
+asked with the tip kept: 256
+asked with a tip of 0: 0
+asked with a tip of 0, slot 1501 missing: 1
