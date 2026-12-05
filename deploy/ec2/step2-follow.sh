@@ -23,7 +23,9 @@
 # UDP in the security group), WORKERS (8, processes the executor runs transactions on), FETCHERS
 # (unset: the executor's own default of 24; processes fetching the blocks the node missed, which bound
 # how fast it catches up: 96 kept the back-fill above mainnet's rate on 2026-12-04),
-# EGRESS_CAP_GB (50), MAX_HOURS (12), DISK_MAX_PCT (90), EVERY (60 seconds between samples),
+# TIMING (1: the executor's --timing, two lines a block on where its time went, among them whether the
+# footer was worked out while the transactions ran; 0: without them), EGRESS_CAP_GB (50), MAX_HOURS (12),
+# DISK_MAX_PCT (90), EVERY (60 seconds between samples),
 # INCR_COPY_EVERY (600: during the full load, seconds between copies kept of the newest incremental on it).
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
@@ -52,6 +54,7 @@ DATA=${DATA:-/var/lib/leansol}
 PORT=${PORT:-8001}
 WORKERS=${WORKERS:-8}
 FETCHERS=${FETCHERS:-}
+TIMING=${TIMING:-1}
 EGRESS_CAP_GB=${EGRESS_CAP_GB:-50}
 MAX_HOURS=${MAX_HOURS:-12}
 DISK_MAX_PCT=${DISK_MAX_PCT:-90}
@@ -347,12 +350,14 @@ cmd_run() {
   txbytes > "$RUN/tx0"
   date +%s > "$RUN/t0"
   echo "$WORKERS" > "$RUN/workers"
-  say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}"
+  say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}"
   start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL"
   sleep 20
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
   # No --identity (it would lead blocks), no --votes, no --transactions.
-  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} \
+  local timing=""
+  [ "$TIMING" = 1 ] && timing=--timing
+  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} $timing \
     >> "$RUN/replay.log" 2>&1 < /dev/null &
   echo $! > "$RUN/replay.pid"
   cmd_watch
