@@ -1,0 +1,8 @@
+432000 slots an epoch, offset 432000, slot 478223999 (epoch 1106): leader schedule epoch 1107; Agave 1107
+432000 slots an epoch, offset 432000, slot 478224000 (epoch 1107): leader schedule epoch 1108; Agave 1108
+8192 slots an epoch, offset 8192, slot 100 (epoch 2): leader schedule epoch 3; Agave 3
+8192 slots an epoch, offset 8192, slot 8160 (epoch 8): leader schedule epoch 9; Agave 9
+64 slots an epoch, offset 0, slot 150 (epoch 2): leader schedule epoch 2; Agave 2
+64 slots an epoch, offset 32, slot 140 (epoch 2): leader schedule epoch 2; Agave 2
+64 slots an epoch, offset 32, slot 160 (epoch 2): leader schedule epoch 3; Agave 3
+64 slots an epoch, offset 128, slot 150 (epoch 2): leader schedule epoch 4; Agave 4

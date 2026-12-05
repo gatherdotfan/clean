@@ -919,6 +919,15 @@ structure Chain where
 def epochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
   (scheduleOf m).epochOf slot
 
+/-- The epoch whose leader schedule is known at `slot`, as the Clock sysvar records it (Agave's
+`EpochSchedule::get_leader_schedule_epoch`): the next one in a warm-up epoch; after, the epoch of the slot
+`leaderScheduleOffset` later. Mainnet's offset is an epoch's length, so it is always the next epoch there; a
+genesis may set another. -/
+def leaderEpochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
+  if slot < m.firstNormalSlot then epochOf m slot + 1
+  else if m.slotsPerEpoch == 0 then m.firstNormalEpoch
+  else m.firstNormalEpoch + (slot - m.firstNormalSlot + m.leaderScheduleOffset) / m.slotsPerEpoch
+
 /-- Saves the state as of the final chain `c` for a later run to go on from: the changed accounts to the
 log, then `bank.bin` beside it (a tag, the slot, the length of the log, the bank hash, the blockhash, the
 lattice hash, the supply, the block height, the lamports a signature and the signatures, the recent blockhashes), which is what makes the log's new end
@@ -2298,7 +2307,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let epoch := epochOf manifest slot
   -- the first block of an epoch settles the one that ended, and starts its own clock
   let turning := Wire.u64 oldClock.data 16 != epoch
-  let newClock := { oldClock with data := clockData slot (Wire.u64 oldClock.data (if turning then 32 else 8)) epoch (epoch + 1) (Wire.u64 oldClock.data 32) }
+  let newClock := { oldClock with data := clockData slot (Wire.u64 oldClock.data (if turning then 32 else 8)) epoch (leaderEpochOf manifest slot) (Wire.u64 oldClock.data 32) }
   height := height + 1
   -- The first block of an epoch turns on the features waiting, before anything else (`Features.activate`):
   -- their accounts say so, and rent and inflation change with some of them. One this client does not have
@@ -2388,7 +2397,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let rewards ← world.get Sbpf.epochRewardsSysvar
   let history ← world.get Sbpf.stakeHistorySysvar
   let restart ← world.get Sbpf.lastRestartSlotSysvar
-  let clock : Sbpf.Clock := ⟨slot, Wire.u64 newClock.data 8, epoch, epoch + 1, Wire.u64 newClock.data 32⟩
+  let clock : Sbpf.Clock := ⟨slot, Wire.u64 newClock.data 8, epoch, Wire.u64 newClock.data 24, Wire.u64 newClock.data 32⟩
   let sysvars : Sbpf.Sysvars := ⟨rent.data, schedule.data, rewards.data, newHashes.data, history.data, Wire.u64 restart.data 0, 0⟩
   -- (programs may ask for the stake active in this epoch: it was settled when the epoch began, as the next one's stakes)
   if machine.stakes.size == 0 || turning then
@@ -2918,7 +2927,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut closing : Array Sbpf.Account := Array.emptyWithCapacity 8
   -- the footer says when the block was produced: the clock takes the second, and an account keeps the nanoseconds
   let clockNow ← world.get Sbpf.clockSysvar
-  closing := closing.push { clockNow with data := clockData slot (if turning then block.producedAt / 1000000000 else Wire.u64 clockNow.data 8) epoch (epoch + 1) (block.producedAt / 1000000000) }
+  closing := closing.push { clockNow with data := clockData slot (if turning then block.producedAt / 1000000000 else Wire.u64 clockNow.data 8) epoch (leaderEpochOf manifest slot) (block.producedAt / 1000000000) }
   closing := closing.push ⟨nanosecondClock, Sbpf.systemProgram, 946560, u64 block.producedAt, false⟩
   -- the footer's certificates: who voted on the slot eight back (they are credited, and the leader with
   -- them), and who made the previous block final (their roots advance)
