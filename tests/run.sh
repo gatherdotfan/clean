@@ -62,7 +62,13 @@ for src in tests/*.lean; do
     case " $NATIVE_ONLY " in
     *" $name "*) note=" (native only)" ;;
     *)
-      if lake env lean --run "$src" 2>/dev/null | cmp -s - tests/expected/$name.txt; then
+      lake env lean --run "$src" > "$bin.oracle.out" 2>/dev/null
+      code=$?
+      if [ "$code" -ne 0 ]; then
+        echo "FAIL  $name (official Lean exited $code)"
+        fail=$((fail + 1)); continue
+      fi
+      if cmp -s "$bin.oracle.out" "tests/expected/$name.txt"; then
         note=" (official Lean agrees)"
       else
         echo "FAIL  $name (official Lean output differs from tests/expected/$name.txt)"
