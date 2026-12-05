@@ -1,0 +1,10 @@
+48 validators, stake 32545559274471200, their keys added 89d195bd38fb2abf5931123ffea9b15d8eb61612fc0e98bedae2add29fde68a8b14993abc7dd8a2896471b3c9386397e
+stake of the most: 29877387961456612, of the few: 10267554380757773, of one: 714285714285714, of all: 32545559274471200
+the most, a bitmap naming one more: 0; one fewer: 0; another of them: 0
+the few, a bitmap naming one more: 0; one fewer: 0
+a signature of another block: 0; of the other vote: 0; by the few for the most: 0
+a byte of the signature changed: 0; its sign flag: 0; not compressed: 0; short: 0
+a signature on the curve outside the group: 0; the point at infinity: 0; and nobody named: 0
+a rank nobody has: 0; a bitmap of another kind: 0
+fast: true; another shred version: false; the few: false; one more named: false
+slow: true; the aggregates swapped: false; the bitmaps swapped: false; the few for the block: false
