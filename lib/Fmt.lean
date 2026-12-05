@@ -24,6 +24,12 @@ def thousands (n : UInt64) : String := Id.run do
     out := out.push digits[i]
   return String.fromUTF8! out
 
+/-- How far `slot` is from the chain's slot `tip`: `5,004 slots ago`, or `50 slots ahead` for a slot newer
+than `tip` (validators announce snapshots of slots past the one last read, and `tip - slot` would wrap). -/
+def slotsAgo (tip slot : UInt64) : String :=
+  if slot > tip then s!"{thousands (slot - tip)} slots ahead"
+  else s!"{thousands (tip - slot)} slots ago"
+
 def two (n : UInt64) : String :=
   if n < 10 then s!"0{n}" else toString n
 
