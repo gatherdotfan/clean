@@ -173,12 +173,12 @@ def check (file : ByteArray) (onMainnet known : Array UInt64) : Nat × String :=
   if succeeded != agaveSucceeded then
     return (kind, if agaveSucceeded then s!"failed ({st.detail}) where Agave succeeded"
       else s!"succeeded where Agave failed (result {int output 1}, custom {int output 2})")
-  if !succeeded then
-    return (kind, "")
-  -- what it changed
   let left := cuAvail - st.units
   if left != int output 4 then
     return (kind, s!"{left} units left where Agave had {int output 4}")
+  if !succeeded then
+    return (kind, "")
+  -- what it changed
   let mut wanted : Array Expected := Array.emptyWithCapacity 8
   for b in all output 3 do
     wanted := wanted.push (expected b)
