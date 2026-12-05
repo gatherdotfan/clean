@@ -3184,6 +3184,13 @@ def announce (sock : UInt64) (port : UInt16) (stateDir : String) (m : Snapshot.M
     fail s!"cannot write to {stateDir}/replay"
   tell sock port (signersEvent epoch)
 
+/-- The tip after a look at the node's summary (`answer`, its `/summary.json`, empty if the look failed): the
+summary's `tipSlot`, or the tip as it was if the look failed or the summary gave none. The tip only moves up:
+taken as 0, it would ask the fetchers for nothing but the missing slot and tell the replay it is 0 slots behind. -/
+def tipAfter (tip : UInt64) (answer : ByteArray) : UInt64 :=
+  let seen := RunBlock.number (RunBlock.jsonField answer "tipSlot" 0)
+  if seen > tip then seen else tip
+
 /-- The slots to ask the fetchers for, lowest first: past `finalSlot` by at most 256, not held (`waiting`),
 and either `missing` (the chain needs it next) or at least 16 behind the `tip` (the node should have had
 it by now) and not known to have been skipped. -/
@@ -3920,7 +3927,7 @@ def main : IO Unit := do
       let now ← Sys.monoMs
       if now - looked >= 500 then
         looked := now
-        tip := RunBlock.number (RunBlock.jsonField (← RunBlock.httpGet nodeIp nodePort "/summary.json") "tipSlot" 0)
+        tip := tipAfter tip (← RunBlock.httpGet nodeIp nodePort "/summary.json")
       if askFetcher.size != 0 then
         asking ← asking.collect fetchDone now
         let (asked, slots, firsts, counted) ← askFetchers asking askFetcher (wantedSlots waiting final.slot missing tip) missing now askSlot askFirst fetch
