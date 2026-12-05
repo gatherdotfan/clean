@@ -3541,16 +3541,16 @@ def main : IO Unit := do
           fail s!"{livePath}/stakes-{e}.bin is missing: the stakes of epoch {e}, which a run in slot {slot} (epoch {now}) needs: not going on from it"
           return
     manifest := { manifest with epochStakes := known }
-    if Wire.u8 (← world.get Sbpf.epochRewardsSysvar).data 80 == 1 then
+    let record := (← world.get Sbpf.epochRewardsSysvar).data
+    if Wire.u8 record 80 == 1 then
       let (rewardsWhy, file) ← Sys.readFileOrWhy s!"{livePath}/rewards.bin" (0x10000000 + 1)
-      let rewardsWrong := Resume.rewardsOf rewardsWhy file 0x10000000
+      let rewardsWrong := Resume.rewardsOf rewardsWhy file 0x10000000 record
       if rewardsWrong != "" then
         fail s!"{livePath} {rewardsWrong}: not going on from it"
         return
-      let shares := (Wire.u64 file 0).toNat
-      for k in [0:shares] do
-        owingFrom := owingFrom.push (Wire.u64 file (8 + 8 * k))
-      owing := file.extract (8 + 8 * shares) file.size
+      let parts := Resume.rewardsParts file
+      owingFrom := parts.1
+      owing := parts.2
   -- the features the accounts say are on (`Features`): whatever has turned on since the snapshot changes
   -- inflation as it did then, and one whose rules this client does not have yet stops it
   let featureSlots := Features.slots (← featureAccounts world) slot
@@ -4058,11 +4058,12 @@ def main : IO Unit := do
       let stakes := final.manifest.epochStakes
       if h : turned ∧ 0 < stakes.size then
         let nextStakes := stakes[stakes.size - 1]'(by omega)
-        let mut shares := u64 final.owingFrom.size.toUInt64
-        for from_ in final.owingFrom do
-          shares := shares ++ u64 from_
+        -- (with the payout they are of, as the EpochRewards sysvar records it, for a run that goes on from a
+        -- state saved during it to check)
+        let record := (← world.get Sbpf.epochRewardsSysvar).data
+        let rewardsFile := Resume.rewardsFile record final.owingFrom final.owing
         -- (on the disk before any bank.bin that counts on them is)
-        if !(← Sys.writeFileDurable s!"{dir}/stakes-{nextStakes.epoch}.bin" dir (Snapshot.EpochStakes.toBytes nextStakes)) || !(← Sys.writeFileDurable s!"{dir}/rewards.bin" dir (shares ++ final.owing)) then
+        if !(← Sys.writeFileDurable s!"{dir}/stakes-{nextStakes.epoch}.bin" dir (Snapshot.EpochStakes.toBytes nextStakes)) || !(← Sys.writeFileDurable s!"{dir}/rewards.bin" dir rewardsFile) then
           fail s!"cannot write to {dir}"
         if votes != 0 then
           announce sock votes stateDir final.manifest nextStakes.epoch
