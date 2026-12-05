@@ -402,21 +402,28 @@ def contents (shreds : Array ByteArray) : Contents := Id.run do
 /-- The Merkle root of the set a shred belongs to. -/
 def rootOf (shred : ByteArray) : ByteArray := Shred.merkleRoot shred (Shred.parse shred)
 
+/-- A verified set is its 32-byte Merkle root followed by the leader's 64-byte signature.
+For the same root, every shred must carry that very signature, as in whole-block verification. -/
+@[inline] def matchesSetRoot (entry root : ByteArray) : Bool := Wire.eqAt entry 0 root 0 32
+
+@[inline] def matchesSetSignature (entry shred : ByteArray) : Bool := Wire.eqAt entry 32 shred 0 64
+
 /-- Whether a shred that came by repair is `leader`'s: the root of the set it belongs to is signed by
 the leader, as one from turbine must be. A signature is checked once for each root: `signed` holds the
-roots already found signed, and comes back with this one's if it was. With no leader known (`leader`
-not 32 bytes) every shred is taken, to be checked whole with the block. -/
+verified root and signature of each set. With no leader known (`leader` not 32 bytes) every shred is
+taken, to be checked whole with the block. -/
 def fromLeader (leader : ByteArray) (signed : Array ByteArray) (shred : ByteArray) : Bool × Array ByteArray := Id.run do
   if leader.size != 32 then
     return (true, signed)
   let root := rootOf shred
   if root.size != 32 || shred.size < 64 then
     return (false, signed)
-  for r in signed do
-    if r == root then
-      return (true, signed)
-  if Ed25519.verify leader (shred.extract 0 64) root then
-    return (true, signed.push root)
+  for entry in signed do
+    if matchesSetRoot entry root then
+      return (matchesSetSignature entry shred, signed)
+  let signature := shred.extract 0 64
+  if Ed25519.verify leader signature root then
+    return (true, signed.push (root ++ signature))
   return (false, signed)
 
 /-- The tree of a block's id (`id`), every level, the root last: what proofs of its parts are made from. -/
