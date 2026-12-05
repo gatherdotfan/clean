@@ -134,6 +134,26 @@ def push (r : Ring) (tag : UInt64) (data : ByteArray) : IO Bool := do
   r.waiter.notify
   return true
 
+/-- Where a message of `n` bytes would go, for writing it there in place and then publishing it (`publish`):
+the address of its first byte, or 0 (counting a drop, as `push` does) when the ring is full or the message
+does not fit a slot. -/
+def claim (r : Ring) (n : UInt64) : IO UInt64 := do
+  let h ← Mem.load64 r.base
+  let t ← Mem.load64 (r.base + 64)
+  if h - t > r.mask || n + 16 > r.slotSize then
+    let _ ← Mem.xadd64 (r.base + 128) 1
+    return 0
+  return r.base + 4096 + (h &&& r.mask) * r.slotSize + 16
+
+/-- Publishes the `n` bytes written where `claim` said. -/
+def publish (r : Ring) (tag n : UInt64) : IO Unit := do
+  let h ← Mem.load64 r.base
+  let slot := r.base + 4096 + (h &&& r.mask) * r.slotSize
+  Mem.store64 slot n
+  Mem.store64 (slot + 8) tag
+  let _ ← Mem.xadd64 r.base 1
+  r.waiter.notify
+
 /-- Takes the next message, if any. Never blocks. -/
 def pop (r : Ring) : IO (Option Msg) := do
   let t ← Mem.load64 (r.base + 64)

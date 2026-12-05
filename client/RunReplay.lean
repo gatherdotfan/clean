@@ -2030,9 +2030,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                   placed := false
               -- (one sent ahead only with every account placed, and no code to go with it)
               if !early || (placed && lacking.size == 0) then
-                let (worker, message) := pool[wi].request machine other.serialize (if known2 then other.message.blockhash else latest)
-                  sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
-                let pushed ← if message.size.toUInt64 + 64 < Parallel.messageMost then worker.ask.push 0 message else pure false
+                let (worker, out, how) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
+                let pushed ← Parallel.sendTx worker.ask pool[wi].forget other.serialize
+                  (if known2 then other.message.blockhash else latest) out how lacking
                 if pushed then
                   pool := pool.set wi { worker with queue := worker.queue.push u } hw.1
                   if ho : u < onWorker.size then

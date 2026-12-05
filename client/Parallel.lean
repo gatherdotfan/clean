@@ -127,6 +127,55 @@ def txMessage (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.
     b := b ++ key
   return b
 
+/-- Copies `b` to address `p`, and gives the address after it. -/
+def putAt (p : UInt64) (b : ByteArray) : IO UInt64 := do
+  Mem.move p (Unsafe.addr b + 24) b.size.toUInt64
+  return p + b.size.toUInt64
+
+/-- Sends `txMessage forget tx blockhash accounts how register` on ring `r`, written straight into its slot
+(no copy of it is made first). False if the ring is full, or if the message would come to `messageMost`
+less 64 bytes or more. -/
+def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray)
+    (register : Array ByteArray) : IO Bool := do
+  -- (its size first, as `txMessage` writes it)
+  let mut size : UInt64 := 18 + tx.size.toUInt64 + blockhash.size.toUInt64
+  for h : k in [0:accounts.size] do
+    let a := accounts[k]
+    let by_ := if hb : k < how.size then how[k] else 0
+    size := size + 1 + a.key.size.toUInt64 + (if by_ != 0 then 0 else a.owner.size.toUInt64 + 13 + a.data.size.toUInt64)
+  for key in register do
+    size := size + key.size.toUInt64
+  if size + 64 >= messageMost then
+    return false
+  let start ← r.claim size
+  if start == 0 then
+    return false
+  Mem.store8 start 3
+  Mem.store8 (start + 1) (if forget then 1 else 0)
+  Mem.store32 (start + 2) tx.size.toUInt64
+  let mut p ← putAt (start + 6) tx
+  Mem.store32 p blockhash.size.toUInt64
+  p ← putAt (p + 4) blockhash
+  Mem.store32 p accounts.size.toUInt64
+  p := p + 4
+  for h : k in [0:accounts.size] do
+    let a := accounts[k]
+    let by_ := if hb : k < how.size then how[k] else 0
+    Mem.store8 p by_.toUInt64
+    p ← putAt (p + 1) a.key
+    if by_ == 0 then
+      p ← putAt p a.owner
+      Mem.store64 p a.lamports
+      Mem.store8 (p + 8) (if a.executable then 1 else 0)
+      Mem.store32 (p + 9) a.data.size.toUInt64
+      p ← putAt (p + 13) a.data
+  Mem.store32 p register.size.toUInt64
+  p := p + 4
+  for key in register do
+    p ← putAt p key
+  r.publish 0 size
+  return true
+
 /-- The version of the program registered at `key` in `m` (its address, from when it is callable, and the size
 of its code), or empty if none is. -/
 def versionOf (m : Sbpf.Machine) (key : ByteArray) : ByteArray :=
@@ -183,9 +232,9 @@ def Worker.lacks (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Account)
 and the code of the programs `register` (fetched for it), which it registers again, at the versions the
 executor's machine `m` has; a program account of the first two loaders it holds, and an account it holds
 for the block (`holds`, for each of the declared), go by their addresses. Returns the worker as it will be,
-and the message. -/
-def Worker.request (w : Worker) (m : Sbpf.Machine) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (declared : Nat)
-    (register : Array ByteArray) (holds : Array Bool) : Worker × ByteArray := Id.run do
+and the accounts and how each goes, for `txMessage` (or `sendTx`, with `w.forget`). -/
+def Worker.request (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Account) (declared : Nat)
+    (register : Array ByteArray) (holds : Array Bool) : Worker × Array Sbpf.Account × ByteArray := Id.run do
   let mut programs := w.programs
   let mut held := w.held
   let mut out : Array Sbpf.Account := Array.emptyWithCapacity accounts.size
@@ -218,7 +267,7 @@ def Worker.request (w : Worker) (m : Sbpf.Machine) (tx blockhash : ByteArray) (a
       out := out.push a
       how := how.push (if has then 1 else if (if hh : k < holds.size then holds[k] else false) then 2 else 0)
   let w2 := if register.size != 0 then w.withPrograms programs else w
-  return ({ w2 with held := held, forget := false }, txMessage w.forget tx blockhash out how register)
+  return ({ w2 with held := held, forget := false }, out, how)
 
 /-- Where the account at `key` is among `accounts`: at `hint` if it is there, as it nearly always is (an
 account stays where it was unless one before it closed), else wherever it is. -/
