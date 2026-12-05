@@ -2354,7 +2354,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     -- (the stake rewards a block pays: by the slot params of this, the epoch's first block, the slot-time
     -- features just turned on included, as Agave sets them before it counts the blocks)
     let perBlock := Epoch.rewardsPerBlock (SlotTime.at_ manifest.regimes slot)
+    let turnStart ← Sys.monoMs
     let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest (Epoch.distinct (world.allStakeKeys manifest)) epoch supply height latest perBlock
+    if o.timing then
+      IO.println s!"timing: epoch {epoch} turned in {(← Sys.monoMs) - turnStart} ms: {rows.size / 56} stake rewards over {starts.size - 1} blocks of up to {perBlock}, {writes.size} accounts written"
     opening := writes
     supply := supplyNow
     owing := rows
@@ -2367,7 +2370,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
     let share := (height - first).toNat
     if hs : height >= first ∧ share < owingFrom.size ∧ share + 1 < owingFrom.size then
+      let payStart ← Sys.monoMs
       let (writes, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) (share + 2 == owingFrom.size)
+      if o.timing then
+        IO.println s!"timing: rewards block {share + 1} of {owingFrom.size - 1} paid {writes.size - 1} accounts in {(← Sys.monoMs) - payStart} ms{if share + 2 == owingFrom.size then ", the last" else ""}"
       opening := writes
       supply := supply + created
       if share + 2 == owingFrom.size then
