@@ -1,0 +1,12 @@
+one program sets return data, the next asks for it: success
+  told 0 bytes, got ""
+  the transaction's return data: 0 bytes, from the getter
+one program sets return data, a transfer runs, the next asks for it: success
+  told 0 bytes, got ""
+  the transaction's return data: 0 bytes, from the getter
+a program sets return data and asks for it: success
+  told 4 bytes, got "own!"
+  the transaction's return data: 4 bytes, from the program that sets and gets
+a program sets return data, the next sets its own and asks for it: success
+  told 4 bytes, got "own!"
+  the transaction's return data: 4 bytes, from the program that sets and gets
