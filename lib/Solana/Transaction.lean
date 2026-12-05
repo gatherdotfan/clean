@@ -96,7 +96,13 @@ Every account mentioned gets one entry, with the strongest rights any
 instruction gives it. The order is the one the format requires (writable
 signers, read-only signers, writable others, read-only others) and, within
 each group, by address, as Solana's own SDK orders them, so that the same
-instructions always give the same bytes and therefore the same signature. -/
+instructions always give the same bytes and therefore the same signature.
+
+An instruction names its accounts by position, one byte each, so a message
+reaches at most 256 accounts. Instructions that name more get a message with
+all their accounts and none of the instructions, which `sign` refuses (Agave's
+compiler fails there too, with `AccountIndexOverflow`: solana-message 4.6.0,
+src/account_keys.rs:131-133). -/
 def compile (payer : ByteArray) (instructions : Array Instruction) (blockhash : ByteArray) : Message := Id.run do
   -- every key once, with bit 0 = signer, bit 1 = writable
   let mut keys : Array ByteArray := #[payer]
@@ -132,6 +138,9 @@ def compile (payer : ByteArray) (instructions : Array Instruction) (blockhash : 
     counts := counts.set! g (counts[g]! + group.size)
     for key in group do
       order := order.push key
+  if order.size > 256 then
+    return ⟨false, counts[0]! + counts[1]!, counts[1]!, counts[3]!, order, blockhash, Array.emptyWithCapacity 0,
+      Array.emptyWithCapacity 0, false, ByteArray.empty⟩
   let mut compiled : Array Compiled := Array.emptyWithCapacity instructions.size
   for ix in instructions do
     let mut indexes := ByteArray.emptyWithCapacity ix.accounts.size
@@ -192,8 +201,18 @@ def Transaction.serialize (tx : Transaction) : ByteArray := Id.run do
 
 /-- Signs a message. `seeds` are Ed25519 private keys (32-byte seeds), in any
 order; each is matched to the signer position holding its public key. A
-position with no key gets an all-zero signature, which will not verify. -/
+position with no key gets an all-zero signature, which will not verify.
+A message that names more accounts than one-byte positions reach, or whose
+counts do not fit their bytes, cannot be written: it gets no signatures and
+an `error`. -/
 def sign (m : Message) (seeds : Array ByteArray) : Transaction := Id.run do
+  let mut reach := m.keys.size <= 256 && m.signers <= 255 && m.readonlySigned <= 255 && m.readonlyUnsigned <= 255
+  for ix in m.instructions do
+    if ix.program >= 256 then
+      reach := false
+  if !reach then
+    return ⟨Array.emptyWithCapacity 0, m, ByteArray.empty,
+      s!"the message cannot be written: its positions and counts are one byte each, and it names {m.keys.size} accounts"⟩
   let signed := m.serialize
   let mut signatures : Array ByteArray := Array.emptyWithCapacity m.signers
   for i in [0:m.signers] do
