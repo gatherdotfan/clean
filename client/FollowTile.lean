@@ -25,8 +25,8 @@ namespace Follow
 
 /-- One set of 32 data and 32 coding shreds. -/
 structure Group where
-  /-- the root its shreds lead to, once one has been checked against the leader's signature -/
-  root : ByteArray
+  /-- the verified Merkle root and leader signature of this set -/
+  signedRoot : ByteArray
   code : Vector ByteArray 32
   codeCount : UInt64
   rebuilt : Bool
@@ -507,15 +507,16 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
             while g >= groups.size do
               groups := groups.push emptyGroup
           let mut accept := root.size == 32
-          if accept && group.root.size == 0 then
+          if accept && group.signedRoot.size == 0 then
             -- the first shred of this set: its root must be signed by the slot's leader
+            let signature := p.extract 0 64
             if s.leader.size == 32 then
-              accept := Ed25519.verify s.leader (p.extract 0 64) root
+              accept := Ed25519.verify s.leader signature root
             else if schedule.size == 0 && now - searched >= 250 then
               -- with no schedule at all, the signer is looked for among the keys known, four times a second at most
               searched := now
               let candidates := leaders ++ known
-              let who := Block.signer candidates 0 (p.extract 0 64) root
+              let who := Block.signer candidates 0 signature root
               accept := who < candidates.size
               if accept then
                 let leader := candidates.extract who (who + 32)
@@ -529,9 +530,9 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
               -- the schedule names no leader for this slot (or the search's turn has not come): not ours to take
               accept := false
             if accept then
-              group := { group with root := root }
+              group := { group with signedRoot := root ++ signature }
           else if accept then
-            accept := root == group.root
+            accept := Block.matchesSetRoot group.signedRoot root && Block.matchesSetSignature group.signedRoot p
           -- and room for it, within the tile's budget
           let (made, given, fits) := makeRoom slots at_ s.bytes p.size.toUInt64
           if accept && fits then

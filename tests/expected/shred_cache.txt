@@ -1,0 +1,3 @@
+cached root: true, cached leader signature: true
+different cached signature rejected: true
+both authentic shreds accepted: true, cache entries: 1
