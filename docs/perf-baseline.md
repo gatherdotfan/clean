@@ -1,13 +1,120 @@
-# Performance baseline: EC2 runs of 2026-12-04
+# Performance baseline: EC2 runs of 2026-12-04 and 2026-12-05
 
 The numbers to compare any optimization against. Re-measure on the same instance type with the same
 command, and compare medians.
 
-There were two runs on the same day, on the same instance types:
-- **Run 2** (17:15–19:25 UTC, code 489dca1) is the current baseline. It follows below.
-- **Run 1** (09:00–14:05 UTC, code 2dda760) comes after it, unchanged. Run 2 compares against it throughout.
+There have been three runs, on the same instance types:
+- **Run 3** (2026-12-05, 01:56–05:46 UTC, code 999544c) is the current baseline. It follows below, and compares against run 2.
+- **Run 2** (2026-12-04, 17:15–19:25 UTC, code 489dca1) comes after it, unchanged. Run 2 compares against run 1.
+- **Run 1** (2026-12-04, 09:00–14:05 UTC, code 2dda760) comes last, unchanged.
 
 Each run is a single measurement, except where a table says it took several rounds.
+
+## Run 3 (main 999544c)
+
+**Code:** main 999544c. Its additions since run 2:
+- the two array-copy fixes found in run 2's profile: the touched-accounts table (#145) and the block cost tracker (#144);
+- the fetch dispatch (#141, #142);
+- the 12 findings of the code review, fixed in #148–#167;
+- ten speed changes, each measured on its own before merging (#168–#177):
+  - block decoding (#168);
+  - stopping the answer poll once an answer is seen (#169);
+  - the footer per account (#170);
+  - placing accounts for cross-program calls (#171);
+  - 4-byte tags in the held-accounts table (#172);
+  - writing worker messages straight into the ring (#173);
+  - looking up programs only among loader-owned accounts (#174);
+  - the planner returning the writers it already has (#175);
+  - clocks through the vDSO (#176);
+  - presizing the lattice hash staging (#177).
+
+**Machine:** step 2 only, on the same i4i.8xlarge (2 local NVMe as RAID 0) with the same Xeon Platinum 8375C. The offline checks ran on a c7i.4xlarge dev box instead of a step-1 instance: 123 tests passed and 0 failed, the 15 shell tests passed, and `make proofs` gave 97 theorems.
+
+### Step 2: mainnet, receive-only (i4i.8xlarge)
+
+**Snapshot** (`step2-follow.sh snapshot`):
+
+| Measure | Run 3 | Run 2 |
+|---|---|---|
+| Full snapshot | slot 477,589,692, 116.9 GiB, 330.8 GiB of account data. 1,574 validators announce it, and none announces another for the slot | 477,439,450, 125.3 GiB |
+| Source | 67.213.123.1:8899, the first of the two servers that offered it. A newer full snapshot (477,596,300) was announced, but no server served it | 45.154.33.14:8899 |
+| Load and verify | **5,860.2 s** (97.7 min): 1,234,013,130 accounts in 427,131 files; lattice hash and bank hash equal the manifest's | 1,899.8 s |
+| Read rate | **20.4 MiB/s** compressed over the whole load. The server set this rate: the loader used ~29% of a core and its socket buffers never filled. The client takes the first server listed and does not compare their speeds | 67.6 MiB/s |
+| Store | 206.2 GiB in 16 shards (206.6 GiB after the incremental) | 206.4 GiB |
+| Incremental | **applied, verified and stored in 17.6 s**: 303.0 MiB, up to slot 477,628,736 | 9.1 s, 244.2 MiB |
+| Behind at the start of `run` | **15,563 slots** at the first executed block. The store was done at 03:40:57, close to the tip, but `run` only started at 04:35 because the operator's watcher missed the end of the snapshot step. Nearly all of the gap is those 55 minutes | ~2,950 when the store was done, 3,937 at the first executed block |
+
+**Follow** (`FETCHERS=96 step2-follow.sh run`, 04:35:23–05:45:19 UTC):
+
+| Measure | Run 3 | Run 2 |
+|---|---|---|
+| Mainnet slot rate | 4.68 slots/s (tip 477,644,413 → 477,663,367 in 4,050 s) | 4.66 slots/s |
+| Catch-up | 15,563 behind at 04:36 → 13,308 at 04:42 → 11,286 at 04:48 → 9,686 at 04:54 → 7,591 at 05:00 → 4,509 at 05:06 → 1,630 at 05:13 → **0 at 05:19**. That is **41 min**, closing ~380 slots a minute | ~3,900 → 16 in ~64 min |
+| At the tip | **0–2 slots behind** from 05:17 to 05:45 (28 min), 204–238 ms a block | 0–9 behind for 8 min |
+| Executed in all | 35,156 blocks, **every bank hash matching mainnet's**. 5,767 executed before they were final; 6,386 certificates checked | 24,197 |
+| ms a block | **catch-up: 90.7 ms on average** (26,337 blocks in 2,388 s; 1-minute samples 70–105 ms). At the tip: 213 ms, keeping pace with the chain | catch-up 174 ms; tip 219 ms |
+| Where blocks came from | 18,648 from the node (turbine), 16,523 fetched by repair. The larger repair share follows from starting further behind | 20,263 and 3,954 |
+| Fetch, ask to found | median of the nonzero 5-second medians 276 ms (p10 116, p90 768) | 1,126 ms (p10 111, p90 2,399) |
+| Blocks held, not executed | median 249 during catch-up (never fetch-bound), 1 at the tip | 255 and 2 |
+| Rejected blocks | 1: slot 477,654,536, "a transaction in entry 97 has an invalid signature", rejected by both the node and the executor's fetch. Mainnet skipped that slot and the leader's next three (477,654,540's parent is 477,654,535), so the rejection was right | none |
+| Upload | 2,715 MB in 70 min, 12,811 repairs served | 1,813 MB in 73 min |
+| Stop | `stop` ended the watcher and both processes | the same |
+
+**Where the executor's main process spends its time** (the `phases` lines, summed over every 5-second interval in each state; ms a block in brackets for run 2):
+
+| Phase | Catch-up (>500 behind; 472 intervals, 26,337 blocks) | At the tip (<20 behind; 343 intervals, 8,092 blocks) |
+|---|---|---|
+| wait (for the workers) | **40.6% · 36.8 ms a block** (33) | 15.0% · 31.9 ms (25) |
+| send (transactions to the workers) | 15.8% · 14.3 ms (34) | 5.7% · 12.2 ms (31) |
+| lattice | 8.9% · 8.1 ms (11) | 3.5% · 7.5 ms (11) |
+| footer | 5.8% · 5.2 ms (15) | 2.5% · 5.3 ms (15) |
+| plan | 5.7% · 5.1 ms (10) | 2.2% · 4.7 ms (10) |
+| keep (write the accounts) | 5.0% · 4.5 ms (23) | 1.9% · 4.0 ms (23) |
+| take (the workers' results) | 5.0% · 4.5 ms (27) | 1.9% · 4.0 ms (27) |
+| blocks / cache / close / settle / load | 3.1 / 2.1 / 1.9 / 1.4 / 1.1% | 3.0 / 0.7 / 0.8 / 0.7 / 0.4% |
+| certs (finality certificates) | 0.2% | **10.8% · 23.0 ms** (13) |
+| sleep (nothing to do) | 0 | 49.4% · 105 ms (36) |
+
+**Machine** (the samples at 04:50:51 during catch-up and 05:40 at the tip):
+
+| Measure | Catch-up | At the tip |
+|---|---|---|
+| Executor main | 84.3% CPU, 0 major faults/s, 0.4% waiting on disk | 39.5%, 0, 0.1% |
+| 9 workers | 670.8% CPU in all (busiest 86.2%) | 207.8% (busiest 28.1%) |
+| 96 fetchers | 460.2% CPU in all | 12.4% |
+| Disk (md0) | 0.7% util, 0.14 ms a read, 40 reads/s | |
+| iowait | 7.4% | 3.1% |
+
+The machine used 49 of 247 GiB at the end.
+
+**Profile** (`step2-follow.sh profile 60` at 04:46, catch-up, and at 05:20, at the tip). The addresses were named as in run 2, with `leanc -m` on the same sources and flags; the rebuilt binary is byte-identical to the one that ran. Self time:
+
+| Main process, catch-up | Main process, at the tip | Busiest worker, catch-up |
+|---|---|---|
+| RunReplay.step 24.9% | RunReplay.step 16.1% | Ipc.Ring.isEmpty 27.2% |
+| Ipc.Ring.isEmpty 12.0% | Bls12381.fmul 10.6% | Parallel.spinPop 17.0% |
+| Rt.alloc 6.7% | Rt.alloc 10.0% | Rt.alloc 3.8% |
+| Rt.copyBytes 6.1% | Ipc.Ring.isEmpty 8.5% | Rt.copyBytes 3.4% |
+| RunReplay.heldAt 4.7% | Rt.copyBytes 4.8% | Sbpf.runProgram 2.9% |
+| Parallel.putAt 3.0% | RunReplay.heldAt 4.4% | Rt.baSameAt 2.4% |
+| Rt.baEq 2.5% | Rt.free 3.6%, Bls12381.subRaw 3.2%, Bls12381.fadd 2.6% | Rt.free 2.0% |
+
+`Rt.arrUnique` and `Rt.incElems`, 22% of run 2's main process, are gone (#144, #145). So are `Sbpf.findAccount` (#174), the message building in `Parallel.Worker.request` (#173) and `Block.contents` (#168). Most of `RunReplay.step` and `Ipc.Ring.isEmpty` in the main process is the wait for the workers' answers.
+
+### What run 3 shows
+
+- **Catch-up is 1.9× faster:** 90.7 ms a block against 174 ms in run 2, with every bank hash matching. The node caught up 15,563 slots in 41 minutes and held the tip 0–2 behind.
+- **The main process's own work fell from ~141 ms a block to ~54 ms** (catch-up time less the wait). send 34 → 14 ms, take 27 → 4.5, keep 23 → 4.5, footer 15 → 5, plan 10 → 5, lattice 11 → 8.
+- **The limit has moved to the workers.** The main process now waits for them 41% of the time (36.8 ms a block, against 33 in run 2), so the next gains are on the worker side: transaction execution, or more of it in parallel. Even the busiest worker spends ~44% of its time spinning on its ring. That points at the dependencies between a block's transactions, or at how the work is handed out, rather than at worker CPU. It is not measured yet.
+- **At the tip, finality certificates are the largest active cost:** 23 ms a block (13 in run 2). BLS12-381 field arithmetic (`fmul`, `subRaw`, `fadd`) is ~16% of the main process there. The node still sleeps half the time at the tip.
+- **The snapshot download depends on the server.** The client takes the first server listed and does not compare their speeds. This time that server gave 20 MiB/s against 68 in run 2, and the load took 98 minutes against 32.
+
+### Costs of run 3
+
+| Item | Approx. |
+|---|---|
+| i4i.8xlarge, ~3.85 h (55 min of it idle, see above) | ~$10.60 |
+| Upload, ~2.7 GB | ~$0.25 |
 
 ## Run 2 (main 489dca1)
 
