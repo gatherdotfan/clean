@@ -2398,8 +2398,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     if o.timing && owingFrom.size >= 2 then
       let took := (← Sys.monoMs) - payFrom
       let share := (height - Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0).toNat
-      if h : share + 1 < owingFrom.size then
-        IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'h - owingFrom[share]'(by omega)} accounts paid in {took} ms"
+      if h : share < owingFrom.size ∧ share + 1 < owingFrom.size then
+        IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'h.2 - owingFrom[share]'h.1} accounts paid in {took} ms"
     opening := writes
     supply := supply + created
     owing := owingNow
