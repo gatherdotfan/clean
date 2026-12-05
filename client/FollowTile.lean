@@ -492,13 +492,13 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           covered := (LeaderSchedule.covers schedule).2
         let mut s := if hi : at_ < slots.size then slots[at_] else newSlot schedule h.slot now
         let g := (h.fecSet / 32).toNat
-        let mut repeated := false
-        if hg : g < s.groups.size then
-          repeated := if h.isData then arrived s.data h.index.toNat else arrived s.groups[g].code.toArray h.size.toNat
+        -- Repair can file data before any Turbine shred has created the group.
+        let repeated := if h.isData then arrived s.data h.index.toNat
+          else if hg : g < s.groups.size then arrived s.groups[g].code.toArray h.size.toNat else false
         if repeated then
           -- relayed to us by more than one node
           m.add M.shredsDuplicate 1
-        else if !s.done && !s.unknown && !s.unchecked && g < 1024 then
+        else if !s.done && !s.unknown && g < 1024 then
           let mut groups := s.groups
           let mut group := emptyGroup
           if hg : g < groups.size then

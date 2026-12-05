@@ -8,8 +8,8 @@ import Solana.Repair
 
 Two tiles share the one UDP port. `net-rx` waits for datagrams (on the network
 card's queues with AF_XDP, or through io_uring, or in `recvfrom`) and fans them
-out to the verify tiles; `net-tx` sleeps on its ring's futex and sends whatever
-the gossip tile queues, a batch at a time. Neither looks inside a packet.
+out to the verify tiles; `net-tx` sleeps on its rings’ common futex and sends what
+the gossip and repair tiles queue, a batch at a time. Neither looks inside a packet.
 -/
 
 def netRx (sh : Shared) : IO Unit := do
@@ -59,17 +59,24 @@ def netTx (sh : Shared) : IO Unit := do
   repeat
     if port.xdp.queues.size != 0 && (← sh.metrics.get M.xdpOff) != 0 then
       port ← Udp.over sh.sock 500 0 Xdp.Port.off sh.ring
-    match (← sh.toNet.recv 500) with
-    | none => pure ()
-    | some first =>
-      -- this one and whatever else is queued already go as one batch
-      let mut msg := first
-      let mut more := true
-      while more do
-        port.send (addrIp msg.tag) (addrPort msg.tag) msg.data
-        sh.metrics.add M.txPackets 1
-        sh.metrics.add M.txBytes msg.data.size.toUInt64
-        match ← sh.toNet.pop with
-        | none => more := false
-        | some m => msg := m
+    let mut sent := false
+    -- Bound each turn by the UDP send batch, so neither producer can starve the other.
+    for i in [0:2] do
+      let ring := if i == 0 then sh.toNet.gossip else sh.toNet.repair
+      for _ in [0:64] do
+        match ← ring.pop with
+        | none => break
+        | some msg =>
+          port.send (addrIp msg.tag) (addrPort msg.tag) msg.data
+          sh.metrics.add M.txPackets 1
+          sh.metrics.add M.txBytes msg.data.size.toUInt64
+          sent := true
+    if sent then
       port.flush
+    else
+      let waiter := sh.toNet.gossip.waiter
+      let seq ← waiter.prepare
+      if (← sh.toNet.gossip.isEmpty) && (← sh.toNet.repair.isEmpty) then
+        waiter.commit seq 500
+      else
+        waiter.cancel

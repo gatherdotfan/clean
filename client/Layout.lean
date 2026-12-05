@@ -205,13 +205,27 @@ def Tile.lock (name : String) : IO Unit := do
   if !(← Sys.forbidNewMemory) then
     IO.eprintln s!"leansol: the {name} tile could not be locked to its memory (no seccomp?); it runs unlocked"
 
+/-- The two producers of outbound datagrams each own a ring. Either can wake the network sender. -/
+structure Outbound where
+  gossip : Ipc.Ring
+  repair : Ipc.Ring
+
+def Outbound.create (slots slotSize : UInt64) (waiter : Ipc.Waiter) : IO Outbound := do
+  let gossip ← Ipc.Ring.create slots slotSize waiter
+  -- Only a node serving a spool uses the repair ring.
+  let repair ← Ipc.Ring.createLazy slots slotSize waiter
+  return ⟨gossip, repair⟩
+
+def Outbound.dropped (out : Outbound) : IO UInt64 := do
+  return (← out.gossip.dropped) + (← out.repair.dropped)
+
 /-- The shared mappings and the socket, inherited by every tile across `fork`. -/
 structure Shared where
   metrics : Ipc.Metrics
   sock : UInt64
   toVerify : Array Ipc.Ring
   toGossip : Array Ipc.Ring
-  toNet : Ipc.Ring
+  toNet : Outbound
   gossipWaiter : Ipc.Waiter
   /-- Base of the shared node directory (see `Directory`). -/
   directory : UInt64

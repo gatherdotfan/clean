@@ -430,7 +430,7 @@ def main : IO Unit := do
   for _ in [0:tiles] do
     toVerify := toVerify.push (← Ipc.Ring.create 4096 1536 (← Ipc.Waiter.create))
     toGossip := toGossip.push (← Ipc.Ring.create 4096 1536 gossipWaiter)
-  let toNet ← Ipc.Ring.create 4096 1536 (← Ipc.Waiter.create)
+  let toNet ← Outbound.create 4096 1536 (← Ipc.Waiter.create)
   let directory ← Directory.create
   let mut tvuSock := noFd
   if tvuPort != 0 && tvuPort == port then
