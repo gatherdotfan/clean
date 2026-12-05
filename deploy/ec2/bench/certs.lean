@@ -271,12 +271,13 @@ def main : IO Unit := do
         if Alpenglow.named bitmap k then
           n := n + 1
       let most := 2 * n > count.toUInt64
-      let mut key := Point.infinity
+      let mut sum := G1.infinity
       for k in [0:count] do
         if Alpenglow.named bitmap k != most then
-          key := key.add s.keys[k]!
+          sum := sum.add (G1.ofPoint s.keys[k]!)
       if most then
-        key := s.all.add key.neg
+        sum := (G1.ofPoint s.all).add sum.neg
+      let key := sum.toPoint
       let t1 ← Sys.nowUs
       let sig := match Point.ofBytes (if r == 1000000 then ByteArray.empty else signature) with
         | some p => p
@@ -284,8 +285,8 @@ def main : IO Unit := do
       let t2 ← Sys.nowUs
       let h := hashToCurve (if r == 1000000 then ByteArray.empty else message) Alpenglow.voteDomain
       let t3 ← Sys.nowUs
-      let ps := #[key.affine, generator.neg.affine]
-      let qs := #[h.affine, sig.affine]
+      let ps := Point.affineAll #[key, generator.neg]
+      let qs := Point.affineAll #[h, sig]
       let t4 ← Sys.nowUs
       let f := miller ps qs
       let t5 ← Sys.nowUs
