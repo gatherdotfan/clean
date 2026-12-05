@@ -79,6 +79,8 @@ jobs:
         run: tests/account_data.sh
       - name: a full snapshot of fewer shards than the store it replaces leaves none of the old shards behind
         run: tests/snapshot_fewer_shards.sh
+      - name: conformance reports unreadable fixtures as input errors
+        run: tests/conformance_fixture_read.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
         run: tests/vote_summary.sh
       - name: an update that leaves no store exits with status 2, one put back as it was with 1
