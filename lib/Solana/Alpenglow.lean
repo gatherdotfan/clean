@@ -221,19 +221,20 @@ def signedStake (s : Signers) (bitmap signature message : ByteArray) : UInt64 :=
         return 0
       count := count + 1
   let most := 2 * count > s.keys.size.toUInt64
-  let mut key := Bls12381.Point.infinity
+  -- (added on the plain curve's own numbers: the same point as `Point.add` makes, for a third of the work)
+  let mut key := Bls12381.G1.infinity
   let mut stake : UInt64 := 0
   for hr : rank in [0:s.keys.size] do
     if h : rank < s.stakes.size then
       if named bitmap rank then
         stake := stake + s.stakes[rank]
     if named bitmap rank != most then
-      key := key.add (s.keys[rank]'hr.upper)
+      key := key.add (Bls12381.G1.ofPoint (s.keys[rank]'hr.upper))
   if most then
-    key := s.all.add key.neg
+    key := (Bls12381.G1.ofPoint s.all).add key.neg
   match Bls12381.Point.ofBytes signature with
   | none => return 0
-  | some point => return if Bls12381.verify key message voteDomain point then stake else 0
+  | some point => return if Bls12381.verify key.toPoint message voteDomain point then stake else 0
 
 /-- How many fifths of the stake (rounded down) signed, by `signedStake`. -/
 def fifths (s : Signers) (bitmap signature message : ByteArray) : UInt64 :=
