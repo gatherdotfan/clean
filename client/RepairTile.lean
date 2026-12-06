@@ -161,13 +161,14 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
         asked := asked.since now
         askedHash := askedHash.since now
         if asked.time key <= now && asked.keys.size < 4096 then
-          pings := pings + 1
-          let token := (Sha256.hash (cfg.seed ++ Wire.putU64 (Wire.putU64 ByteArray.empty pings) now)).extract 0 8
+          let nextPing := pings + 1
+          let token := (Sha256.hash (cfg.seed ++ Wire.putU64 (Wire.putU64 ByteArray.empty nextPing) now)).extract 0 8
             ++ Sbpf.zeros ByteArray.empty 24
-          let _ ← sh.toNet.repair.push msg.tag (Repair.ping kind cfg.seed cfg.pubkey token)
-          sh.metrics.add M.repairPings 1
-          asked := asked.note key (now + 1500) now 4096
-          askedHash := askedHash.note (key ++ Repair.pongHash token) (now + 5000) now 4096
+          if ← sh.toNet.repair.push msg.tag (Repair.ping kind cfg.seed cfg.pubkey token) then
+            pings := nextPing
+            sh.metrics.add M.repairPings 1
+            asked := asked.note key (now + 1500) now 4096
+            askedHash := askedHash.note (key ++ Repair.pongHash token) (now + 5000) now 4096
       if !fresh || allowance < (if kind == 10 then 11 else 1) * 1232 then
         continue
       -- A block asked for by its id is read whole, and the request costs its sender nothing whether or not
@@ -199,6 +200,6 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
         ids := (ids.note slotKey now (now - 60000) 1024).note (slotKey ++ held) now (now - 60000) 1024
       for r in replies do
         if r.size <= 1232 && r.size.toUInt64 <= allowance then
-          let _ ← sh.toNet.repair.push msg.tag r
-          sh.metrics.add M.repairsServed 1
-          allowance := allowance - r.size.toUInt64
+          if ← sh.toNet.repair.push msg.tag r then
+            sh.metrics.add M.repairsServed 1
+            allowance := allowance - r.size.toUInt64
