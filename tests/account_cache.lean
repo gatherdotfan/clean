@@ -239,6 +239,17 @@ def memory : IO Unit := do
   let squeezed2 ← squeezed.fitTo (2 * gib - 50000) (2 * gib)
   IO.println s!"memory short: {if same2.bytes == before then "with enough, or not known, nothing let go" else "LET GO WITH ENOUGH"}; 50000 bytes short: {if squeezed.bytes + 50000 <= before && squeezed.bytes + 50000 + 2000 > before then "as much let go" else s!"WRONG ({before} to {squeezed.bytes})"}, and again at the next save; the bound stays {if squeezed2.most == 1073741824 && squeezed2.bytes + 100000 <= before then "as it was" else "CHANGED"}"
 
+/-- How many of `keys` (32 bytes each), from the first, `c` holds, if it holds no other of them (else 0). -/
+def firstIn (c : AccountCache.Cache) (keys : ByteArray) : Nat := Id.run do
+  let mut m := 0
+  for k in [0:keys.size / 32] do
+    if (c.get (keys.extract (32 * k) (32 * k + 32))).isSome then
+      if m == k then
+        m := m + 1
+      else
+        return 0
+  return m
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
@@ -278,6 +289,13 @@ def main : IO Unit := do
         same := false
     | none => same := false
   IO.println s!"starting warm: {keysBack.size / 32} addresses written down (of {bigW.held.accounts.size} held and {bigW.cache.count} cached), {if warmed.cache.count.toNat == keysBack.size / 32 && same then "each in the cache as the store has it" else "SOME WRONG"}; {if (hotKeysOf (file.extract 0 20)).size == 0 && (hotKeysOf ("hotkeys2".toUTF8 ++ file.extract 8 file.size)).size == 0 then "a file cut short or of another kind gives none" else "A BAD FILE GIVES SOME"}"
+  -- (into a cache with room for few: the first addresses, the most used, as many as fit; made smaller, it keeps the first)
+  let few ← world snap s!"{snap}-warm-few" (← AccountCache.create 30000 false)
+  let (fewW, _, _) ← warm { few with overlays := bigW.overlays } keysBack 4
+  let firstFew := firstIn fewW.cache keysBack
+  let smaller ← fewW.cache.trimTo (fewW.cache.bytes / 2)
+  let firstSmaller := firstIn smaller keysBack
+  IO.println s!"starting warm with room for few: {if firstFew > 0 && firstFew.toUInt64 == fewW.cache.count && fewW.cache.bytes <= 30000 then "the first addresses, as many as fit, within the bound" else s!"WRONG ({firstFew} first, {fewW.cache.count} cached, {fewW.cache.bytes} bytes)"}; {if firstSmaller > 0 && firstSmaller.toUInt64 == smaller.count && firstSmaller < firstFew then "made smaller, it keeps the first" else s!"MADE SMALLER, NOT THE FIRST ({firstSmaller} of {smaller.count})"}"
   -- the accounts held across saves
   let mut hot : Array Sbpf.Account := Array.emptyWithCapacity 10
   for i in [0:10] do

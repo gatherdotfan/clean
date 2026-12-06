@@ -5,6 +5,7 @@ accounts read: the same with every cache; from the cache, each checked against t
 lattice hashes: every one known is right; the large cache knew more of them than none
 logs of changes: the same bytes
 starting warm: 400 addresses written down (of 0 held and 400 cached), each in the cache as the store has it; a file cut short or of another kind gives none
+starting warm with room for few: the first addresses, as many as fit, within the bound; made smaller, it keeps the first
 accounts held across saves: 10 of 10 still cached after 30 saves of 40 others, kept by each save; fewer unmarked
 the default bound: 48469 MB with 150 GiB available, 2048 MB with 14, 0 with 6, 64 GiB with 400; the floor 16 GiB of 256, 2 of 16
 memory short: with enough, or not known, nothing let go; 50000 bytes short: as much let go, and again at the next save; the bound stays as it was

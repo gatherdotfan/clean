@@ -484,9 +484,11 @@ def waitFor (pid : UInt64) : IO Unit := do
   let _ ← Sys.syscall 61 pid (Unsafe.addr st + 24) 0 0 0 0
   pure ()
 
-/-- `w` with the accounts at `keys` (32 bytes each) in its cache, as the store has them: first `helpers` processes
-read them all from the store, each a share, so that their pages are in memory; then this one reads them again and
-puts them in the cache; and how long it took, in all and to read them first (ms). (Nothing has been saved since the store was opened, so what it
+/-- `w` with the accounts at `keys` (32 bytes each, the most used first) in its cache, as the store has them: first
+`helpers` processes read them all from the store, each a share, so that their pages are in memory; then this one
+reads them again, in their order, as many as the cache has room for (the rest would only make it let go of the
+first, the most used), and puts them in, the last first: the clock's hand, which starts at the first position,
+then comes to the least used first. And how long it took, in all and to read them first (ms). (Nothing has been saved since the store was opened, so what it
 reads is what the store holds, which is all the cache may take: see `AccountCache`.) -/
 def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64 × UInt64) := do
   let n := keys.size.toUInt64 / 32
@@ -509,12 +511,22 @@ def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64
   let read ← Sys.monoMs
   let ⟨shards, overlays, held, below, top, stakes, cache0⟩ := w
   let store : World := ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
-  let mut cache := cache0
+  let mut got : Array Sbpf.Account := Array.emptyWithCapacity 65536
+  let mut bytes := cache0.bytes
   for k in [0:n.toNat] do
     let key := keys.extract (32 * k.toUInt64).toNat (32 * k.toUInt64 + 32).toNat
     -- (one held is newer than the store: none is, at the start, but it would go before the cache anyway)
     if held.find key == Sbpf.notFound then
-      cache := cache.put (← store.fromStore key) ByteArray.empty
+      let a ← store.fromStore key
+      let cost := AccountCache.costOf a ByteArray.empty
+      if bytes + cost > cache0.most then
+        break
+      bytes := bytes + cost
+      got := got.push a
+  let mut cache := cache0
+  for j in [0:got.size] do
+    if h : got.size - 1 - j < got.size then
+      cache := cache.put (got[got.size - 1 - j]'h) ByteArray.empty
   cache ← cache.trim
   return (⟨shards, overlays, held, below, top, stakes, cache⟩, (← Sys.monoMs) - started, read - started)
 
