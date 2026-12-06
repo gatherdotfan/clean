@@ -1,0 +1,7 @@
+transaction 0: the counter sent with it: true; then held there, as the executor sees it: true
+transaction 1: sent with no program: true
+transaction 0: answered that it did not hold an account it was to hold: true
+transaction 1: the executor's own answer: false (the worker had no counter)
+after: the counter held there, as the executor sees it: false; to be forgotten first: 1
+transaction 2: the counter sent with it: true; the executor's own answer: true
+then held there, as the executor sees it: true; to be forgotten first: 0
