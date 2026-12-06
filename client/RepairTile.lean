@@ -64,9 +64,9 @@ def answer (spool : String) (p : ByteArray) : IO (Array ByteArray × ByteArray) 
     if s.size != 0 then
       out := out.push (s ++ nonce)
   else if kind == 9 then
-    -- a saved block is whole: its last shred, which says it is the last, answers whatever index was asked
+    -- The last shred of a complete block answers only at or above the requested minimum.
     let count ← savedCount spool slot
-    if count != 0 then
+    if Wire.u64 p 152 < count then
       out := out.push ((← savedShred spool slot (count - 1)) ++ nonce)
   else if kind == 10 then
     -- the slot's last shred, then its parent's, and so on: eleven at most
