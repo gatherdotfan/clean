@@ -37,8 +37,8 @@ def readExactly (fd : UInt64) (n : Nat) : IO ByteArray := do
 def errorBit : UInt64 := 0x8000000000000000
 
 /-- A decoder process: decodes each frame it is sent and sends its output back, until its input ends. -/
-def decoder (input output : UInt64) : IO Unit := do
-  let mut d := Zstd.Decoder.create
+def decoder (input output : UInt64) (fresh : Zstd.Decoder) : IO Unit := do
+  let mut d := fresh
   repeat
     let head ← readExactly input 8
     if head.size < 8 then
@@ -90,9 +90,9 @@ structure Frames where
   broken : Bool
 
 /-- Starts `count` decoder processes. `others`: descriptors this process holds that they must not (the
-archive's source). -/
-def Frames.start (count : Nat) (out : UInt64) (limit : Nat) (others : Array UInt64) : IO Frames := do
-  let mut f : Frames := ⟨out, #[], #[], #[], ByteArray.empty, 0, 0, Zstd.Decoder.create, false, limit, 0, 0, 0, "", "", false⟩
+archive's source). `fresh`: the decoder each starts with (`Zstd.Decoder.create`, or `createNative`). -/
+def Frames.start (count : Nat) (out : UInt64) (limit : Nat) (others : Array UInt64) (fresh : Zstd.Decoder) : IO Frames := do
+  let mut f : Frames := ⟨out, #[], #[], #[], ByteArray.empty, 0, 0, fresh, false, limit, 0, 0, 0, "", "", false⟩
   while f.pids.size < count do
     let (fromHere, toChild) ← Sys.pipe
     let (fromChild, toHere) ← Sys.pipe
@@ -111,7 +111,7 @@ def Frames.start (count : Nat) (out : UInt64) (limit : Nat) (others : Array UInt
         Sys.close fd
       for fd in others do
         Sys.close fd
-      decoder fromHere toHere
+      decoder fromHere toHere fresh
       Sys.exit 0
     Sys.close fromHere
     Sys.close toHere

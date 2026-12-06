@@ -8,3 +8,8 @@ slot 106: 0 blocks made final in the last 5 s, none now · 899 slots behind
 timing: slot 101: accounts read: plan 1 ms, sending 2 ms
 timing: slot 102: footer worked out ahead no: not begun
 timing: slot 105: footer worked out ahead no: a vote account
+timing: slot N: found N ms after its file was
+timing: slot N: found N ms after it was saved
+state        saved at slot N: N accounts were
+state        saved at slot N, bank hash N
+phases       N ms, N blocks final, N executed

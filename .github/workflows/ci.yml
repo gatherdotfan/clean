@@ -30,6 +30,8 @@ jobs:
           sh tests/run.sh
       - name: step-2 run review summarizes the recorded logs
         run: tests/run_review.sh
+      - name: the dev-box hygiene report inventories worktrees and scratch directories
+        run: tests/dev_box_hygiene.sh
       - name: the offline benchmark reports failed workloads
         run: tests/offline_benchmark.sh
       - name: all ten benchmark account lookups must succeed
@@ -227,6 +229,8 @@ jobs:
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-${{ hashFiles('rt/**/*.lean', 'lib/**/*.lean', 'client/**/*.lean', 'proofs/**/*.lean', 'tests/**/*.lean', 'conformance/**/*.lean') }}
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
+      - name: libzstd's decoder in lib/Encoding/ZstdCode.lean is what leanc/code/zstd/ makes, by the toolchain's clang
+        run: make check-zstd-code
       - name: the suite reports official Lean failures and warnings
         run: SHARD=1/2 tests/oracle_exit.sh --diagnostics
       - run: make lean-gaps

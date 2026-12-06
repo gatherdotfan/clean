@@ -16,7 +16,7 @@ skippable: 26030 bytes to 60000: the original
 periodic-1: 76118 bytes to 1059695: the original
 periodic-w10: 105902 bytes to 1059695: the original
 periodic-19: 71944 bytes to 1059695: the original
-18 of 18 give back the original; 18 also when fed in pieces
+18 of 18 give back the original; 18 also when fed in pieces; 18 also by libzstd's decoder
 cut short at 40 places: 40 refused
 not Zstandard at all: not a Zstandard stream
-400 damaged streams: 351 refused, 49 decoded, digest 13090959328887791298
+400 damaged streams: 353 refused, 47 decoded, digest 10314801591157122010; libzstd's decoder agrees on 400

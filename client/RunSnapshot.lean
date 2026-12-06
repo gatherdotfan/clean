@@ -54,6 +54,8 @@ def usage : String :=
   "                      one stream). Agave 4.4 and later write archives as frames of 32 MiB of tar each\n" ++
   "      --frame-limit B a frame not whole after B bytes (default 64 MiB) is decoded as it comes, in one\n" ++
   "                      stream, as an archive of a single frame is\n" ++
+  "    --zstd libzstd    undo the Zstandard with libzstd's decoder, as machine code (lib/Encoding/ZstdCode.lean),\n" ++
+  "                      instead of the one in Lean (--zstd lean, the default): the same output, faster\n" ++
   "    --nodes HOST:PORT a running leansol node (default 127.0.0.1:9184): its view of gossip says\n" ++
   "                      how many validators announce the snapshot being loaded\n" ++
   "    --find            list the full snapshots validators announce in gossip, each with the newest\n" ++
@@ -879,9 +881,9 @@ def unpackerSays (page received unpacked reconnects frames largest : UInt64) : I
 
 /-- `unpack` with the archive's frames decoded in `decoders` processes at once (`SnapshotFrames`): the same
 output, the same reports on `page`. -/
-def unpackApart (s0 : Source) (out page : UInt64) (decoders limit : Nat) : IO Unit := do
+def unpackApart (s0 : Source) (out page : UInt64) (decoders limit : Nat) (fresh : Zstd.Decoder) : IO Unit := do
   let mut src := s0
-  let mut f ← SnapshotFrames.Frames.start decoders out limit #[src.fd]
+  let mut f ← SnapshotFrames.Frames.start decoders out limit #[src.fd] fresh
   while f.ok do
     let (nextSrc, chunk) ← src.next
     src := nextSrc
@@ -905,10 +907,11 @@ def unpackApart (s0 : Source) (out page : UInt64) (decoders limit : Nat) : IO Un
 
 /-- Reads the archive and undoes its Zstandard, writing what comes out to `out`: the slowest part of a
 load, so it has a process of its own, beside the one that walks the tar and hands accounts out. Stops
-when the archive ends, when it is not valid (saying why on `page`), or when nobody reads `out` any more. -/
-def unpack (s0 : Source) (out page : UInt64) : IO Unit := do
+when the archive ends, when it is not valid (saying why on `page`), or when nobody reads `out` any more.
+`fresh`: the decoder to start with (`Zstd.Decoder.create`, or `createNative`). -/
+def unpack (s0 : Source) (out page : UInt64) (fresh : Zstd.Decoder) : IO Unit := do
   let mut src := s0
-  let mut d := Zstd.Decoder.create
+  let mut d := fresh
   repeat
     let (nextSrc, chunk) ← src.next
     src := nextSrc
@@ -984,6 +987,7 @@ def main : IO Unit := do
   let mut oneProcess := false
   let mut decoders := 0
   let mut frameLimit := 67108864
+  let mut zstd := "lean"
   let mut nodes := "127.0.0.1:9184"
   let mut finding := false
   let mut findBase : UInt64 := 0
@@ -1049,6 +1053,10 @@ def main : IO Unit := do
         frameLimit := (RunBlock.number v).toNat
         if frameLimit == 0 then
           fail "--frame-limit must be a positive number of bytes"
+      else if a == "--zstd" then
+        zstd := v
+        if zstd != "lean" && zstd != "libzstd" then
+          fail s!"--zstd is lean or libzstd, not '{v}'"
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
@@ -1069,6 +1077,8 @@ def main : IO Unit := do
     return
   if decoders != 0 && oneProcess then
     fail "--decoders runs in the process that unpacks the archive, which --one-process does without"
+  -- (libzstd's decoder where it can be run; under the official toolchain, the one in Lean either way)
+  let fresh := if zstd == "libzstd" then Zstd.Decoder.createNative else Zstd.Decoder.create
   -- ---- open the source
   let mut src : Source := ⟨false, 0, 0, 0, "", 0, 0, ByteArray.empty, 0, 0, 0, ""⟩
   let mut name := ""
@@ -1274,9 +1284,9 @@ def main : IO Unit := do
         for fd in pipes do
           Sys.close fd
       if decoders != 0 then
-        unpackApart src writing unpacking decoders frameLimit
+        unpackApart src writing unpacking decoders frameLimit fresh
       else
-        unpack src writing unpacking
+        unpack src writing unpacking fresh
       Sys.exit 0
     if Sys.isErr pid then
       failLoad (incremental && !peek) dir load logLengths existing "result       FAILED: cannot start the process that unpacks the archive"
@@ -1294,7 +1304,7 @@ def main : IO Unit := do
   -- come out below zero, printed as 18446744073709551.5 s)
   let started ← Sys.monoMs
   let mut lastShown := started
-  let mut d := Zstd.Decoder.create
+  let mut d := fresh
   let mut buf := ByteArray.empty
   let mut o := 0
   -- 0 = at a header, 1 = inside an account file, 2 = waiting for all of a small file, 3 = skipping

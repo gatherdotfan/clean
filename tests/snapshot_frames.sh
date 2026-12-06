@@ -13,7 +13,10 @@
 #   k4    --decoders 4
 #   k2    --decoders 2 --frame-limit 20000 (a frame not whole after 20000 bytes is decoded as it comes)
 #   k3    --decoders 3 --frame-limit 1 (every frame decoded as it comes, in the unpacker)
-# and an archive cut short, or with a damaged frame, must fail the same way with and without --decoders.
+# and with libzstd's decoder (--zstd libzstd) in place of the one in Lean:
+#   zone, zown, zk4, zk3   as one, own, k4 and k3
+# An archive cut short, or with a damaged frame, must fail the same way with and without --decoders, and with
+# either decoder.
 #
 #   tests/snapshot_frames.sh      after make (needs the zstd command)
 set -u
@@ -72,7 +75,11 @@ for f in tests/snapshots/*.tar.zst; do
     load "$a" $n-$kind-k4 --decoders 4
     load "$a" $n-$kind-k2 --decoders 2 --frame-limit 20000
     load "$a" $n-$kind-k3 --decoders 3 --frame-limit 1
-    for tag in one own k4 k2 k3; do
+    load "$a" $n-$kind-zone --one-process --zstd libzstd
+    load "$a" $n-$kind-zown --zstd libzstd
+    load "$a" $n-$kind-zk4 --decoders 4 --zstd libzstd
+    load "$a" $n-$kind-zk3 --decoders 3 --frame-limit 1 --zstd libzstd
+    for tag in one own k4 k2 k3 zone zown zk4 zk3; do
       t=$n-$kind-$tag
       bad=""
       grep -q "^exit 0$" $W/$t.out || bad="$bad exit"
@@ -118,9 +125,13 @@ cp $m $W/magic.tar.zst
 printf 'XXXX' | dd of=$W/magic.tar.zst bs=1 seek=$third conv=notrunc 2> /dev/null
 for case in cut block magic; do
   load $W/$case.tar.zst $case-own
-  for tag in k4 k2; do
-    if [ $tag = k4 ]; then load $W/$case.tar.zst $case-$tag --decoders 4
-    else load $W/$case.tar.zst $case-$tag --decoders 2 --frame-limit 1; fi
+  for tag in k4 k2 zown zk4; do
+    case $tag in
+    k4) load $W/$case.tar.zst $case-$tag --decoders 4 ;;
+    k2) load $W/$case.tar.zst $case-$tag --decoders 2 --frame-limit 1 ;;
+    zown) load $W/$case.tar.zst $case-$tag --zstd libzstd ;;
+    zk4) load $W/$case.tar.zst $case-$tag --decoders 4 --zstd libzstd ;;
+    esac
     grep "^result\|^exit" $W/$case-own.cmp > $W/$case-own.end
     grep "^result\|^exit" $W/$case-$tag.cmp > $W/$case-$tag.end
     if grep -q "^exit 0$" $W/$case-own.end || ! grep -q "^result       FAILED" $W/$case-own.end; then

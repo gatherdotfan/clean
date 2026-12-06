@@ -9,7 +9,8 @@ coordinate by coordinate and limb for limb, not as points or modulo p: the three
 points whose coordinates are the numbers at the edges (0, 1, p − 1, p, 2p, 2²⁵⁵ − 1, single bits and their
 complements, and limbs at and past the bounds the arithmetic keeps them under, up to 2⁶⁴ − 1, where the Lean
 lets words wrap around), every point with every other as the one added; on 20000 random points in each range a
-limb can be in (reduced, under the bound the arithmetic keeps, under 2⁶², any 64 bits); and on a chain of 100000
+limb can be in (reduced, under the bound the arithmetic keeps, under 2⁶², any 64 bits), each also as operands that
+nothing else holds, whose field elements become the result's, and partly so; and on a chain of 100000
 doublings and additions fed back into itself, as a signature check does. Native only: under the official
 toolchain `Machine`'s and `Ref`'s are one definition. -/
 
@@ -73,6 +74,41 @@ def against (w0 w1 w2 w3 v0 v1 v2 v3 : Fe) : Nat :=
     + (if sameC (p.subCached q) (Old.subCached p q) && sameC (Point.Ref.subCached p q) (Old.subCached p q) then 1
        else 0)
 
+/-- A copy of `a`, in a field element nothing else holds. -/
+def fresh (a : Fe) : Fe := ⟨a.l0, a.l1, a.l2, a.l3, a.l4⟩
+
+/-- The same five operations on operands that nothing else holds, whose field elements the machine code makes
+the result's: all of them new (`shared` 0), all but the first new (1), or new but the operand itself held twice
+(2, from an array). -/
+def againstOwned (w0 w1 w2 w3 v0 v1 v2 v3 : Fe) (shared : Nat) : Nat := Id.run do
+  let q : Cached := ⟨v0, v1, v2, v3⟩
+  let c : Completed := ⟨w0, w1, w2, w3⟩
+  let j : Proj := ⟨w0, w1, w2⟩
+  let p : Point := ⟨w0, w1, w2, w3⟩
+  let first := if shared == 1 then w0 else fresh w0
+  let mut n := 0
+  if shared == 2 then
+    let cs := #[(⟨fresh w0, fresh w1, fresh w2, fresh w3⟩ : Completed)]
+    let js := #[(⟨fresh w0, fresh w1, fresh w2⟩ : Proj)]
+    let ps := #[(⟨fresh w0, fresh w1, fresh w2, fresh w3⟩ : Point)]
+    let c1 := if h : 0 < cs.size then cs[0] else c
+    let j1 := if h : 0 < js.size then js[0] else j
+    let p1 := if h : 0 < ps.size then ps[0] else p
+    if sameC j1.dbl (Old.dbl j) then n := n + 1
+    if sameJ c1.toProj (Old.toProj c) then n := n + 1
+    if sameP c1.toPoint (Old.toPoint c) then n := n + 1
+    if sameC (p1.addCached q) (Old.addCached p q) then n := n + 1
+    if sameC (p1.subCached q) (Old.subCached p q) then n := n + 1
+    -- (the arrays still hold the operands after the operations)
+    n := n + cs.size + js.size + ps.size - 3
+  else
+    if sameC (Proj.dbl ⟨first, fresh w1, fresh w2⟩) (Old.dbl j) then n := n + 1
+    if sameJ (Completed.toProj ⟨first, fresh w1, fresh w2, fresh w3⟩) (Old.toProj c) then n := n + 1
+    if sameP (Completed.toPoint ⟨first, fresh w1, fresh w2, fresh w3⟩) (Old.toPoint c) then n := n + 1
+    if sameC (Point.addCached ⟨first, fresh w1, fresh w2, fresh w3⟩ q) (Old.addCached p q) then n := n + 1
+    if sameC (Point.subCached ⟨first, fresh w1, fresh w2, fresh w3⟩ q) (Old.subCached p q) then n := n + 1
+  return n
+
 def m51 : UInt64 := 0x7ffffffffffff
 
 def all (x : UInt64) : Fe := ⟨x, x, x, x, x⟩
@@ -131,7 +167,8 @@ def kindName (kind : Nat) : String :=
   if kind == 0 then "reduced" else if kind == 1 then "under 2^51 + 2^13" else if kind == 2 then "under 2^62"
   else "any 64 bits"
 
-/-- `n` random sets of eight numbers of a `kind`: how many results agree, and the next state. -/
+/-- `n` random sets of eight numbers of a `kind`, on operands also held elsewhere and on operands held by nothing
+else (`againstOwned`, three ways): how many results agree, and the next state. -/
 def randomPoints (s0 : UInt64) (kind n : Nat) : UInt64 × Nat := Id.run do
   let mut s := s0
   let mut agree := 0
@@ -146,6 +183,8 @@ def randomPoints (s0 : UInt64) (kind n : Nat) : UInt64 × Nat := Id.run do
     let r7 := limbs r6.1 kind
     s := r7.1
     agree := agree + against r0.2 r1.2 r2.2 r3.2 r4.2 r5.2 r6.2 r7.2
+    for shared in [0:3] do
+      agree := agree + againstOwned r0.2 r1.2 r2.2 r3.2 r4.2 r5.2 r6.2 r7.2 shared
   return (s, agree)
 
 def main : IO Unit := do
@@ -165,7 +204,7 @@ def main : IO Unit := do
   for kind in [0:4] do
     let r := randomPoints s kind 20000
     s := r.1
-    IO.println s!"random limbs {kindName kind}, 20000 points, five operations: {r.2} of 100000 the same"
+    IO.println s!"random limbs {kindName kind}, 20000 points, five operations four ways: {r.2} of 400000 the same"
   -- a chain fed back into itself, as `doubleScalarMulVartime` runs: double, add or take away, back to `Proj`
   let base : Point := ⟨⟨9, 0, 0, 0, 0⟩, ⟨m51 - 20, m51, m51, m51, m51⟩, ⟨1, 0, 0, 0, 0⟩, ⟨1234567, 89, 0, 5, 1⟩⟩
   let q := base.toCached
