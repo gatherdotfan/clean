@@ -14,6 +14,25 @@ diff -u "$fixture/expected.txt" "$tmp/report"
 grep -Fx '  total: p50=51 p90=1001 p99=1001 max=1001' "$tmp/all"
 grep -Fx 'slot N: N blocks executed, every bank hash ma' "$tmp/all"
 
+# A live run can have files without a complete sample. Ignore the partial
+# writes and report missing distributions explicitly for older clients.
+mkdir "$tmp/empty"
+printf %s 'frames       3 Zstandard frames, the largest unpacked to 12.0 MiB' > "$tmp/empty/snapshot-load.txt"
+printf %s 'timing: slot 10: found 7 ms after its file was written, named by the watch' > "$tmp/empty/replay.log"
+"$review" "$tmp/empty" > "$tmp/empty-report"
+sed -n '/^Snapshot and replay measurements/,/^$/p' "$tmp/empty-report" > "$tmp/empty-timing"
+cat > "$tmp/no-timing" <<'REPORT'
+Snapshot and replay measurements (whole run)
+  Zstandard frames per archive: not present
+  Largest unpacked frame per archive: not present
+  Block-file discovery latency (ms): not present
+  Lattice hash per block (ms): not present
+  Lattice per reporting interval (ms): not present
+  Checkpoint save stall (ms): not present
+
+REPORT
+diff -u "$tmp/no-timing" "$tmp/empty-timing"
+
 # Appended runs can revisit the same slot. Bound recent lag by log order, and
 # count stalls after the newest timing even when no further block completes.
 mkdir "$tmp/restarted"
