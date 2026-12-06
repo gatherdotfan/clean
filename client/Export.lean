@@ -258,12 +258,16 @@ def prometheus (sh : Shared) (cfg : Config) (snap : Directory.Snapshot) : IO Str
     (← m.get M.sigOk)
   s := s ++ sample "leansol_signatures_bad_total" "counter" "Records or pings whose signature did not verify."
     (← m.get M.sigBad)
-  s := s ++ sample "leansol_records_malformed_total" "counter" "Messages that could not be parsed."
+  s := s ++ sample "leansol_records_malformed_total" "counter" "Gossip messages with malformed or rejected records."
     (← m.get M.malformed)
-  s := s ++ "# HELP leansol_records_malformed_by_cause_total Unwalkable gossip messages by cause. record_cut_short covers an incomplete header or a recognized record whose encoded layout could not be walked to its end.\n" ++
+  s := s ++ "# HELP leansol_records_malformed_by_cause_total Affected gossip messages by cause. Each message counts once per distinct cause. record_cut_short includes an incomplete header or recognized record whose end cannot be found.\n" ++
     "# TYPE leansol_records_malformed_by_cause_total counter\n"
   for cause in #[("too_many_records", M.tooManyRecords), ("record_cut_short", M.recordCutShort), ("unknown_tag", M.unknownTag)] do
     s := s ++ "leansol_records_malformed_by_cause_total{cause=\"" ++ cause.1 ++ "\"} " ++ s!"{← m.get cause.2}\n"
+  let rejectionLabels := Crds.Reject.labels
+  for h : i in [0:rejectionLabels.size] do
+    let label := (rejectionLabels[i]'h.upper).2
+    s := s ++ "leansol_records_malformed_by_cause_total{cause=\"" ++ label ++ "\"} " ++ s!"{← m.get (M.crdsRejectionCauses + i)}\n"
   s := s ++ s!"# HELP leansol_records_unknown_tag_total Messages stopped at an unknown CRDS tag. The first {M.unknownTagLimit} distinct tags have numeric labels. The other label counts messages with additional tags.\n" ++
     "# TYPE leansol_records_unknown_tag_total counter\n"
   for i in [0:M.unknownTagLimit] do

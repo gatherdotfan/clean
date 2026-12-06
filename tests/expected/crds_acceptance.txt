@@ -1,0 +1,23 @@
+retired 0: skipped true
+retired 3: skipped true
+retired 4: skipped true
+retired 6: skipped true
+retired 7: skipped true
+retired 8: skipped true
+next contact remains readable: true
+valid contact: true
+shared address and equal port: true
+duplicate key rejected: true
+unused address rejected: true
+absent address index rejected: true
+duplicate address rejected: true
+IPv6 rejected: true
+port sum overflow rejected: true
+padded wallclock rejected: true
+padded major rejected: true
+padded packed minor rejected: true
+padded patch rejected: true
+padded client rejected: true
+padded socket offset rejected: true
+overwide version rejected: true
+overwide wallclock rejected: true

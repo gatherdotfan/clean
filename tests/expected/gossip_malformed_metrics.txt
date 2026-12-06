@@ -1,7 +1,11 @@
-leansol_records_malformed_total 10
+leansol_records_malformed_total 12
 leansol_records_malformed_by_cause_total{cause="too_many_records"} 1
-leansol_records_malformed_by_cause_total{cause="record_cut_short"} 5
+leansol_records_malformed_by_cause_total{cause="record_cut_short"} 6
 leansol_records_malformed_by_cause_total{cause="unknown_tag"} 4
+leansol_records_malformed_by_cause_total{cause="retired_tag_8"} 2
+leansol_records_malformed_by_cause_total{cause="retired_tag_3"} 1
+leansol_records_malformed_by_cause_total{cause="duplicate_socket_key"} 0
+leansol_records_malformed_by_cause_total{cause="noncanonical_version"} 0
 leansol_records_unknown_tag_total{tag="17"} 3
 leansol_records_unknown_tag_total{tag="4294967295"} 1
 leansol_records_unknown_tag_total{tag="other"} 0
