@@ -43,7 +43,8 @@ def usage : String :=
   "    --accounts DIR    where the store goes (default: accounts)\n" ++
   "    --workers N       processes filing accounts, and shards in the store (default 16)\n" ++
   "    --expect HASH     the snapshot hash to insist on (default: the one in the archive's name)\n" ++
-  "    --replace         overwrite a store that is already in DIR\n" ++
+  "    --replace         load a full snapshot beside the existing store and replace it once verified\n" ++
+  "                      (needs room for both stores during the load)\n" ++
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
   "    --one-process     unpack the archive in the process that reads the tar, as before the\n" ++
   "                      unpacking had a process of its own (slower; the result is the same)\n" ++
