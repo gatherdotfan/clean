@@ -39,6 +39,8 @@ jobs:
         run: tests/block_file_args.sh
       - name: the local simulator checks the primary program address
         run: tests/run_program_id.sh
+      - name: the local simulator checks its program registrations
+        run: tests/run_program_registry.sh
       - name: a block of mainnet verifies offline
         run: ./build/leansol block --file tests/blocks/mainnet-474319150.block | grep -q '203 signatures, all valid'
       - name: conformance requires a complete fixture list

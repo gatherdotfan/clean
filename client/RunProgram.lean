@@ -162,13 +162,17 @@ def main : IO Unit := do
     if f.size != 2 then
       fail s!"--program expects KEY=FILE, got '{spec}'"
       return
+    let key := address (part f 0) programId
+    if machine.isBuiltin key || machine.find key < machine.programs.size then
+      fail s!"--program address {part f 0} is already registered"
+      return
     let bytes ← Sys.readFile (part f 1) 0x1000000
     if bytes.size == 0 then
       fail s!"cannot read {part f 1}"
     let other := Sbpf.load bytes
     if other.error != "" then
       fail s!"{part f 1}: {other.error}"
-    machine := machine.add (address (part f 0) programId) other
+    machine := machine.add key other
 
   let mut accounts : Array Sbpf.Account := Array.emptyWithCapacity 4
   let mut metas : Array Sbpf.Meta := Array.emptyWithCapacity 4
