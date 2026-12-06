@@ -81,7 +81,8 @@ structure Response where
 
 def noResponse : Response := ⟨0, 0, 0, "", ByteArray.empty, ""⟩
 
-/-- The value of header `name` (lower case) in the header block `head`, or "". -/
+/-- The value of header `name` (lower case) in the header block `head`, or "". (HTTP allows spaces and tabs
+around a value, which are not part of it.) -/
 def headerValue (head : ByteArray) (name : String) : String := Id.run do
   let mut lower := ByteArray.emptyWithCapacity head.size
   for c in head do
@@ -92,14 +93,17 @@ def headerValue (head : ByteArray) (name : String) : String := Id.run do
     return ""
   let mut start := at_ + key.size
   for h : k in [start:head.size] do
-    if head[k]'h.upper != 32 then
+    if head[k]'h.upper != 32 && head[k]'h.upper != 9 then
       break
     start := k + 1
+  -- (the value ends at the line's end, and before the spaces and tabs that end it)
   let mut stop := start
   for h : k in [start:head.size] do
-    if head[k]'h.upper == 13 then
+    let c := head[k]'h.upper
+    if c == 13 then
       break
-    stop := k + 1
+    if c != 32 && c != 9 then
+      stop := k + 1
   return String.fromUTF8! (head.extract start stop)
 
 /-- Sends a request (`GET`, or `HEAD` for the headers alone) and reads the response headers. `from_` asks for the body from that byte on. -/
