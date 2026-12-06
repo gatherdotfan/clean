@@ -404,15 +404,15 @@ def tight (a : Sbpf.Account) : IO Sbpf.Account := do
   return a
 
 /-- What `remember` does for at most `most` positions of `held` from `first` on, while the clock (`Sys.nowUs`) is not past
-`until` (looked at every 64 positions): the cache, how many accounts were put in, and the next position. `remember`
+`stopAt` (looked at every 64 positions): the cache, how many accounts were put in, and the next position. `remember`
 is this for all of them; a save in slices (`Saving`) does it a part at a time. -/
-def rememberPart (store : World) (c0 : AccountCache.Cache) (held : Held) (first most : Nat) (until : UInt64)
+def rememberPart (store : World) (c0 : AccountCache.Cache) (held : Held) (first most : Nat) (stopAt : UInt64)
     : IO (AccountCache.Cache × UInt64 × Nat) := do
   let mut c := c0
   let mut put : UInt64 := 0
   let mut k := first
   while h : k < held.accounts.size do
-    if k - first >= most || ((k - first) % 64 == 63 && (← Sys.nowUs) >= until) then
+    if k - first >= most || ((k - first) % 64 == 63 && (← Sys.nowUs) >= stopAt) then
       break
     let changed := if h2 : k < held.unsaved.size then held.unsaved[k]'h2 != 0 else false
     if !(k >= held.kept || changed) && c.find (held.accounts[k]'h).key != AccountCache.notFound then
@@ -447,16 +447,16 @@ def remember (store : World) (c0 : AccountCache.Cache) (held : Held) : IO Accoun
   (← c.trim).fitMemory
 
 /-- What `World.save` writes for at most `most` positions of `held` from `first` on, while the clock (`Sys.nowUs`) is not
-past `until` (looked at every 64 positions): each changed account a record of `slot` appended to `overlay`'s log (`pending`
+past `stopAt` (looked at every 64 positions): each changed account a record of `slot` appended to `overlay`'s log (`pending`
 after what is on disk) and pointed at by its index, `pending` written out each time it reaches 4 MiB: the log, what
 is still to be written of it, and the next position. A log that cannot be read where its index points stops the run. -/
-def logPart (overlay0 : Accounts.Shard) (pending0 : ByteArray) (held : Held) (slot : UInt64) (first most : Nat) (until : UInt64)
+def logPart (overlay0 : Accounts.Shard) (pending0 : ByteArray) (held : Held) (slot : UInt64) (first most : Nat) (stopAt : UInt64)
     : IO (Accounts.Shard × ByteArray × Nat) := do
   let mut overlay := overlay0
   let mut pending := pending0
   let mut k := first
   while h2 : k < held.accounts.size do
-    if k - first >= most || ((k - first) % 64 == 63 && (← Sys.nowUs) >= until) then
+    if k - first >= most || ((k - first) % 64 == 63 && (← Sys.nowUs) >= stopAt) then
       break
     if h3 : k < held.unsaved.size then
       if held.unsaved[k] != 0 then
@@ -1443,9 +1443,9 @@ def Saving.begin (w : World) (slot : UInt64) (files : Bool) (dir blocksDir : Str
     (stakeKeys : ByteArray) (processed : Array (Array UInt64)) (bankHead bankTail : ByteArray) : IO (Option (Saving × World)) :=
   Saving.beginWith w w.held.staysAfterSave slot files dir blocksDir from_ stakeKeys processed bankHead bankTail
 
-/-- The copy of what is held (`Saving.copying`), made further until it is done or the clock (`Sys.nowUs`) passes `until`
+/-- The copy of what is held (`Saving.copying`), made further until it is done or the clock (`Sys.nowUs`) passes `stopAt`
 (at most `most` entries a part); once done, it is what is held: the same accounts, as `Held.afterSave` leaves them. -/
-def Saving.copyWork (s0 : Saving) (w : World) (until : UInt64) (most : Nat) : IO (Saving × World) := do
+def Saving.copyWork (s0 : Saving) (w : World) (stopAt : UInt64) (most : Nat) : IO (Saving × World) := do
   let mut s := s0
   while s.copying do
     let src := s.held
@@ -1458,7 +1458,7 @@ def Saving.copyWork (s0 : Saving) (w : World) (until : UInt64) (most : Nat) : IO
     s := { s with copy := Held.empty 1 }
     let (c2, slots, k) := Held.copyPart src c s.copySlots s.copied (min most 65536)
     s := { s with copy := c2, copySlots := slots, copied := k }
-    if (← Sys.nowUs) >= until then
+    if (← Sys.nowUs) >= stopAt then
       break
   return (s, w)
 
@@ -1476,24 +1476,24 @@ def World.withLog (w : World) (log : Accounts.Shard) : World :=
   let ⟨shards, overlays, held, below, top, keys, cache, saving⟩ := w
   ⟨shards, if h : 0 < overlays.size then overlays.set 0 log h else overlays, held, below, top, keys, cache, saving⟩
 
-/-- Does the save's work until it is done or the clock (`Sys.nowUs`) passes `until`, in its order (`Saving.step`);
+/-- Does the save's work until it is done or the clock (`Sys.nowUs`) passes `stopAt`, in its order (`Saving.step`);
 each step that writes a file is one slice's work at most. Returns the save and the world after; a part of the save
 that fails stops the run, as in `checkpoint`. -/
-def Saving.work (s0 : Saving) (w0 : World) (until : UInt64) (most : Nat) : IO (Saving × World) := do
+def Saving.work (s0 : Saving) (w0 : World) (stopAt : UInt64) (most : Nat) : IO (Saving × World) := do
   let mut s := s0
   let mut w := w0
   -- (first the copy of what is held, which a block that comes to be final must find done)
   if s.copying then
-    let (s2, w2) ← s.copyWork w until most
+    let (s2, w2) ← s.copyWork w stopAt most
     s := s2
     w := w2
-    if s.copying || (← Sys.nowUs) >= until then
+    if s.copying || (← Sys.nowUs) >= stopAt then
       return (s, w)
   repeat
     if s.step == 0 then
       -- the log: the next records, written at once (the index then never points past what is written)
       if h : 0 < w.overlays.size then
-        let (written, pending, k) ← logPart (w.overlays[0]'h) (ByteArray.emptyWithCapacity 262144) s.held s.slot s.at_ most until
+        let (written, pending, k) ← logPart (w.overlays[0]'h) (ByteArray.emptyWithCapacity 262144) s.held s.slot s.at_ most stopAt
         let log ← written.flush pending
         if log.failed then
           fail s!"cannot save the state: the log of changes could not be written ({log.flushed} bytes long, {log.used} accounts in its index)"
@@ -1556,7 +1556,7 @@ def Saving.work (s0 : Saving) (w0 : World) (until : UInt64) (most : Nat) : IO (S
         let store : World := ⟨w.shards, w.overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty,
           AccountCache.off, Held.empty 1⟩
         let ⟨shards, overlays, held, below, top, keys, cache0, saving⟩ := w
-        let (c, put, k) ← rememberPart store cache0 s.held s.at_ most until
+        let (c, put, k) ← rememberPart store cache0 s.held s.at_ most stopAt
         let mut cache := c
         let puts := s.puts + put
         if k >= s.held.accounts.size then
@@ -1570,14 +1570,14 @@ def Saving.work (s0 : Saving) (w0 : World) (until : UInt64) (most : Nat) : IO (S
         Sys.unlink s!"{s.blocksDir}/{slot}.block"
         Sys.unlink s!"{s.blocksDir}/{slot}.part"
         slot := slot + 1
-        if slot - s.next >= most.toUInt64 || (slot % 32 == 0 && (← Sys.nowUs) >= until) then
+        if slot - s.next >= most.toUInt64 || (slot % 32 == 0 && (← Sys.nowUs) >= stopAt) then
           break
       s := { s with next := slot, step := if s.files && s.blocksDir != "" && slot <= s.slot then 6 else 7 }
     if s.step == 7 then
       -- done: what was held is the store's now, and in the cache
       w := { w with saving := Held.empty 1 }
       break
-    if (← Sys.nowUs) >= until then
+    if (← Sys.nowUs) >= stopAt then
       break
   return (s, w)
 
@@ -1594,6 +1594,29 @@ def Saving.done (s : Saving) : Bool := s.step == 7 && !s.copying
 /-- What is said of a save done in slices: where, and what main waited for. -/
 def Saving.line (s : Saving) (w : World) (now : UInt64) : String :=
   s!"state        {if s.files then "saved" else "held accounts written to the log"} at slot {s.slot}: {s.held.accounts.size} accounts were held, the log is {Fmt.thousands w.logged} bytes · in {s.slices} slices over {(now - s.begun) / 1000} ms: the longest {s.longest / 1000} ms, {s.total / 1000} ms in all"
+
+/-- A slice of the save going on, if there is one (`budget` 0: all that is left of it), said when it is done: the
+save still going on, the world, and the slot whose state is saved (`savedSlot`, or the save's once its files are
+written). -/
+def Saving.sliceOf (saving : Option Saving) (w : World) (budget : UInt64) (savedSlot : UInt64) :
+    IO (Option Saving × World × UInt64) := do
+  match saving with
+  | none => return (none, w, savedSlot)
+  | some sv =>
+    let (sv2, w2) ← sv.slice w budget
+    if sv2.done then
+      IO.println (sv2.line w2 (← Sys.nowUs))
+      return (none, w2, if sv2.files then sv2.slot else savedSlot)
+    else
+      return (some sv2, w2, savedSlot)
+
+/-- Before a settle, the copy of what is held done for the save going on, if there is one (`Saving.beforeSettle`). -/
+def Saving.beforeSettleOf (saving : Option Saving) (w : World) : IO (Option Saving × World) := do
+  match saving with
+  | none => return (none, w)
+  | some sv =>
+    let (sv2, w2) ← sv.beforeSettle w
+    return (some sv2, w2)
 
 /-- How blocks are executed and what is said of them (see `usage`). -/
 structure Options where
@@ -4340,6 +4363,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery }
   return some replay
 
+-- (the loop is long: official Lean's compiler needs more than the default heartbeats for it)
+set_option maxHeartbeats 400000 in
 /-- Open the state and execute the requested blocks with the parsed replay flags. -/
 def run (opts : ReplayOptions) : IO Unit := do
   let live := opts.block.live
@@ -5148,12 +5173,9 @@ def run (opts : ReplayOptions) : IO Unit := do
       -- built on it stay
       let turned := c.manifest.epochStakes.size != final.manifest.epochStakes.size
       -- (a save going on in slices first has its copy of what is held done: `Saving.beforeSettle`)
-      match saving with
-      | some sv =>
-        let (sv2, w2) ← sv.beforeSettle world
-        world := w2
-        saving := some sv2
-      | none => pure ()
+      let (sv1, w1) ← Saving.beforeSettleOf saving world
+      saving := sv1
+      world := w1
       if h : 0 < c.layers.size then
         world := world.settle c.layers[0]
       let kept := descendants tree c
@@ -5190,15 +5212,10 @@ def run (opts : ReplayOptions) : IO Unit := do
       let checkpointDue := (live && (world.full || now - savedAt > 600000)) || (opts.saveEvery != 0 && n % opts.saveEvery == 0)
       -- (a save still going on in slices is done first: each save is where it would be done at once)
       if checkpointDue || world.full then
-        match saving with
-        | some sv =>
-          let (done, w2) ← sv.slice world 0
-          world := w2
-          saving := none
-          IO.println (done.line world (← Sys.nowUs))
-          if done.files then
-            savedSlot := done.slot
-        | none => pure ()
+        let (sv1, w1, saved1) ← Saving.sliceOf saving world 0 savedSlot
+        saving := sv1
+        world := w1
+        savedSlot := saved1
       -- (offline, the state goes to STATE/replay, and the blocks stay)
       let blocksOf := if live then blocksDir else ""
       if checkpointDue then
@@ -5227,18 +5244,10 @@ def run (opts : ReplayOptions) : IO Unit := do
           if timing then
             IO.println s!"state        held accounts written to the log at slot {final.slot}: {held} accounts were held, the log is {Fmt.thousands world.logged} bytes · {(← Sys.monoMs) - now} ms"
       -- (and a slice of the save going on)
-      match saving with
-      | some sv =>
-        let (sv2, w2) ← sv.slice world opts.saveSlices
-        world := w2
-        if sv2.done then
-          saving := none
-          IO.println (sv2.line world (← Sys.nowUs))
-          if sv2.files then
-            savedSlot := sv2.slot
-        else
-          saving := some sv2
-      | none => pure ()
+      let (sv1, w1, saved1) ← Saving.sliceOf saving world opts.saveSlices savedSlot
+      saving := sv1
+      world := w1
+      savedSlot := saved1
       phases ← Phase.lap phases Phase.save
       if live && now - reported >= 5000 then
         let wf ← faultsOf workerPids
@@ -5341,31 +5350,20 @@ def run (opts : ReplayOptions) : IO Unit := do
       phases ← Phase.lap phases Phase.loop
     -- (or until the answer about a certificate comes, if one was asked for)
     -- (a save going on in slices takes the time there is: a slice, and no sleep)
-    match saving with
-    | some sv =>
-      let (sv2, w2) ← sv.slice world opts.saveSlices
-      world := w2
-      if sv2.done then
-        saving := none
-        IO.println (sv2.line world (← Sys.nowUs))
-        if sv2.files then
-          savedSlot := sv2.slot
-      else
-        saving := some sv2
+    if saving.isSome then
+      let (sv1, w1, saved1) ← Saving.sliceOf saving world opts.saveSlices savedSlot
+      saving := sv1
+      world := w1
+      savedSlot := saved1
       phases ← Phase.lap phases Phase.save
       prover ← prover.wait 0
-    | none =>
+    else
       prover ← prover.wait 20
     phases ← Phase.lap phases Phase.sleep
   -- (a save going on in slices is finished before the last one, or the end)
-  match saving with
-  | some sv =>
-    let (done, w2) ← sv.slice world 0
-    world := w2
-    IO.println (done.line world (← Sys.nowUs))
-    if done.files then
-      savedSlot := done.slot
-  | none => pure ()
+  let (_, w1, saved1) ← Saving.sliceOf saving world 0 savedSlot
+  world := w1
+  savedSlot := saved1
   if live || timing then
     phases ← Phase.lap phases Phase.loop
     let wf ← faultsOf workerPids
