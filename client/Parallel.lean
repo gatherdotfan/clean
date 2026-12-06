@@ -581,65 +581,6 @@ def hashes (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run d
     out := out ++ r.bytesBy 2048 Fast.quick
   return out
 
-/-- What a transaction moved the lattice hash by (`--lattice-deltas`): the 2048 bytes of
-Σ (H(now) − H(before)) over the accounts it changed, H being what an account adds to the hash (`hashes` of its
-`LtHash.accountInput`; nothing for one with no lamports), `before` each as the worker had it for the transaction
-and `now` as it left it. Each address counts once, as the executor keeps it (`receiptOf`: the last of an
-address's changed entries is the one kept): its first changed entry's `before`, its last one's `now`. Summed over
-a block's transactions, an account's deltas come to H(as the block left it) − H(as it found it), each writer
-having seen what the one before left (the plan's order). -/
-def latticeDelta (r : Bank.Receipt) (before : Array Sbpf.Account) : ByteArray := Id.run do
-  -- (the changed entries, as `answer` lists them)
-  let mut wases : Array Sbpf.Account := Array.emptyWithCapacity 8
-  let mut nows : Array Sbpf.Account := Array.emptyWithCapacity 8
-  for hk : k in [0:before.size] do
-    let a := before[k]
-    let found := findNear r.bank.accounts a.key k
-    let now := if h : found < r.bank.accounts.size then r.bank.accounts[found] else absent a.key
-    if !(same a now) then
-      let at_ := Bank.find nows now.key
-      if h : at_ < nows.size then
-        nows := nows.set at_ now h
-      else
-        wases := wases.push a
-        nows := nows.push now
-  -- (what each adds now, then what each added before: hashed together)
-  let mut inputs : Array ByteArray := Array.emptyWithCapacity (2 * nows.size)
-  for a in nows do
-    if a.lamports != 0 then
-      inputs := inputs.push (LtHash.accountInput a.lamports a.data a.executable a.owner a.key)
-  let adds := inputs.size
-  for a in wases do
-    if a.lamports != 0 then
-      inputs := inputs.push (LtHash.accountInput a.lamports a.data a.executable a.owner a.key)
-  let outs := hashes inputs 0 inputs.size
-  let mut f := LtHash.toFile LtHash.zero
-  for hk : k in [0:inputs.size] do
-    f := LtHash.addToFile f (outs.extract (2048 * k) (2048 * k + 2048)) (k >= adds) Fast.quick
-  return f.extract 0 2048
-
-/-- `answer`, with the transaction's `latticeDelta` after the accounts when `deltas` (`--lattice-deltas`). -/
-def answerWith (r : Bank.Receipt) (before : Array Sbpf.Account) (deltas : Bool) : ByteArray :=
-  if deltas then answer r before ++ latticeDelta r before else answer r before
-
-/-- The `latticeDelta` an answer carries after its accounts (`answerWith`), or empty if it carries none. -/
-def deltaIn (b : ByteArray) : ByteArray := Id.run do
-  if b.size < 5 then
-    return ByteArray.empty
-  let size := b.size.toUInt64
-  let o1 : UInt64 := 5 + Wire.u32 b 1
-  if o1 + 36 > size then
-    return ByteArray.empty
-  let count := Wire.u32 b (o1 + 32).toNat
-  let mut o : UInt64 := o1 + 36
-  for _ in [0:count.toNat] do
-    if o + 77 > size then
-      return ByteArray.empty
-    o := o + 77 + Wire.u32 b (o + 73).toNat
-  if o + 2048 > size then
-    return ByteArray.empty
-  return b.extract o.toNat (o + 2048).toNat
-
 /-- Those `hashes` for a worker to work out (message 4). -/
 def hashMessage (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run do
   -- (made with room for all of it: grown as it fills, it would be copied again and again)
@@ -848,6 +789,136 @@ def cachePut (slots0 : Array Nat) (accounts0 : Array Sbpf.Account) (a : Sbpf.Acc
     slots := slots.set i (accounts.size.toUInt64 + 1).toNat h
     accounts := accounts.push a
   return (slots, accounts)
+
+/-- What a worker holds of the accounts its transactions left this block, and what each adds to the lattice hash
+(`LtHash`; `--lattice-deltas`), found by address as `cachePlace` finds them: an account a transaction changed is
+often changed next by a transaction on the same worker, and is then not hashed again as that one found it. -/
+structure Memo where
+  slots : Array Nat
+  accounts : Array Sbpf.Account
+  hashes : Array ByteArray
+  deriving Inhabited
+
+def Memo.empty : Memo := ⟨Array.replicate 4096 0, Array.emptyWithCapacity 256, Array.emptyWithCapacity 256⟩
+
+/-- What `a` adds (`hash`), noted in place of what was noted for its address. -/
+def Memo.put (m : Memo) (a : Sbpf.Account) (hash : ByteArray) : Memo := Id.run do
+  let (slots, accounts) := cachePut m.slots m.accounts a
+  let (_, at_) := cachePlace slots accounts a.key
+  let hashes := if h : at_ < m.hashes.size then m.hashes.set at_ hash h else m.hashes.push hash
+  return ⟨slots, accounts, hashes⟩
+
+/-- What `a` adds, if it is noted for exactly this account (else empty). -/
+def Memo.get (m : Memo) (a : Sbpf.Account) : ByteArray :=
+  let (_, at_) := cachePlace m.slots m.accounts a.key
+  if h : at_ < m.accounts.size then
+    if same m.accounts[at_] a then (if h2 : at_ < m.hashes.size then m.hashes[at_] else ByteArray.empty) else ByteArray.empty
+  else ByteArray.empty
+
+/-- What a transaction moved the lattice hash by (`--lattice-deltas`): the 2048 bytes of
+Σ (H(now) − H(before)) over the accounts it changed, H being what an account adds to the hash (`hashes` of its
+`LtHash.accountInput`; nothing for one with no lamports), `before` each as the worker had it for the transaction
+and `now` as it left it. Each address counts once, as the executor keeps it (`receiptOf`: the last of an
+address's changed entries is the one kept): its first changed entry's `before`, its last one's `now`. Summed over
+a block's transactions, an account's deltas come to H(as the block left it) − H(as it found it), each writer
+having seen what the one before left (the plan's order). H(before) is taken from `memo` where it holds it for
+exactly that account (a transaction on this worker left it so); each H(now) is noted there. -/
+def latticeDelta (r : Bank.Receipt) (before : Array Sbpf.Account) (memo0 : Memo) : ByteArray × Memo := Id.run do
+  -- (the changed entries, as `answer` lists them)
+  let mut wases : Array Sbpf.Account := Array.emptyWithCapacity 8
+  let mut nows : Array Sbpf.Account := Array.emptyWithCapacity 8
+  for hk : k in [0:before.size] do
+    let a := before[k]
+    let found := findNear r.bank.accounts a.key k
+    let now := if h : found < r.bank.accounts.size then r.bank.accounts[found] else absent a.key
+    if !(same a now) then
+      let at_ := Bank.find nows now.key
+      if h : at_ < nows.size then
+        nows := nows.set at_ now h
+      else
+        wases := wases.push a
+        nows := nows.push now
+  -- (what each adds now, then what each added before where that is not noted: hashed together)
+  let mut inputs : Array ByteArray := Array.emptyWithCapacity (2 * nows.size)
+  let mut nowAt : Array Nat := Array.emptyWithCapacity nows.size
+  for a in nows do
+    nowAt := nowAt.push (if a.lamports != 0 then inputs.size else Sbpf.notFound)
+    if a.lamports != 0 then
+      inputs := inputs.push (LtHash.accountInput a.lamports a.data a.executable a.owner a.key)
+  let adds := inputs.size
+  let mut f := LtHash.toFile LtHash.zero
+  for a in wases do
+    if a.lamports != 0 then
+      let noted := memo0.get a
+      if noted.size == 2048 then
+        f := LtHash.addToFile f noted true Fast.quick
+      else
+        inputs := inputs.push (LtHash.accountInput a.lamports a.data a.executable a.owner a.key)
+  let outs := hashes inputs 0 inputs.size
+  for hk : k in [0:inputs.size] do
+    f := LtHash.addToFile f (outs.extract (2048 * k) (2048 * k + 2048)) (k >= adds) Fast.quick
+  let mut memo := memo0
+  for hk : k in [0:nows.size] do
+    let i := if h : k < nowAt.size then nowAt[k] else Sbpf.notFound
+    if i < adds then
+      let o := 2048 * i.toUInt64
+      memo := memo.put nows[k] (outs.extract o.toNat (o + 2048).toNat)
+  return (f.extract 0 2048, memo)
+
+/-- With `--lattice-deltas`: where, on the first page of a worker's answer ring (`hear`; the ring's own counters
+take its first 136 bytes, its messages start on the next page), the worker keeps what the transactions it ran
+moved the lattice hash by, since the executor last took it (`takeDeltas`): at 0 how many it answered, at 64 how
+many of those it has added in, at 128 the 2048 bytes of their sum. A worker sends its answer first and then
+works out its `latticeDelta`, so that what waits on the answer does not wait on the hashing. The page is mapped
+shared, so the executor reads it where it is. -/
+def deltaArea (hear : Ipc.Ring) : UInt64 := hear.base + 256
+
+/-- The `n` bytes at `p`. -/
+def readAt (p : UInt64) (n : Nat) : IO ByteArray := do
+  let buf := Sys.scratch n
+  Mem.copy (Unsafe.addr buf + 24) p n.toUInt64
+  Sys.setSize buf n.toUInt64
+
+/-- A worker, as it answers a transaction (`deltaArea`): one more answered. -/
+def deltaAnswered (hear : Ipc.Ring) : IO Unit := do
+  let area := deltaArea hear
+  Mem.store64 area ((← Mem.load64 area) + 1)
+
+/-- A worker, once it has worked out what an answered transaction moved the lattice hash by (`moved`): added in. -/
+def deltaAdded (hear : Ipc.Ring) (moved : ByteArray) : IO Unit := do
+  let area := deltaArea hear
+  let sum ← readAt (area + 128) 2048
+  let f := LtHash.addToFile (Sbpf.zeros sum 2048) moved false Fast.quick
+  Mem.copy (area + 128) (Unsafe.addr f + 24) 2048
+  Mem.store64 (area + 64) ((← Mem.load64 (area + 64)) + 1)
+
+/-- The executor, at a block's end (`--lattice-deltas`): what the transactions the workers of `pool` ran moved
+the lattice hash by, waiting for each worker to have added in every one it answered (`deltaArea`), and each
+worker's sum then cleared for the next block. None if some worker has added in another number than `answers`
+says it was kept for (a block left part way, a worker that did not hold an account, leaves its answers
+counted): the block's sum is then worked out account by account. A worker that has ended stops the executor
+(`timedOut`). -/
+def takeDeltas (pool : Array Worker) (answers : Array UInt64) (stopFile : String) (slot : UInt64) : IO (Option ByteArray) := do
+  let mut f := LtHash.toFile LtHash.zero
+  let mut agree := true
+  let mut since : UInt64 := 0
+  for hw : wi in [0:pool.size] do
+    let area := deltaArea pool[wi].hear
+    let mut looks : UInt64 := 0
+    while (← Mem.load64 (area + 64)) != (← Mem.load64 area) do
+      looks := looks + 1
+      if looks % 4096 == 0 then
+        IO.sleep 1
+        since ← timedOut pool since stopFile slot
+    let added ← Mem.load64 (area + 64)
+    if added != (if h : wi < answers.size then answers[wi] else 0) then
+      agree := false
+    f := LtHash.addToFile f (← readAt (area + 128) 2048) false Fast.quick
+    let zeros := Sbpf.zeros ByteArray.empty 2048
+    Mem.copy (area + 128) (Unsafe.addr zeros + 24) 2048
+    Mem.store64 (area + 64) 0
+    Mem.store64 area 0
+  return if agree then some (f.extract 0 2048) else none
 
 /-- The worker transaction `deps` (what it waits for) lets go to before those are kept: the one all of them
 not kept went to, none changing an address table (`writesTable`); `idle` if there is none, or none is left. -/
@@ -1178,8 +1249,8 @@ def dropPrograms (m : Sbpf.Machine) (drop : Array ByteArray) : Sbpf.Machine := I
 where its time went (`Usage`) to `usageFile`. Between messages it waits as `spinUs` says: `spinDefault`, it
 looks `spinTries` times and then sleeps; else it looks for that many microseconds, then sleeps
 (`Ipc.Ring.waitPop`: a worker that sleeps leaves its core to others, and is woken by the executor's next
-message to it). With `deltas` (`--lattice-deltas`) each answer carries what its transaction moved the lattice
-hash by (`answerWith`). -/
+message to it). With `deltas` (`--lattice-deltas`), once it has sent an answer it works out what the transaction
+moved the lattice hash by and adds it in where the executor takes it (`deltaArea`). -/
 def workerWith (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (deltas : Bool) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
@@ -1189,6 +1260,8 @@ def workerWith (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (del
   -- (the accounts held for the block, `cachePlace`)
   let mut slots : Array Nat := Array.replicate 65536 0
   let mut holding : Array Sbpf.Account := Array.emptyWithCapacity 4096
+  -- (with `deltas`: what its transactions left this block, with what each adds to the lattice hash)
+  let mut memo := Memo.empty
   -- (when it last sent an answer, and how long it worked after that before it looked for the next message:
   -- told with the next answer, `withTimes`)
   let mut answered : UInt64 := 0
@@ -1206,6 +1279,8 @@ def workerWith (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (del
         machine := (withBlock machine b).trim codeBudget (Wire.u64 b 1)
         slots := Array.replicate 65536 0
         holding := Array.emptyWithCapacity 4096
+        if deltas then
+          memo := Memo.empty
       else if kind == 4 then
         let mut inputs : Array ByteArray := Array.emptyWithCapacity 256
         let mut o : UInt64 := 5
@@ -1280,10 +1355,17 @@ def workerWith (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (del
           let receipt := bank.process tx false
           machine := { receipt.bank.machine with clock := machine.clock }
           -- (with how long it took, from the message to the answer: `tookOf`; and when it was busy: `timesOf`)
-          let reply := answerWith receipt accounts deltas
+          let reply := answer receipt accounts
           let ran ← Sys.nowUs
           let took := if ran >= began then ran - began else 0
+          if deltas then
+            deltaAnswered hear
           send hear (withTimes (withLoads reply (loads.grown accounts before (codeHeld machine accounts) took)) after answered began took)
+          -- (and then what it moved the lattice hash by: `deltaArea`)
+          if deltas then
+            let (moved, memo2) := latticeDelta receipt accounts memo
+            memo := memo2
+            deltaAdded hear moved
           let done ← Sys.nowUs
           usage := usage.add receipt.frames machine (1000 * (done - started))
           if done - written >= 30000000 then
@@ -1301,7 +1383,7 @@ def workerWith (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (del
           answered := done
           after := if free >= done then free - done else 0
 
-/-- `workerWith`, its answers carrying no lattice delta (as before `--lattice-deltas`). -/
+/-- `workerWith`, working out no lattice delta (as before `--lattice-deltas`). -/
 def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) : IO Unit :=
   workerWith ask hear usageFile spinUs false
 

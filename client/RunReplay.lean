@@ -1323,8 +1323,8 @@ structure Options where
   dispatch : Nat
   /-- the most bytes of programs' code each worker holds (`Parallel.Worker.request`; `--program-cache`, 0: no bound) -/
   programCache : UInt64
-  /-- with workers: each answer carries what its transaction moved the lattice hash by, and a block's end adds
-  those up with the changes made here (`latticeByDeltas`; `--lattice-deltas`), instead of hashing every account
+  /-- with workers: each works out what its transactions moved the lattice hash by, after answering them
+  (`Parallel.deltaArea`), and a block's end adds those up with the changes made here (`latticeByDeltas`; `--lattice-deltas`), instead of hashing every account
   the block changed as it found it and as it left it (`latticeMoved`) -/
   latticeDeltas : Bool
   /-- with `latticeDeltas`: the sum worked out both ways, the run stopping at the first block where they differ
@@ -2297,8 +2297,8 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
   return (world, LtHash.ofFile sumFile, inputs.size)
 
 /-- The lattice hash moved as `--lattice-deltas` works it out (the same sum as `latticeMoved`): `sumFile`, the
-parent's sum as a file (`LtHash.toFile`) with every worker's `Parallel.latticeDelta` added as its answer was
-kept, moved by each change made here (`wases`, `nows`: an account as it was just before a change made here, and
+parent's sum as a file (`LtHash.toFile`) with what the workers' transactions moved it by added
+(`Parallel.takeDeltas`), moved by each change made here (`wases`, `nows`: an account as it was just before a change made here, and
 as that change left it, with what it added before if that is on record, `wasHashes`), in the order they were
 made. Every write of the block is counted once, by its own worker or here, and an account's writes follow one
 another (each saw what the one before left), so they add up to what it adds as the block left it less what it
@@ -2914,13 +2914,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut touchedSlots : Array UInt64 := Array.replicate 65536 0
   -- what each of them added to the lattice hash, where the last block to change it left that on record
   let mut touchedHashes : Array ByteArray := Array.emptyWithCapacity 4096
-  -- (with --lattice-deltas and workers: the lattice hash is moved by what each worker's answer says its transaction
-  -- moved it by, added up here as it is kept, starting from the parent's sum, and by each change made here, each
-  -- account as it was just before and as it left it, with what it added before if that is on record:
-  -- `latticeByDeltas`. `oldWay`: every account the block changed is hashed at its end too, as before)
+  -- (with --lattice-deltas and workers: the lattice hash is moved by what the workers say their transactions moved
+  -- it by, taken at the block's end (`Parallel.takeDeltas`; how many each ran and was kept for, `answersFrom`),
+  -- starting from the parent's sum, and by each change made here, each account as it was just before and as it
+  -- left it, with what it added before if that is on record: `latticeByDeltas`. `oldWay`: every account the block
+  -- changed is hashed at its end too, as before)
   let deltas := o.latticeDeltas && pool0.size != 0 && !o.choose && !o.lines && o.trace == Sbpf.notFound
   let oldWay := !deltas || o.latticeCheck
-  let mut deltaFile := if deltas then LtHash.toFile c.sum else ByteArray.empty
+  let deltaFile := if deltas then LtHash.toFile c.sum else ByteArray.empty
+  let mut answersFrom : Array UInt64 := Array.replicate (if deltas then pool0.size else 0) 0
   let mut hereWas : Array Sbpf.Account := Array.emptyWithCapacity (if deltas then 2048 else 0)
   let mut hereNow : Array Sbpf.Account := Array.emptyWithCapacity (if deltas then 2048 else 0)
   let mut hereHash : Array ByteArray := Array.emptyWithCapacity (if deltas then 2048 else 0)
@@ -3451,12 +3453,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let mut forgetBy := ByteArray.empty
     let mut batchIdx : Array Nat := Array.emptyWithCapacity 8
     let mut batchAcc : Array Sbpf.Account := Array.emptyWithCapacity 8
-    -- (with --lattice-deltas: what a worker's transaction moved the lattice hash by, as its answer says)
+    -- (with --lattice-deltas: one more transaction its worker ran, kept)
     if deltas && fromWorker then
-      let moved := Parallel.deltaIn answered
-      if moved.size != 2048 then
-        stopAt o.stopFile slot s!"transaction {t}: its worker's answer says nothing of the lattice hash"
-      deltaFile := LtHash.addToFile deltaFile moved false Fast.quick
+      let wi := if ho : t < onWorker.size then onWorker[t] else Parallel.idle
+      if hw : wi < answersFrom.size then
+        answersFrom := answersFrom.set wi (answersFrom[wi] + 1) hw
     for change in changes do
       let was := change.1
       let now := change.2
@@ -3721,9 +3722,18 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   us ← Phase.lap us Phase.footer
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
   let hashPool := if parallel then pool else Array.emptyWithCapacity 0
-  let (moved, sum, hashedAtEnd) ← if !deltas then latticeMoved world hashPool c.sum touched touchedHashes aside o.stopFile slot
+  -- (with --lattice-deltas: what the workers' transactions moved it by; if a worker added in more or fewer than
+  -- were kept here, worked out account by account instead)
+  let taken ← if deltas then Parallel.takeDeltas pool answersFrom o.stopFile slot else pure none
+  let takenSum := match taken with
+    | some x => x
+    | none => ByteArray.empty
+  if deltas && taken.isNone then
+    IO.println s!"slot {slot}: the workers' lattice deltas are not those of the transactions kept: its lattice hash is worked out account by account"
+  let (moved, sum, hashedAtEnd) ← if !deltas || taken.isNone then latticeMoved world hashPool c.sum touched touchedHashes aside o.stopFile slot
     else do
-      let (movedD, sumD, hashedD, notedD) ← latticeByDeltas world hashPool deltaFile hereWas hereNow hereHash aside o.stopFile slot
+      let (movedD, sumD, hashedD, notedD) ← latticeByDeltas world hashPool (LtHash.addToFile deltaFile takenSum false Fast.quick)
+        hereWas hereNow hereHash aside o.stopFile slot
       if !o.latticeCheck then
         pure (movedD, sumD, hashedD)
       else

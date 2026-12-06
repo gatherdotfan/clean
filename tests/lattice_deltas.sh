@@ -185,7 +185,7 @@ check "the blocks cross the epoch's turn, its rewards paid after" \
   [ "$(grep -c '^slot 480: epoch 4 begins' $W/w0.out)" = 1 -a "$(grep -c '^slot 4[89][0-9]: stake rewards of epoch 3' $W/w0.out)" -gt 0 ]
 for t in w3 w3d w3c w1c w3c1 w3cm; do
   check "$t: ends well ($(cat $W/$t.exit)), saying nothing of the lattice hash differing" \
-    [ "$(cat $W/$t.exit)" = 0 -a "$(grep -cE 'the lattice hash added up|adds to the lattice hash|says nothing of the lattice hash' $W/$t.out)" = 0 ]
+    [ "$(cat $W/$t.exit)" = 0 -a "$(grep -cE 'the lattice hash added up|adds to the lattice hash|lattice deltas are not those' $W/$t.out)" = 0 ]
   check "$t: the bank hashes are those without workers" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/$t.out)" = "$(hashes $W/w0.out)" ]
   check "$t: every block is executed, as many failing as without workers" \
     [ "$(executed $W/$t.out)" = "$(executed $W/w0.out)" ]
