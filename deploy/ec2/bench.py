@@ -14,6 +14,7 @@ At the end it prints the median wall time of each workload.
 import json
 import os
 import resource
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -66,8 +67,8 @@ def main():
     # The account lookups need a store: load the test snapshot into one first (not timed).
     acct = os.path.join(work, "acct")
     if not os.path.isdir(acct):
-        subprocess.run(f"build/leansol snapshot --file {SNAP} --accounts {acct} --workers 4",
-                       shell=True, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["build/leansol", "snapshot", "--file", SNAP, "--accounts", acct, "--workers", "4"],
+                       check=True, stdout=subprocess.DEVNULL)
     all_ok = True
     walls = {}
     with open(out, "a") as f:
@@ -76,7 +77,7 @@ def main():
             for rep in range(reps):
                 if store:
                     shutil.rmtree(store.format(W=work, rep=rep), ignore_errors=True)
-                wall, user, sys_, rss, rc, so, ok = run_one(tmpl.format(W=work, rep=rep), expect, calls)
+                wall, user, sys_, rss, rc, so, ok = run_one(tmpl.format(W=shlex.quote(work), rep=rep), expect, calls)
                 all_ok = all_ok and ok
                 f.write(json.dumps(dict(name=name, rep=rep, wall=wall, user=user, sys=sys_,
                                         maxrss_kib=rss, rc=rc, ok=ok, tail=so[-400:])) + "\n")

@@ -25,6 +25,8 @@ jobs:
         run: tests/offline_benchmark.sh
       - name: all ten benchmark account lookups must succeed
         run: tests/offline_lookup.sh
+      - name: benchmark account-store paths preserve spaces
+        run: tests/benchmark_paths.sh
       - name: a current-rules instruction difference fails the conformance target
         run: tests/conformance_exit.sh
       - name: a Lean program calls the token programs, from the command line
