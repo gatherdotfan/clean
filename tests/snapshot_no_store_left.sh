@@ -36,6 +36,17 @@ for mode in "" --one-process; do
   s=$W/renamed$mode
   $B snapshot --file $FULL --accounts $s --workers 4 --nodes 127.0.0.1:9 > $W/load.txt 2>&1 ||
     { bad "full snapshot of slot 520"; tail -3 $W/load.txt; continue; }
+  r=$W/full-rename$mode
+  cp -R "$s" "$r" || exit 1
+  mv "$r/status_cache.bin" "$W/full-cache$mode.bin" && mkdir "$r/status_cache.bin" || exit 1
+  $B snapshot $mode --file "$FULL" --accounts "$r" --workers 4 --replace --nodes 127.0.0.1:9 > "$W/full.txt" 2>&1
+  code=$?
+  if [ "$code" -eq 2 ] && [ ! -e "$r/state.json" ] && grep -q 'FAILED: cannot rename the files of' "$W/full.txt"; then
+    ok "a full replacement that cannot finish renaming leaves no store and exits 2${mode:+ ($mode)}"
+  else
+    bad "failed publication of the full replacement: exit $code, expected 2 and no store"
+    tail -3 "$W/full.txt"
+  fi
   mv $s/status_cache.bin $W/status_cache$mode.bin
   mkdir $s/status_cache.bin
   apply "status_cache.bin a directory, the update stopped while renaming its files${mode:+ ($mode)}" 2 $s $mode

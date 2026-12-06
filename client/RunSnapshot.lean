@@ -1532,7 +1532,7 @@ def main : IO Unit := do
     moved := moved && (← Sys.rename s!"{load}/status_cache.bin" s!"{dir}/status_cache.bin")
     if !moved then
       IO.println s!"result       FAILED: cannot rename the files of {load} into {dir}: load the snapshot again"
-      Sys.exit 1
+      Sys.exit 2
     removeDir load
   -- (a full load: the shards beyond its own number of them are a store's it replaced, and none of this one's)
   if !incremental then
