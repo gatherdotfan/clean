@@ -1027,11 +1027,14 @@ def stopAsked : IO UInt64 := do
     return 0
   return r
 
-/-- Creates a directory; it is no error if it exists. -/
-def mkdir (path : String) : IO Unit := do
+/-- Creates a directory with mode 0755 and returns the kernel result (zero or a negative errno). -/
+def mkdirResult (path : String) : IO UInt64 := do
   let cpath := path.toUTF8.push 0
-  let p := Unsafe.addr cpath
-  let _ ← syscall 83 (p + 24) 0x1ed 0 0 0 0
+  syscall 83 (Unsafe.addr cpath + 24) 0x1ed 0 0 0 0
+
+/-- Attempts to create a directory, ignoring the result. -/
+def mkdir (path : String) : IO Unit := do
+  let _ ← mkdirResult path
   pure ()
 
 def unlink (path : String) : IO Unit := do

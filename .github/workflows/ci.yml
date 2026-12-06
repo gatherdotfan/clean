@@ -89,6 +89,8 @@ jobs:
         run: tests/follow_tiles.sh
       - name: startup validates ports before discovery
         run: tests/startup_ports.sh
+      - name: startup prepares the block spool directory
+        run: tests/startup_spool.sh
       - name: the supervisor reports a failed final JSON export
         run: tests/final_json.sh
       - name: timeouts run on a clock that only moves forward, with the wall clock set back
