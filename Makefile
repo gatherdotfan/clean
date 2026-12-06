@@ -77,6 +77,20 @@ check-field6:
 	cmp build/field6.made build/field6.gen
 	@echo "field6: gen.c's routines are what leanc/code/field6.py makes"
 
+# libzstd's decoder as machine code (lib/Encoding/ZstdCode.lean), made from leanc/code/zstd/ by leanc/code/zstd.py
+# with the clang and ld.lld of the Lean toolchain that lean-toolchain names: one pinned compiler, so the bytes
+# are the same wherever they are made. `make zstd-code` writes the file; `make check-zstd-code` (CI) requires
+# it to be what the source makes.
+ZSTD_TOOLS ?= $(shell lean --print-prefix 2>/dev/null)/bin
+
+zstd-code:
+	python3 leanc/code/zstd.py $(ZSTD_TOOLS) lib/Encoding/ZstdCode.lean build/zstd
+
+check-zstd-code:
+	python3 leanc/code/zstd.py $(ZSTD_TOOLS) build/ZstdCode.lean build/zstd
+	cmp build/ZstdCode.lean lib/Encoding/ZstdCode.lean
+	@echo "zstd: lib/Encoding/ZstdCode.lean is what leanc/code/zstd/ makes"
+
 # Hosted build with sanitizers, for working on the compiler itself.
 build/leanc-debug: $(SRC)
 	@mkdir -p build
@@ -205,4 +219,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 programs oracle votor-diff conformance lean-check lean-gaps proofs clean
+.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 zstd-code check-zstd-code programs oracle votor-diff conformance lean-check lean-gaps proofs clean

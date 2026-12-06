@@ -1,4 +1,6 @@
 import Solana.Wire
+import Encoding.Base64
+import Encoding.ZstdCode
 
 /-!
 # Zstandard decompression
@@ -407,6 +409,12 @@ structure Decoder where
   blockMax : Nat
   /-- the frame's output, as its header gives it (`unknownSize` if it does not) -/
   content : UInt64
+  /-- where libzstd's decoder was put to be run (`nativeEntry`), if this decoder uses it, else 0 -/
+  entry : UInt64
+  /-- that decoder's state, outside the language (0 until the first input) -/
+  native : UInt64
+  /-- room for what it writes, kept from one piece of input to the next -/
+  room : ByteArray
   deriving Inhabited
 
 /-- A frame's header that does not give the size of its output (as libzstd has it: a size of 2^64 - 1 in a
@@ -415,7 +423,20 @@ def unknownSize : UInt64 := 0xFFFFFFFFFFFFFFFF
 
 def Decoder.create : Decoder :=
   ⟨ByteArray.empty, ByteArray.empty, 0, 0, false, false, 1, 4, 8, none, none, none, noHuffman, 0, false, "", 0, 0,
-    131072, 0xFFFFFFFFFFFFFFFF⟩
+    131072, 0xFFFFFFFFFFFFFFFF, 0, 0, ByteArray.empty⟩
+
+/-- Where libzstd's decoder (`Zstd.code`) was put to be run, or 0 if it cannot be: always 0 under the official
+toolchain, where `Fast.codeReserve` declines. -/
+def nativeEntry : UInt64 :=
+  let at_ := Fast.codeReserve (code.utf8ByteSize / 4 * 3)
+  if at_ == 0 then 0 else Fast.codeWrite at_ (Base64.decode code)
+
+/-- A decoder that decodes with libzstd's decoder where it can be run (`nativeEntry`), else as
+`Decoder.create`'s does. Each piece of input gives the same output either way, and an error where the
+other gives one (`tests/zstd_native.lean`), though not always said the same way: inside a block, libzstd
+says only that the block is corrupt. Unlike other values, such a decoder must be fed only as `feed` returned
+it, once: its state lives outside the language. -/
+def Decoder.createNative : Decoder := { Decoder.create with entry := nativeEntry }
 
 def Decoder.fail (d : Decoder) (why : String) : Decoder := { d with error := why }
 
@@ -706,6 +727,77 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
   out := literals.copySlice (literals.size - left) out out.size left
   return (d, out)
 
+/-- What went wrong, from what libzstd's decoder says (see `leanc/code/zstd/shim.c`): what `feed` says, for
+the checks the glue makes as `feed` does (of frames' and blocks' headers, and frames' sizes); inside a block,
+what libzstd says, which is mostly only that the block is corrupt. -/
+def nativeError (why code : UInt64) : String :=
+  if why == 1 then "not a Zstandard stream"
+  else if why == 2 then "reserved bit set in the frame header"
+  else if why == 3 then "the stream needs a dictionary"
+  else if why == 4 then "the window is larger than 128 MiB"
+  else if why == 5 then "out of memory for the decoder"
+  else if why == 7 then "invalid block header"
+  else if why == 8 then "a block is larger than its frame's window"
+  else if why == 9 then "the frame's output is not the size its header gives"
+  else if why == 10 then "truncated block"
+  else if code == 20 then "corrupt block"
+  else if code == 21 then "corrupt block (a copy reaches past the window)"
+  else if code == 24 then "corrupt literals"
+  else if code == 44 || code == 46 || code == 48 then "invalid table"
+  else if code == 72 then "invalid block size"
+  else s!"corrupt block (libzstd error {code})"
+
+/-- `feed`, by libzstd's decoder: input is taken, or kept in `pending`, as `feed` does, and `frames`,
+`largest`, `inFrame` and `atEnd` move as there. -/
+def Decoder.feedNative (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id.run do
+  let mut d := d0
+  let b := if d.pending.size == 0 then chunk else d.pending ++ chunk
+  let mut room := d.room
+  d := { d with room := ByteArray.empty, pending := ByteArray.empty }
+  let want := 4 * b.size + 65536
+  if room.size < want then
+    room := Fast.zeroed want want
+  let mut words : Vector UInt64 16 := ((Vector.replicate 16 (0 : UInt64)).set 1 d.native (by decide)).set 3 b.size.toUInt64 (by decide)
+  let mut out := ByteArray.empty
+  -- (each round either ends the call or doubles the room, which libzstd's decoder then fills)
+  let mut more := true
+  while more do
+    words := (words.set 0 0 (by decide)).set 4 room.size.toUInt64 (by decide)
+    let (w, r) := Fast.run d.entry words.toArray room b
+    room := r
+    -- (the decoder changes words, never how many there are)
+    if hw : w.size = 16 then
+      words := ⟨w, hw⟩
+    else
+      words := words.set 6 3 (by decide)
+    let made := min (words[5]'(by decide)).toNat room.size
+    out := room.copySlice 0 out out.size made
+    if words[6]'(by decide) == 1 then
+      room := Fast.zeroed (2 * room.size) (2 * room.size)
+    else
+      more := false
+  let taken := min (words[2]'(by decide)).toNat b.size
+  d := { d with native := words[1]'(by decide), room := room, pending := b.extract taken b.size }
+  d := { d with written := d.written + out.size.toUInt64, frames := words[9]'(by decide), largest := words[10]'(by decide) }
+  d := { d with atEnd := words[11]'(by decide) == 1, inFrame := words[12]'(by decide) == 1 }
+  let status := words[6]'(by decide)
+  if status >= 2 then
+    -- (its memory goes back now: nothing more is decoded)
+    let (w, _) := Fast.run d.entry (((Vector.replicate 16 (0 : UInt64)).set 0 1 (by decide)).set 1 d.native (by decide)).toArray
+      ByteArray.empty b
+    let why := if status == 2 then nativeError (words[7]'(by decide)) (words[8]'(by decide)) else "the decoder failed"
+    d := { d.fail why with native := if h : 1 < w.size then w[1] else 0, room := ByteArray.empty }
+  return (d, out)
+
+/-- Gives back the memory of libzstd's decoder, if this decoder has one; it decodes nothing more. (Without
+this, it goes back when the process ends.) -/
+def Decoder.release (d : Decoder) : Decoder :=
+  if d.entry == 0 || d.native == 0 then d
+  else
+    let (w, _) := Fast.run d.entry (((Vector.replicate 16 (0 : UInt64)).set 0 1 (by decide)).set 1 d.native (by decide)).toArray
+      ByteArray.empty d.room
+    { d.fail "the decoder was released" with native := if h : 1 < w.size then w[1] else 0, room := ByteArray.empty }
+
 /-- Gives the decoder more input. Returns it with whatever output that
 input completes. Check `error` afterwards; once it is set, nothing more is
 produced. -/
@@ -713,6 +805,8 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
   let mut d := d0
   if d.error != "" then
     return (d, ByteArray.empty)
+  if d.entry != 0 then
+    return d.feedNative chunk
   let b := if d.pending.size == 0 then chunk else d.pending ++ chunk
   let mut out := ByteArray.emptyWithCapacity (4 * chunk.size + 65536)
   -- the ring of recent output is held here, apart from the decoder, while it is being written to
