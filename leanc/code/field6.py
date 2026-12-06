@@ -8,6 +8,8 @@ the Lean lets a top word wrap around. gen.c's `code_*` arrays are made from it b
   clang -target x86_64-linux-gnu -c field6.s -o field6.o
   python3 leanc/code/blob.py field6.o mul_mont6 add_mod6 sub_mod6
 
+and `make check-field6` checks that they still are.
+
 Numbers are six 64-bit words, least significant first.
 
 mul_mont6(r, x, y, m, inv) needs mulx (BMI2) and adcx/adox (ADX): `Fast.adx` says whether the processor has

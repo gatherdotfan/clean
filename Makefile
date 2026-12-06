@@ -65,6 +65,18 @@ verify-seed: build/leanc-c
 update-seed: build/leanc-c
 	cp build/leanc-c $(SEED)
 
+# The machine code of Fast.mulMont6, addMod6 and subMod6 in leanc/gen.c must be what its source makes:
+# leanc/code/field6.py's assembly, put together by clang ($(CC) must be clang, which reads its Intel syntax),
+# read out by leanc/code/blob.py.
+check-field6:
+	@mkdir -p build
+	python3 leanc/code/field6.py > build/field6.s
+	$(CC) -target x86_64-linux-gnu -c build/field6.s -o build/field6.o
+	python3 leanc/code/blob.py build/field6.o mul_mont6 add_mod6 sub_mod6 > build/field6.made
+	sed -n '/^static const u8 code_mul_mont6/,/};$$/p; /^static const u8 code_add_mod6/,/};$$/p; /^static const u8 code_sub_mod6/,/};$$/p' leanc/gen.c > build/field6.gen
+	cmp build/field6.made build/field6.gen
+	@echo "field6: gen.c's routines are what leanc/code/field6.py makes"
+
 # Hosted build with sanitizers, for working on the compiler itself.
 build/leanc-debug: $(SRC)
 	@mkdir -p build
@@ -193,4 +205,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test snapshot-test from-c verify-seed update-seed programs oracle votor-diff conformance lean-check lean-gaps proofs clean
+.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 programs oracle votor-diff conformance lean-check lean-gaps proofs clean
