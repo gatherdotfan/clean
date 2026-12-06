@@ -22,6 +22,7 @@ import Ipc
 import Parallel
 import RunBlock
 import Asking
+import AccountCache
 
 /-!
 # `leansol replay`
@@ -86,6 +87,10 @@ def usage : String :=
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
   "  --trace N      print the log of transaction N of the first block\n" ++
+  "  --account-cache GB  keep accounts read from the store decoded in memory, up to GB GiB (0: not at all;\n" ++
+  "                 default: a third of the memory available at the start less 8, at most 64; at most half\n" ++
+  "                 the machine's; smaller for a while at any save where little memory is left)\n" ++
+  "  --account-cache-check  read every account the cache gives from the store too, and stop if they differ\n" ++
   "  --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted\n" ++
   "                 before a slot-time feature shortened them (default 400 ms, mainnet's, as any genesis\n" ++
   "                 made with the defaults); give it on every run for a cluster whose genesis differs\n"
@@ -206,6 +211,8 @@ structure World where
   top : Held
   /-- stake accounts that transactions in final blocks changed since the snapshot (32 bytes each) -/
   stakeKeys : ByteArray
+  /-- accounts as the store has them, decoded (`AccountCache`): asked before the store, after all of the above -/
+  cache : AccountCache.Cache
 
 def absent (key : ByteArray) : Sbpf.Account := ⟨key, Sbpf.systemProgram, 0, ByteArray.empty, false⟩
 
@@ -234,8 +241,8 @@ there nor one an older log or the snapshot has: going on with either would run t
 def unreadable (s : Accounts.Shard) (loc : UInt64) : IO Unit := do
   fail s!"the accounts store cannot be read: {← s.fault ByteArray.empty loc}"
 
-/-- The account at `key` as a log has it, or else as the snapshot does. -/
-def World.stored (w : World) (key : ByteArray) : IO Sbpf.Account := do
+/-- The account at `key` as a log has it, or else as the snapshot does (counted in `w.cache`'s counters). -/
+def World.fromStore (w : World) (key : ByteArray) : IO Sbpf.Account := do
   for overlay in w.overlays do
     -- (`locate` that cannot read the log gives an entry of 0, and where the record is)
     let (entry, loc) ← overlay.locate ByteArray.empty key 0
@@ -243,19 +250,46 @@ def World.stored (w : World) (key : ByteArray) : IO Sbpf.Account := do
       let r ← overlay.recordAt ByteArray.empty loc
       if entry == 0 || r.size == 0 then
         unreadable overlay loc
+      w.cache.bump AccountCache.cOverlay 1
       return ofRecord r
   let id := Accounts.shardOf key 0 w.shards.size
   if h : id < w.shards.size then
     let shard := w.shards[id]
     let (entry, found) ← shard.locate ByteArray.empty key 0
     if found == Accounts.none_ then
+      w.cache.bump AccountCache.cAbsent 1
       return absent key
     let r ← shard.recordAt ByteArray.empty found
     if entry == 0 || r.size == 0 then
       unreadable shard found
+    w.cache.bump AccountCache.cSnapshot 1
     return ofRecord r
   else
+    w.cache.bump AccountCache.cAbsent 1
     return absent key
+
+/-- The account at `key` as the store has it: from the cache if it is there (`AccountCache`), else as a log has it,
+or else as the snapshot does. With the cache's check on, an account found there is read from the store too, and the
+run stops if they differ. -/
+def World.stored (w : World) (key : ByteArray) : IO Sbpf.Account := do
+  let c := w.cache
+  c.bump AccountCache.cLookups 1
+  match c.get key with
+  | some a =>
+    c.bump AccountCache.cHits 1
+    if c.check then
+      -- (read as if there were no cache, which counts nothing)
+      let s ← ({ w with cache := AccountCache.off } : World).fromStore key
+      if !(s.key == a.key && AccountCache.same s a) then
+        fail s!"the account cache holds {Base58.encode key} as {a.lamports} lamports, {a.data.size} bytes of data, where the store has {s.lamports} lamports, {s.data.size} bytes"
+    return a
+  | none =>
+    if (← c.counter AccountCache.cTimed) != 0 then
+      let from_ ← Sys.nowUs
+      let a ← w.fromStore key
+      c.bump AccountCache.cStoreUs ((← Sys.nowUs) - from_)
+      return a
+    w.fromStore key
 
 /-- The account at `key` as of now: as held, or as a log has it, or else as the snapshot does. -/
 def World.get (w : World) (key : ByteArray) : IO Sbpf.Account := do
@@ -273,8 +307,10 @@ def World.full (w : World) : Bool := w.held.accounts.size >= w.held.kept + 40000
 
 /-- Holds an account as the block being executed leaves it; `changed` says it differs from what the logs and the snapshot have. -/
 def World.keep (w : World) (a : Sbpf.Account) (changed : Bool) : World :=
-  let ⟨shards, overlays, held, below, top, keys⟩ := w
-  ⟨shards, overlays, held, below, top.keep a changed ByteArray.empty, keys⟩
+  let ⟨shards, overlays, held, below, top, keys, cache⟩ := w
+  -- (an account read from the store, if the cache holds it so, with what it adds to the lattice hash)
+  let hash := if changed then ByteArray.empty else cache.hashFor a
+  ⟨shards, overlays, held, below, top.keep a changed hash, keys, cache⟩
 
 /-- What the account at `key` adds to the lattice hash, if that is known for its present state (else empty). -/
 def World.hashOf (w : World) (key : ByteArray) : ByteArray := Id.run do
@@ -291,13 +327,13 @@ def World.hashOf (w : World) (key : ByteArray) : ByteArray := Id.run do
 
 /-- Notes what the account at `key`, as the block being executed leaves it, adds to the lattice hash. -/
 def World.noteHash (w : World) (key : ByteArray) (c : ByteArray) : World :=
-  let ⟨shards, overlays, held, below, top, keys⟩ := w
-  ⟨shards, overlays, held, below, top.noteHash key c, keys⟩
+  let ⟨shards, overlays, held, below, top, keys, cache⟩ := w
+  ⟨shards, overlays, held, below, top.noteHash key c, keys, cache⟩
 
 /-- Notes that a transaction changed the stake account at `key`. -/
 def World.staked (w : World) (key : ByteArray) : World :=
-  let ⟨shards, overlays, held, below, top, keys⟩ := w
-  ⟨shards, overlays, held, below, top.staked key, keys⟩
+  let ⟨shards, overlays, held, below, top, keys, cache⟩ := w
+  ⟨shards, overlays, held, below, top.staked key, keys, cache⟩
 
 /-- `get`, remembering what was read. -/
 def World.fetch (w : World) (key : ByteArray) : IO (World × Sbpf.Account) := do
@@ -309,12 +345,12 @@ def World.fetch (w : World) (key : ByteArray) : IO (World × Sbpf.Account) := do
 
 /-- What one block changed (a `top`, or the oldest of a chain's layers) is final: it is held as final blocks' changes are. -/
 def World.settle (w : World) (l : Held) : World := Id.run do
-  let ⟨shards, overlays, held0, below, top, keys⟩ := w
+  let ⟨shards, overlays, held0, below, top, keys, cache⟩ := w
   let mut held := held0
   for h : k in [0:l.accounts.size] do
     if h2 : k < l.unsaved.size ∧ k < l.hashes.size then
       held := held.keep (l.accounts[k]'h.upper) (l.unsaved[k]'h2.left == 1) (l.hashes[k]'h2.right)
-  return ⟨shards, overlays, held, below, top, keys ++ l.stakes⟩
+  return ⟨shards, overlays, held, below, top, keys ++ l.stakes, cache⟩
 
 /-- Every stake account that may be delegated (some more than once): those the snapshot lists and those
 transactions changed since. -/
@@ -324,14 +360,54 @@ def World.allStakeKeys (w : World) (m : Snapshot.Manifest) : ByteArray := Id.run
     keys := keys ++ l.stakes
   return keys ++ w.top.stakes
 
+/-- `a`, its data in an array of its own size if the one it is in has much more room (as one a program grew may):
+the cache counts the data's size (`AccountCache.costOf`), and must not hold more memory than that. -/
+def tight (a : Sbpf.Account) : IO Sbpf.Account := do
+  let room ← Sys.capacityOf a.data
+  if room > a.data.size.toUInt64 + 256 then
+    return { a with data := a.data.extract 0 a.data.size }
+  return a
+
+/-- `c` with what the store has now of the accounts `held` holds that are new since the save before or changed since
+(`World.save`, once they are written): `AccountCache` takes nothing else. Those held before that save and not changed
+since were put in then, and are only marked used, or put in again if the clock has let go of them (as the store
+has them still): else the cache would lose the accounts held longest, the most used, just when a save lets go of
+`held`. With the cache's check on, each is read from the store (`store`)
+and compared, and what it adds to the lattice hash, where that is known, is worked out again and compared; the run
+stops if they differ. -/
+def remember (store : World) (c0 : AccountCache.Cache) (held : Held) : IO AccountCache.Cache := do
+  let mut c := c0
+  let mut put : UInt64 := 0
+  for h : k in [0:held.accounts.size] do
+    let changed := if h2 : k < held.unsaved.size then held.unsaved[k]'h2 != 0 else false
+    if !(k >= held.kept || changed) && c.find (held.accounts[k]'h.upper).key != AccountCache.notFound then
+      c := c.touch (held.accounts[k]'h.upper).key
+    else
+      let a0 := held.accounts[k]'h.upper
+      -- (as the store reads it back: one with no lamports is no account)
+      let a ← if a0.lamports == 0 then pure (absent a0.key) else tight a0
+      let noted := held.hashAt k
+      let hash := if a.lamports != 0 && noted.size == 2048 then noted else ByteArray.empty
+      if c.check then
+        let s ← store.fromStore a.key
+        if !(s.key == a.key && AccountCache.same s a) then
+          fail s!"the account cache was to take {Base58.encode a.key} as {a.lamports} lamports, {a.data.size} bytes of data, where the store has {s.lamports} lamports, {s.data.size} bytes"
+        if hash.size == 2048 && hash != LtHash.contribution a.lamports a.data a.executable a.owner a.key then
+          fail s!"the account cache was to take {Base58.encode a.key} with a lattice hash that is not its own"
+      c := c.put a hash
+      put := put + 1
+  c.bump AccountCache.cPut put
+  (← c.trim).fitMemory
+
 /-- Writes every account that has changed since the last time to the first log, and holds nothing any more. -/
 def World.save (w : World) (slot : UInt64) : IO World := do
-  if h : w.overlays.size = 0 then
-    return w
+  -- (taken apart, so that the cache, changed below, is in `cache0` alone)
+  let ⟨shards, overlays0, held, below, top, keys, cache0⟩ := w
+  if h : overlays0.size = 0 then
+    return ⟨shards, overlays0, held, below, top, keys, cache0⟩
   else
-    let mut overlay := w.overlays[0]'(by omega)
+    let mut overlay := overlays0[0]'(by omega)
     let mut pending := ByteArray.emptyWithCapacity 4300000
-    let held := w.held
     for h2 : k in [0:held.accounts.size] do
       if h3 : k < held.unsaved.size then
         if held.unsaved[k] != 0 then
@@ -348,11 +424,20 @@ def World.save (w : World) (slot : UInt64) : IO World := do
             overlay ← overlay.flush pending
             pending := ByteArray.emptyWithCapacity 4300000
     overlay ← overlay.flush pending
+    -- (a log not written as it should be, or whose index could not grow, does not hold what was held: letting go of
+    -- `held` then would have later blocks read older accounts, from the store or the cache, so the run stops)
+    if overlay.failed then
+      fail s!"cannot save the state: the log of changes could not be written ({overlay.flushed} bytes long, {overlay.used} accounts in its index)"
+    let overlays := overlays0.set 0 overlay (by omega)
+    -- (the cache, which holds what the store holds, takes what the store now has of the accounts held; and is
+    -- turned off, were the save not to stop above, rather than hold what the store may not)
+    let cache ← if overlay.failed then pure AccountCache.off else if !cache0.on then pure cache0 else
+      remember ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩ cache0 held
     -- (what was held stays held, now as the log has it, while there is room)
     let next := if held.accounts.size < 1000000 && held.bytes < 2000000000 then
         { held with unsaved := Array.replicate held.unsaved.size 0, stakes := ByteArray.empty, kept := held.accounts.size }
       else Held.empty heldSlots
-    return ⟨w.shards, w.overlays.set 0 overlay (by omega), next, w.below, w.top, w.stakeKeys⟩
+    return ⟨shards, overlays, next, below, top, keys, cache⟩
 
 /-- The system calls a program file names that the machine does not provide (for diagnosis). -/
 def missingCalls (elf : ByteArray) (found0 : String) : String := Id.run do
@@ -2542,6 +2627,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let block := w.block
   let latest := c.latest
   let mut world : World := { base with below := c.layers, top := Held.empty 16384 }
+  -- (the reads of the store and of the account cache, counted from here: `AccountCache.Cache.line`)
+  base.cache.restart o.timing
   let mut machine := c.machine
   let mut manifest := c.manifest
   let mut leaderVotes := c.leaderVotes
@@ -3379,6 +3466,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let answer ← Sys.read fd 8
     bad := bad + (if answer.size == 8 then Wire.u64 answer 0 else 0xFFFFFFFF)
   us ← Phase.lap us Phase.checks
+  if o.timing then
+    IO.println s!"timing: slot {slot}: {← world.cache.line}"
   if o.timing && hearChecker.size != 0 then
     IO.println s!"timing: slot {slot}: waited {Phase.at_ us Phase.checks / 1000} ms for the signature checks"
   let took := (← Sys.monoMs) - started
@@ -3642,6 +3731,9 @@ def main : IO Unit := do
   let mut shadow : UInt64 := 0
   let mut transactions := ""
   let mut genesisFile := ""
+  -- the account cache's bound in bytes (`AccountCache`; none given: `AccountCache.defaultMost`), and its check
+  let mut cacheMost : UInt64 := 0xFFFFFFFFFFFFFFFF
+  let mut cacheCheck := false
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -3662,6 +3754,9 @@ def main : IO Unit := do
       i := i + 1
     else if a == "--resume" then
       resume := true
+      i := i + 1
+    else if a == "--account-cache-check" then
+      cacheCheck := true
       i := i + 1
     else if a == "--help" then
       IO.print usage
@@ -3714,6 +3809,13 @@ def main : IO Unit := do
         transactions := v
       else if a == "--genesis" then
         genesisFile := v
+      else if a == "--account-cache" then
+        match RunProgram.number v with
+        | some gb =>
+          if gb > 1048576 then
+            fail s!"--account-cache {v}: more GiB than any machine has"
+          cacheMost := gb * 1073741824
+        | none => fail s!"--account-cache takes a number of GiB, not {v}"
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
@@ -3898,7 +4000,17 @@ def main : IO Unit := do
     snapshotCache := cache
     let (keys, hashes) := StatusCache.size cache
     IO.println s!"status cache {keys} keys under {hashes} blockhashes, from the snapshot"
-  let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  let memTotal ← AccountCache.memTotal
+  let mut most ← if cacheMost == 0xFFFFFFFFFFFFFFFF then AccountCache.defaultMost else pure cacheMost
+  -- (one given that the machine cannot hold is refused; one over half its memory is cut to half)
+  if memTotal != 0 && most > memTotal then
+    fail s!"--account-cache {cacheMost / 1073741824}: the machine has only {memTotal / 1073741824} GiB"
+  if memTotal != 0 && most > memTotal / 2 then
+    IO.println s!"account cache: {most / 1073741824} GiB is more than half the machine's {memTotal / 1073741824} GiB: {memTotal / 2 / 1073741824} GiB at most"
+    most := memTotal / 2
+  let cache ← AccountCache.create most cacheCheck
+  IO.println s!"account cache {cache.most / 1048576} MB at most{if cacheCheck then ", every account found there checked against the store" else ""}"
+  let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, cache⟩
   -- (a snapshot taken while an epoch's stake rewards are being paid: what is still owed is not known here)
   if !resumed then
     let payout := Resume.payoutAtStart (← world.get Sbpf.epochRewardsSysvar).data

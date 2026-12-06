@@ -563,7 +563,7 @@ def main : IO Unit := do
   -- (the changes go to a log of their own, in OUT)
   Sys.mkdir s!"{out}/log"
   let log ← Accounts.Shard.create s!"{out}/log" 0 seed
-  let mut world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  let mut world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let featureSlots := Features.slots (← featureAccounts world) manifest.slot
   let regimes ← slotRegimes SlotTime.legacy world manifest
   manifest := { manifest with regimes := regimes }
