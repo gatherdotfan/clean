@@ -184,19 +184,18 @@ def mmapAnon (len : UInt64) : IO UInt64 := do
     panic 7 0
   return p
 
-def largeClass (sz : UInt64) : UInt64 := Id.run do
-  let mut c : UInt64 := 2048
-  while c < sz do
-    c := c <<< 1
-  return c
-
-def largeSlot (cls : UInt64) : UInt64 := Id.run do
-  let mut i : UInt64 := 65
-  let mut c : UInt64 := 2048
-  while c < cls do
-    c := c <<< 1
+/-- Which of the larger classes a request of `sz` bytes (rounded up to 16, more than 1 KiB) is in: `i` for
+the class of `2048 <<< i` bytes, the smallest that holds it, whose free list is at `largeSlot i`. -/
+def largeIndex (sz : UInt64) : UInt64 := Id.run do
+  -- (the number of bits in `(sz - 1) >>> 11`)
+  let mut v := (sz - 1) >>> 11
+  let mut i : UInt64 := 0
+  while v != 0 do
+    v := v >>> 1
     i := i + 1
-  return freeLists + i * 8
+  return i
+
+def largeSlot (i : UInt64) : UInt64 := freeLists + (65 + i) * 8
 
 /-- Carves `cls` bytes off the current chunk, starting a new chunk if needed (in an arena there is no
 other chunk: running out of it is running out of memory). -/
@@ -225,8 +224,9 @@ def allocSlow (size : UInt64) : IO UInt64 := do
   if sz > hugeThreshold && !arena then
     let p ← mmapAnon (((sz + 4095) &&& errorFloor) + 4096)
     return p + 40
-  let cls := largeClass sz
-  let slot := largeSlot cls
+  let i := largeIndex sz
+  let cls := 2048 <<< i
+  let slot := largeSlot i
   let head ← Mem.load64 slot
   if head != 0 then
     let next ← Mem.load64 head
@@ -259,7 +259,7 @@ def freeLarge (p size : UInt64) : IO Unit := do
   if sz > hugeThreshold && ((← Mem.load64 arenaMode) == 0 || p < start || p >= (← Mem.load64 heapEnd)) then
     let _ ← Sys.syscall 11 (p - 40) (((sz + 4095) &&& errorFloor) + 4096) 0 0 0 0
     return
-  let slot := largeSlot (largeClass sz)
+  let slot := largeSlot (largeIndex sz)
   let head ← Mem.load64 slot
   Mem.store64 p head
   Mem.store64 slot p
