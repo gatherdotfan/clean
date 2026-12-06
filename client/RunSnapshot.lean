@@ -717,6 +717,20 @@ def discard (load : String) : IO Unit := do
   Sys.unlink s!"{load}/status_cache.bin"
   removeDir load
 
+/-- Holds the store in `dir` for this process and the processes it starts, until they end; false if another
+holds it. Two loads or updates of one store at once would each go on from files the other is changing (an update
+from the store's state.json and the lengths of its logs), and one put back would cut the logs back to lengths
+read before the other's work. It is the directory that is held (`flock`), so nothing is left behind by a process
+that ends without letting go. With no directory there, true: there is no store in it to change, and what follows
+says so before writing there. -/
+def holdStore (dir : String) : IO Bool := do
+  -- (O_RDONLY | O_DIRECTORY)
+  let fd ← Sys.openFile dir 0x10000
+  if Sys.isErr fd then
+    return true
+  -- flock(fd, LOCK_EX | LOCK_NB); the descriptor stays open, as long as the process
+  return !(Sys.isErr (← Sys.syscall 73 fd 6 0 0 0 0))
+
 /-- Says what went wrong and stops; an update (`updating`) puts the store back first, and a full load beside a
 store (in `load`, not `dir`) removes what it wrote, leaving the store as it was. -/
 def failLoad (updating : Bool) (dir load : String) (logLengths : Array UInt64) (existing : ByteArray) (message : String) : IO Unit := do
@@ -967,6 +981,11 @@ def main : IO Unit := do
   if announced != "" then
     IO.println s!"announced    {announced}"
   -- ---- the store and the processes that fill it
+  if !peek then
+    if !incremental then
+      Sys.mkdir dir
+    if !(← holdStore dir) then
+      fail s!"another leansol snapshot is loading or updating the store in {dir}: wait for it to end"
   -- (a state.json that is there, empty or unreadable, is a store's all the same: only its absence, ENOENT, says
   -- there is none)
   let (markerWhy, existing) ← if peek then pure ((2 : UInt64), ByteArray.empty) else Sys.readFileOrWhy s!"{dir}/state.json" 65536

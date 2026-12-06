@@ -67,6 +67,8 @@ jobs:
         run: tests/snapshot_marker.sh
       - name: replay --follow goes on from a footer's bank hash offline, still saying the block differs, and is refused with --live
         run: tests/live_follow.sh
+      - name: one load or update of a store at a time, a second while one is under way refused
+        run: tests/snapshot_one_at_a_time.sh
       - name: account --data fails when it cannot write the file
         run: tests/account_data.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
