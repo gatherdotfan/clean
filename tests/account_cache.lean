@@ -18,6 +18,9 @@ are many), so that later blocks find them in the cache or the store. Every accou
 three worlds (a digest of all of them is compared), what each says an account adds to the lattice hash must be its
 own or not known, and the three logs of changes the saves wrote must be the same bytes.
 
+Then the accounts held across saves: a save marks them used, or puts them back (`RunReplay.remember`), so they
+stay while others come and go; without that, they would be let go first.
+
 Then memory: the default bound for what is available, and a cache letting go of what is missing below the floor
 (`AccountCache.Cache.fitTo`).
 
@@ -200,6 +203,29 @@ def history (w0 : World) (keys : Array ByteArray) : IO (World × ByteArray × Na
         w := { w with held := Held.empty 1024 }
   return (w, digest, wrong, known)
 
+/-- Rounds of a cache of `most` bytes: 40 accounts new to it put in each, the cache trimmed, as at saves; with
+`marked`, `remember` first, `held` holding `hot` unchanged since an earlier save. How many of `hot` are left. -/
+def heldRounds (w : World) (hot : Array Sbpf.Account) (marked : Bool) (most : UInt64) : IO Nat := do
+  let mut c ← AccountCache.create most false
+  let mut held := Held.empty 1024
+  for a in hot do
+    c := c.put a ByteArray.empty
+    held := held.keep a false ByteArray.empty
+  held := { held with kept := held.accounts.size }
+  let mut n := 0
+  for _ in [0:30] do
+    if marked then
+      c ← remember w c held
+    for _ in [0:40] do
+      n := n + 1
+      c := c.put (accountOf (address (1000 + n)) (n.toUInt64 * 104729 + 3)) ByteArray.empty
+    c ← c.trim
+  let mut left := 0
+  for a in hot do
+    if (c.get a.key).isSome then
+      left := left + 1
+  return left
+
 def memory : IO Unit := do
   let gib : UInt64 := 1073741824
   IO.println s!"the default bound: {AccountCache.defaultFor (150 * gib) / 1048576} MB with 150 GiB available, {AccountCache.defaultFor (14 * gib) / 1048576} MB with 14, {AccountCache.defaultFor (6 * gib)} with 6, {AccountCache.defaultFor (400 * gib) / gib} GiB with 400; the floor {AccountCache.floorOf (256 * gib) / gib} GiB of 256, {AccountCache.floorOf (16 * gib) / gib} of 16"
@@ -237,6 +263,14 @@ def main : IO Unit := do
   IO.println s!"accounts read: {if smallDigest == offDigest && bigDigest == offDigest then "the same with every cache" else "DIFFERENT"}; from the cache, each checked against the store: {← smallW.cache.counter AccountCache.cHits} with the small one, {← bigW.cache.counter AccountCache.cHits} with the large one, of {← bigW.cache.counter AccountCache.cLookups} not held"
   IO.println s!"lattice hashes: {if offWrong + smallWrong + bigWrong == 0 then "every one known is right" else s!"{offWrong + smallWrong + bigWrong} WRONG"}; {if bigKnown > offKnown then "the large cache knew more of them than none" else "THE CACHE KNEW NO MORE"}"
   IO.println s!"logs of changes: {if offLog.size > 0 && smallLog == offLog && bigLog == offLog then "the same bytes" else "DIFFERENT"}"
+  -- the accounts held across saves
+  let mut hot : Array Sbpf.Account := Array.emptyWithCapacity 10
+  for i in [0:10] do
+    hot := hot.push (accountOf (address (900 + i)) (i.toUInt64 * 17 + 2))
+  let hw ← world snap s!"{snap}-hot" AccountCache.off
+  let unmarked ← heldRounds hw hot false 80000
+  let marked ← heldRounds hw hot true 80000
+  IO.println s!"accounts held across saves: {marked} of 10 still cached after 30 saves of 40 others, kept by each save; {if unmarked < 10 then "fewer" else "AS MANY"} unmarked"
   memory
   -- a save whose log cannot be written: it stops, rather than let go of what it held and read the cache's older account
   let stale ← Sys.fork

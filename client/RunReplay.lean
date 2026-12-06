@@ -366,14 +366,19 @@ def tight (a : Sbpf.Account) : IO Sbpf.Account := do
 
 /-- `c` with what the store has now of the accounts `held` holds that are new since the save before or changed since
 (`World.save`, once they are written): `AccountCache` takes nothing else. Those held before that save and not changed
-since were put in then. With the cache's check on, each is read from the store (`store`) and compared, and what it adds
-to the lattice hash, where that is known, is worked out again and compared; the run stops if they differ. -/
+since were put in then, and are only marked used, or put in again if the clock has let go of them (as the store
+has them still): else the cache would lose the accounts held longest, the most used, just when a save lets go of
+`held`. With the cache's check on, each is read from the store (`store`)
+and compared, and what it adds to the lattice hash, where that is known, is worked out again and compared; the run
+stops if they differ. -/
 def remember (store : World) (c0 : AccountCache.Cache) (held : Held) : IO AccountCache.Cache := do
   let mut c := c0
   let mut put : UInt64 := 0
   for h : k in [0:held.accounts.size] do
     let changed := if h2 : k < held.unsaved.size then held.unsaved[k]'h2 != 0 else false
-    if k >= held.kept || changed then
+    if !(k >= held.kept || changed) && c.find (held.accounts[k]'h.upper).key != AccountCache.notFound then
+      c := c.touch (held.accounts[k]'h.upper).key
+    else
       let a0 := held.accounts[k]'h.upper
       -- (as the store reads it back: one with no lamports is no account)
       let a ← if a0.lamports == 0 then pure (absent a0.key) else tight a0

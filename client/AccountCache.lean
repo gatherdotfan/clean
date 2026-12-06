@@ -19,8 +19,9 @@ Entries lie in arrays by position (the account, what it adds to the lattice hash
 by address through 4096 tables, each open-addressed as `RunReplay.heldAt`'s: a slot holds 32 bits of the address
 above the position + 1. A table grows alone, so a cache of hundreds of millions of accounts never rehashes them all at
 once. What is let go is chosen as a clock does: a hand goes round the positions; one marked used since it last passed
-is spared and its mark cleared, one not is let go. An account is marked used when it is put in again, at a save,
-which it is whenever a block read or changed it since the save before.
+is spared and its mark cleared, one not is let go. An account is marked used at each save where blocks hold it: put
+in again if a block read it from the store or changed it since the save before, else (held since an earlier save,
+unchanged) only marked (`RunReplay.remember`).
 
 The bound is the bytes counted, which the memory the machine has left can lower for a while: at each save, with less
 available than a floor (`floorOf`), the cache lets go of as much as is missing (`Cache.fitMemory`).
@@ -258,6 +259,15 @@ def Cache.trimTo (c0 : Cache) (most : UInt64) : IO Cache := do
 
 /-- Lets go of entries, by the clock, until the bytes are within the bound. -/
 def Cache.trim (c : Cache) : IO Cache := c.trimTo c.most
+
+/-- Marks the account at `key` used, if it is here (so that the clock spares it once more). -/
+def Cache.touch (c : Cache) (key : ByteArray) : Cache := Id.run do
+  if c.most == 0 then
+    return c
+  let at_ := c.find key
+  let ⟨parts, accounts, hashes, marks, free, bytes, most, hand, count, stats, check⟩ := c
+  return ⟨parts, accounts, hashes, (if h : at_ < marks.size then marks.set at_ 2 h else marks), free, bytes, most, hand, count,
+    stats, check⟩
 
 /-- `c` with the account `a` as the store has it now, and what it adds to the lattice hash (2048 bytes, or empty if
 not known), marked used; what was here for its address is replaced. Not trimmed (`trim`). -/
