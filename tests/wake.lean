@@ -8,7 +8,8 @@ here two processes play ping-pong over two rings, the child waiting as a worker 
 - looking for 200 us, pinged every 50 us (it is still looking when the next comes);
 - looking for 200 us, pinged every 1000 us (it has gone to sleep by then).
 
-Every ping must be answered, in order, in each way: the wake-up handshake loses none. With `--time` (not in
+Every ping must be answered, in order, within half a second, in each way: the wake-up handshake loses none. (The
+child sleeps up to a minute at a time, so a wake-up lost would leave a ping unanswered that long.) With `--time` (not in
 the suite: timings are for a quiet machine, `taskset` to two cores) it also says, for each way, the round
 trip and what the push of the ping cost the parent (a `FUTEX_WAKE` when the child sleeps), p50/p99/most in
 microseconds, and how long the default 2,000,000 looks at an empty ring take.
@@ -18,7 +19,7 @@ microseconds, and how long the default 2,000,000 looks at an empty ring take.
 /-- The child: answers each ping with a pong of the same tag, until tag 0. -/
 def child (ping pong : Ipc.Ring) (spinUs : UInt64) : IO Unit := do
   repeat
-    match ← ping.waitPop spinUs 1000 with
+    match ← ping.waitPop spinUs 60000 with
     | none => pure ()
     | some m =>
       let _ ← pong.push m.tag m.data
@@ -77,7 +78,7 @@ def trial (name : String) (spinUs gapUs : UInt64) (rounds : Nat) (timed : Bool) 
     let t1 ← Sys.nowUs
     let mut got : Option Ipc.Msg := none
     let mut waited : UInt64 := 0
-    while got.isNone && waited < 5000000 do
+    while got.isNone && waited < 500000 do
       got ← pong.pop
       if got.isNone then
         Mem.pause

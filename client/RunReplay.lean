@@ -3362,7 +3362,11 @@ def main : IO Unit := do
       else if a == "--workers" then
         workerCount := (RunBlock.number v).toNat
       else if a == "--worker-spin-us" then
-        workerSpinUs := min (RunBlock.number v) 60000000
+        match RunProgram.number v with
+        | some us => workerSpinUs := min us 60000000
+        | none =>
+          fail s!"--worker-spin-us takes a number of microseconds, not {v}"
+          return
       else if a == "--dispatch" then
         match RunProgram.number v with
         | some n =>
