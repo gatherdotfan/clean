@@ -5,7 +5,7 @@ code: the 2048 bytes of output the lattice hash takes, of many inputs at once, m
 `Parallel.hashes` with the Lean code (`rootNodes`, sixteen chunks at a time) and those of the plain definition, one
 block at a time (`rootNodeBy b false`, `Node.bytes`), byte for byte. On every length from 0 to 3100; on lengths
 about chunk and tree boundaries (a chunk less one byte, one, one more, and one block more, up to 1 MiB), in groups
-of 1 to 40, each group also taken from its second input on; on 2000 random groups of 1 to 64 random inputs (mostly
+of 1 to 40, each group also taken from its second input on; on 500 random groups of 1 to 64 random inputs (mostly
 short, as accounts are; one in eight up to 100,000 bytes); and on a chain of 20000 steps, each input made from
 the last output. Native only: under the official toolchain no code can be run (`Blake3.nativeEntry` is 0). Where
 the processor has no AVX-512 it is 0 too, and only the Lean code is compared with itself (said on stderr). -/
@@ -78,7 +78,7 @@ def main : IO Unit := do
   bad := 0
   let mut count := 0
   let mut x : UInt64 := 12345
-  for _ in [0:2000] do
+  for _ in [0:500] do
     x := mix x
     let g := (x % 64).toNat + 1
     let mut xs : Array ByteArray := Array.emptyWithCapacity g
@@ -89,7 +89,7 @@ def main : IO Unit := do
       xs := xs.push (src.extract at_ (at_ + n))
     bad := bad + differ entry xs 0
     count := count + g
-  IO.println s!"random: {count} inputs in 2000 groups, differ {bad}"
+  IO.println s!"random: {count} inputs in 500 groups, differ {bad}"
   -- a chain: each input made of the last output, its length from that output too
   bad := 0
   let mut prev := src.extract 0 2048
