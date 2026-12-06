@@ -19,6 +19,10 @@ check() {
   for mode in "" --one-process; do
     $B snapshot $mode "$@" --nodes 127.0.0.1:9 > $W/out.txt 2>&1
     code=$?
+    if [ -n "${check_version_order:-}" ] && grep -q '^slot .* · block height ' "$W/out.txt"; then
+      echo "FAIL  $check_version_order (${mode:-default}) reported a manifest before its version was known"
+      fail=$((fail + 1))
+    fi
     if [ $code -eq "$want" ] && grep -qE -- "$pattern" $W/out.txt; then
       pass=$((pass + 1))
     else
@@ -78,16 +82,9 @@ check "a tar with no manifest, loaded" 1 "^result       INVALID: the manifest re
 # the archive of slot 444 with its version file taken out, nothing else changed: the format it is in is not
 # known, and Agave loads no archive without one (it was peeked at, and loaded, verified and stored)
 NOVERSION=tests/snapshots/no-version/snapshot-444-CFJEVKJdfZAFvBh57ZeCE3KD8LvuWbL753ScyFwGvvio.tar.zst
-check "an archive with no version file" 1 "^result       FAILED: the archive has no version file" --file $NOVERSION --peek
-check "an archive with no version file, loaded" 1 "^result       FAILED: the archive has no version file" \
+check_version_order=peek check "an archive with no version file" 1 "^result       FAILED: the archive has no version file" --file $NOVERSION --peek
+check_version_order=load check "an archive with no version file, loaded" 1 "^result       FAILED: the archive has no version file" \
   --file $NOVERSION --accounts $W/store --workers 2 --replace
-
-if grep -q '^slot .* · block height ' "$W/out.txt"; then
-  echo "FAIL  a manifest was reported before its version was known"
-  fail=$((fail + 1))
-else
-  pass=$((pass + 1))
-fi
 
 # The slot-444 fixture without a version still has its original manifest and accounts. Append
 # just its version member at the end, preserving the manifest, archive name and snapshot hash.
