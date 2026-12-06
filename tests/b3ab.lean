@@ -49,7 +49,7 @@ def synthetic : IO Unit := do
   let mut lens : Array Nat := #[]
   for n in [0:3101] do
     lens := lens.push n
-  for m in [4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024] do
+  for m in (#[4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024] : Array Nat) do
     lens := (((lens.push (1024 * m - 1)).push (1024 * m)).push (1024 * m + 1)).push (1024 * m + 64)
   let mut bad := 0
   let mut done := 0
