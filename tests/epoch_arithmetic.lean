@@ -10,6 +10,11 @@ import Solana.Epoch
   (any words; numerator below 2^96 with divisors below 2^64, as the rewards' are; a divisor just below 2^64;
   a numerator just below the divisor times 2^64), and the rewards' own: points of a stake over its validator's,
   and the staker's share of them by commission.
+* `SipHash.hash13Of64` and `Epoch.partitionAt` (the 64 bytes hashed in place) against `hash13` and `partition` of
+  the bytes put together: 2,000 pseudo-random blockhashes and addresses, at every offset 0 to 7 in a larger array,
+  over 1 to 43,200 blocks; and an address that does not lie whole in the array (`partitionAt` hashes it as
+  `partition` does), and a seed that is not 32 bytes.
+
 Each prints how many differ (0) and a checksum of the results. -/
 
 /-- SplitMix64: the next state and its output. -/
@@ -32,6 +37,15 @@ def slow (a b c d : UInt64) : UInt64 :=
 def check (acc : Nat × UInt64) (a b c d : UInt64) : Nat × UInt64 :=
   let q := Alpenglow.ratio a b c d
   ((if q == slow a b c d then acc.1 else acc.1 + 1), acc.2 * 31 + q)
+
+def bytesOf (s0 : UInt64) (n : Nat) : UInt64 × ByteArray := Id.run do
+  let mut s := s0
+  let mut b := ByteArray.emptyWithCapacity n
+  for _ in [0:n] do
+    let (s1, r) := mix s
+    s := s1
+    b := b.push r.toUInt8
+  return (s, b)
 
 def main : IO Unit := do
   -- ---- the edge values, every quadruple
@@ -79,3 +93,23 @@ def main : IO Unit := do
     acc := check acc earned stake total 1
     acc := check acc points (10000 - bps) 10000 1
   IO.println s!"ratio, 5000 rewards' points and stakers' shares: {acc.1} differ; checksum {acc.2}"
+  -- ---- SipHash of 64 bytes in place, and the block each reward falls to
+  let mut differ := 0
+  let mut sum : UInt64 := 0
+  for k in [0:2000] do
+    let (s1, seed) := bytesOf s 32
+    let (s2, inner) := bytesOf s1 48
+    let (s3, r) := mix s2
+    s := s3
+    let off := k % 8
+    let key := inner.extract off (off + 32)
+    let blocks := r % 43200 + 1
+    let h := SipHash.hash13Of64 0 0 seed 0 inner off
+    let p := Epoch.partitionAt seed inner off blocks
+    if h != SipHash.hash13 0 0 (seed ++ key) || p != Epoch.partition seed key blocks then
+      differ := differ + 1
+    sum := sum * 31 + h + p
+  IO.println s!"siphash of 64 bytes in place, and the block: 2000 pseudo-random, {differ} differ; checksum {sum}"
+  let (_, seed) := bytesOf 1 32
+  let (_, short) := bytesOf 2 40
+  IO.println s!"an address cut short: {Epoch.partitionAt seed short 20 586 == Epoch.partition seed (short.extract 20 52) 586}; a seed of 31 bytes: {Epoch.partitionAt (seed.extract 0 31) short 0 586 == Epoch.partition (seed.extract 0 31) (short.extract 0 32) 586}"

@@ -189,6 +189,12 @@ the one after the epoch's first, whose parent's blockhash is `seed`. -/
 def partition (seed key : ByteArray) (partitions : UInt64) : UInt64 :=
   Fast.mulHi partitions (SipHash.hash13 0 0 (seed ++ key))
 
+/-- `partition seed (rows.extract at_ (at_ + 32)) partitions`, the address read in place (`SipHash.hash13Of64`)
+when the seed is a blockhash's 32 bytes and the address lies whole in `rows`; else as `partition`. -/
+def partitionAt (seed rows : ByteArray) (at_ : Nat) (partitions : UInt64) : UInt64 :=
+  if seed.size == 32 && at_ + 32 <= rows.size then Fast.mulHi partitions (SipHash.hash13Of64 0 0 seed 0 rows at_)
+  else partition seed (rows.extract at_ (at_ + 32)) partitions
+
 -- ------------------------------------------------------------------- budget
 
 /-- The years between two slots, as a double, under the regimes `rs` (`SlotTime`). -/
