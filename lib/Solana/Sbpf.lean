@@ -147,6 +147,12 @@ reaches: 0 if it begins past it. -/
 @[inline] def stackReach (idx len : Nat) : Nat :=
   if idx < stackBytes then (if len < stackBytes then idx + len else stackBytes) else 0
 
+/-- Whether this machine dispatches the address to a runtime builtin. -/
+def Machine.isBuiltin (m : Machine) (programId : ByteArray) : Bool :=
+  programId == systemProgram || programId == computeBudgetProgram || programId == loaderId || programId == loaderV1
+    || programId == loaderV2 || programId == voteProgram || programId == zkProofProgram
+    || (programId == Features.zkTokenProgram && Features.has m.features Features.zkToken)
+
 mutual
 
 /-- One program calling another (`sol_invoke_signed_c`, or `sol_invoke_signed_rust`
@@ -267,9 +273,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
   -- (`process_executable_chain`, program-runtime/src/invoke_context.rs:644-645 in 4.4.1). What a called
   -- program leaves stays for its caller to read.
   let st0 := { st0 with trace := st0.trace.push ⟨depth, programId, metas, data, 0⟩, returnData := programId }
-  if programId == systemProgram || programId == computeBudgetProgram || programId == loaderId || programId == loaderV1
-      || programId == loaderV2 || programId == voteProgram || programId == zkProofProgram
-      || (programId == Features.zkTokenProgram && Features.has m.features Features.zkToken) then
+  if m.isBuiltin programId then
     -- built into the runtime. The compute budget program's work is done before the transaction runs, and the
     -- two older loaders no longer accept instructions.
     let after := if programId == systemProgram then systemInstruction m st0 metas data

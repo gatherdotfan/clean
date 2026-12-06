@@ -143,6 +143,11 @@ def main : IO Unit := do
         fail s!"unknown option {a}"
       i := i + 2
 
+  let programId := address programName ByteArray.empty
+  let base := Sbpf.Machine.create ⟨slot, 0, 0, 0, 0⟩ budget
+  if programId.size != 32 || base.isBuiltin programId then
+    fail s!"--program-id {programName} must name an address available for the supplied program"
+    return
   let elf ← Sys.readFile path 0x1000000
   if elf.size == 0 then
     fail s!"cannot read {path}"
@@ -151,8 +156,7 @@ def main : IO Unit := do
   if program.error != "" then
     fail s!"{path}: {program.error}"
   let count := program.count
-  let programId := address programName ByteArray.empty
-  let mut machine := (Sbpf.Machine.create ⟨slot, 0, 0, 0, 0⟩ budget).add programId program
+  let mut machine := base.add programId program
   for spec in others do
     let f := split spec 61
     if f.size != 2 then
