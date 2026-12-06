@@ -57,6 +57,23 @@ def streamedProgram : IO Unit := do
   Sys.close rd
   IO.println s!"after EAGAIN: readFrom kept the prefix: {prefix == first}, readAllFrom errno {why}, {discarded.size} bytes"
 
+/-- The runtime reports fatal file errors to stderr and exits, so observe it from the parent. -/
+def runtimeReadError (path : String) : IO Unit := do
+  let (rd, wr) ← Sys.pipe
+  let pid ← Sys.fork
+  if pid == 0 then
+    Sys.close rd
+    let _ ← Sys.syscall 33 wr 2 0 0 0 0
+    Sys.close wr
+    let _ ← IO.FS.readBinFile path
+    Sys.exit 0
+  Sys.close wr
+  let (_, status) ← Sys.waitChild
+  let message ← Sys.read rd 512
+  Sys.close rd
+  let expected := s!"cannot read file: {path}\n"
+  IO.println s!"runtime read of directory: exit {status / 256}, path diagnosed: {message == expected.toUTF8}"
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
@@ -88,6 +105,9 @@ def main : IO Unit := do
   let f ← Sys.readFile path 64
   let (why, g) ← Sys.readFileOrWhy path 64
   IO.println s!"an empty file: readFile {f.size} bytes; readFileOrWhy errno {why}, {g.size} bytes"
+  let empty ← IO.FS.readBinFile path
+  IO.println s!"runtime read of empty file: {empty.size} bytes"
+  runtimeReadError dir
   Sys.unlink path
   let (why, g) ← Sys.readFileOrWhy path 64
   IO.println s!"no file: readFile {(← Sys.readFile path 64).size} bytes; readFileOrWhy errno {why}, {g.size} bytes"

@@ -13,5 +13,7 @@ readFrom, room 7, 128 MiB allowed: 100000 bytes, the file's first: true
 readFrom, room 7, 50000 allowed: 50000 bytes, the file's first: true
 readFrom, room 100000, 100001 allowed: 100000 bytes, the file's first: true
 an empty file: readFile 0 bytes; readFileOrWhy errno 0, 0 bytes
+runtime read of empty file: 0 bytes
+runtime read of directory: exit 1, path diagnosed: true
 no file: readFile 0 bytes; readFileOrWhy errno 2, 0 bytes
 /proc/self/status: readFile starts "Name:": true; readFileOrWhy errno 0, starts "Name:": true
