@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Prints the machine code of functions in an x86-64 ELF object as C arrays, for gen.c.
 
-  clang -target x86_64-linux-gnu -march=x86-64 -O2 -mno-red-zone -mgeneral-regs-only -fcf-protection=none \
-    -fno-stack-protector -fno-asynchronous-unwind-tables -c leanc/code/field6.c -o field6.o
+  python3 leanc/code/field6.py > field6.s
+  clang -target x86_64-linux-gnu -c field6.s -o field6.o
   python3 leanc/code/blob.py field6.o mul_mont6 add_mod6 sub_mod6
 
 Each function must be whole in itself: the object may have no relocations against its code (no calls out,

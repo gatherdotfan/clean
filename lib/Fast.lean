@@ -517,7 +517,7 @@ def lane32 {n : Nat} (f : Vector UInt8 n) (o : Nat) (v : UInt64) (_h : o + 4 ≤
 /-! Numbers of six 64-bit words, least significant first, modulo `m` (odd, below 2³⁸⁴), as BLS12-381 keeps
 them (lib/Crypto/Bls12381.lean). `leanc` puts a few hundred bytes of machine code in the place of each of the
 three, with what they give made the same for every input, those the Lean lets wrap around included
-(leanc/code/field6.c is its source). A carry out of an addition is seen by the sum being smaller than what
+(leanc/code/field6.py writes its source). A carry out of an addition is seen by the sum being smaller than what
 was added, a borrow by the difference being larger. -/
 
 namespace Ref
