@@ -37,8 +37,10 @@
 1. **Shadow first.** Run `leansol vote --shadow --identity ... --vote-account ... --state ...` next to
    the executor, which is started with `--votes 8005`. It decides and records everything but sends
    nothing. Compare what it would vote with what became final, as the README's 1,700-block run did.
-2. **Then vote**: the same command without `--shadow`, as in
-   [`deploy/leansol-vote.service`](../leansol-vote.service). Watch for votes that land in blocks, the
+   The supplied systemd unit also starts in shadow mode. [Service unit](../leansol-vote.service)
+2. **Then vote.** Once the testnet vote account has active stake, remove `--shadow` from the command.
+   For systemd, remove it from `ExecStart`, reload the unit, and restart the service.
+   Watch for votes that land in blocks, the
    vote account's credits (`solana vote-account ADDR --url testnet`), and no NOT_ADMITTED once the
    stake is active.
 
