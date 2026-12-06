@@ -676,6 +676,11 @@ def readShare (world : World) (keys : ByteArray) (share : Nat) : IO Unit := do
       let _ ← world.peek (Epoch.delegation a.data).voter
     k := k + readers
 
+/-- Whether this process's parent is still `parent`. A process that `dieWithParent` makes end with its parent
+asks this right after: one whose parent ended before it asked was never to be told, and must end itself. -/
+def parentIs (parent : UInt64) : IO Bool := do
+  return (← Sys.syscall 110 0 0 0 0 0 0) == parent
+
 /-- Starts `readers` processes that read the stake accounts at `keys`, and the validator each is delegated to,
 as `turn` is about to, each every `readers`-th of them in the same order: so that many reads of the store are in
 flight at once, ahead of `turn`'s, which then finds what it reads in memory. On mainnet most of the 1.3 million
@@ -686,18 +691,25 @@ priority, so that `turn` loses no core to them when what they read is in memory 
 
 This process starts one, which starts the others: a fork copies the page tables of all the memory this one
 holds (a second's work for 32 of a node's 3.5 GB), and `turn` waits for one alone. Returns it (none if it could
-not be started: `turn` then reads what they would have); the others end with it. -/
+not be started: `turn` then reads what they would have); the others end with it, also one started just as it
+was being stopped (`parentIs`). -/
 def readAhead (world : World) (keys : ByteArray) : IO (Array UInt64) := do
   if keys.size / 32 < 4096 then
     return #[]
+  let me ← Sys.getpid
   let pid ← Sys.fork
   if pid == 0 then
     Sys.dieWithParent
+    if !(← parentIs me) then
+      Sys.exit 0
     -- (setpriority(PRIO_PROCESS, 0, 19): the others inherit it)
     let _ ← Sys.syscall 141 0 0 19 0 0 0
+    let first ← Sys.getpid
     for share in [1:readers] do
       if (← Sys.fork) == 0 then
         Sys.dieWithParent
+        if !(← parentIs first) then
+          Sys.exit 0
         readShare world keys share
         Sys.exit 0
     readShare world keys 0
