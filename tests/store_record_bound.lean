@@ -98,7 +98,7 @@ def main : IO Unit := do
     let s ← Accounts.Shard.openRead dir 0 7
     let peak ← statusKb "VmHWM:"
     let w : World := ⟨#[s], Array.emptyWithCapacity 0, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024,
-      ByteArray.empty, AccountCache.off⟩
+      ByteArray.empty, AccountCache.off, Held.empty 1⟩
     for i in [0:5] do
       let key := address i
       let (_, loc) ← s.locate ByteArray.empty key 0

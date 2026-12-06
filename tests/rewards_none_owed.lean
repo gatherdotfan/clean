@@ -12,7 +12,7 @@ each, and only the second ends it. -/
 open RunReplay
 
 def world0 : World := ⟨Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Held.empty 1024, Array.emptyWithCapacity 0,
-  Held.empty 1024, ByteArray.empty, AccountCache.off⟩
+  Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩
 
 def u64s (xs : Array UInt64) : ByteArray := Id.run do
   let mut b := ByteArray.emptyWithCapacity (8 * xs.size)
