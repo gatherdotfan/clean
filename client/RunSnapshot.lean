@@ -684,17 +684,24 @@ def manifestWrong (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) 
   return ""
 
 /-- An update that fails puts the store back: each log cut back to its old length (the old index points into no
-more of it), the new files dropped, and state.json as it was. -/
+more of it), the new files dropped, and state.json as it was. A log that cannot be opened or cut back is not
+as it was, nor then is the store: state.json is not written back, and the store is no store. -/
 def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : IO Unit := do
+  let mut lost := ""
   for h : id in [0:logLengths.size] do
     let fd ← Sys.openFile (Accounts.Shard.path dir "accounts" id) 2
-    if !(Sys.isErr fd) then
-      Sys.truncate fd (logLengths[id]'h.upper)
+    if Sys.isErr fd then
+      lost := if lost == "" then toString id else s!"{lost}, {id}"
+    else
+      if !(← Sys.cutTo fd (logLengths[id]'h.upper)) then
+        lost := if lost == "" then toString id else s!"{lost}, {id}"
       Sys.close fd
     Sys.unlink (newIndex dir id)
   Sys.unlink s!"{dir}/manifest.new"
   Sys.unlink s!"{dir}/status_cache.new"
-  if (← Sys.writeFileAtomic s!"{dir}/state.json" existing) then
+  if lost != "" then
+    IO.println s!"store        {dir}: cannot cut the log of shard {lost} back: load the full snapshot again"
+  else if (← Sys.writeFileAtomic s!"{dir}/state.json" existing) then
     IO.println s!"store        {dir} is back as it was"
   else
     IO.println s!"store        {dir}: cannot write state.json back: load the full snapshot again"

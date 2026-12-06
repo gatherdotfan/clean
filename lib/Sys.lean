@@ -974,9 +974,13 @@ of the disk's): what was written then cannot be counted on, even if it reads bac
 def sync (fd : UInt64) : IO Bool := do
   return !(isErr (← syscall 74 fd 0 0 0 0 0))
 
+/-- Cuts a file to `length` bytes; false if the kernel refuses. -/
+def cutTo (fd length : UInt64) : IO Bool := do
+  return !(isErr (← syscall 77 fd length 0 0 0 0))
+
 /-- Cuts a file to `length` bytes. -/
 def truncate (fd length : UInt64) : IO Unit := do
-  let _ ← syscall 77 fd length 0 0 0 0
+  let _ ← cutTo fd length
   pure ()
 
 /-- The unit statfs counts blocks in: the fragment size `f_frsize`, or `f_bsize` where the filesystem
