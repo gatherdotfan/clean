@@ -89,5 +89,21 @@ else
   pass=$((pass + 1))
 fi
 
+# The slot-444 fixture without a version still has its original manifest and accounts. Append
+# just its version member at the end, preserving the manifest, archive name and snapshot hash.
+LATE=$W/${NOVERSION##*/}
+zstd -qdf "$NOVERSION" -o "$W/late-version.tar" || exit 1
+python3 - "$W/late-version.tar" <<'PYTHON' || exit 1
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], 'a', format=tarfile.USTAR_FORMAT) as archive:
+    version = tarfile.TarInfo('version')
+    version.size = 5
+    archive.addfile(version, io.BytesIO(b'1.2.0'))
+PYTHON
+zstd -qf "$W/late-version.tar" -o "$LATE" || exit 1
+check "version after the manifest, peek" 0 "^result       manifest read" --file "$LATE" --peek
+check "version after the manifest, full load" 0 "^result       verified and stored" \
+  --file "$LATE" --accounts "$W/store" --workers 2 --replace
+
 echo "snapshot_peek: $pass passed, $fail failed"
 [ $fail -eq 0 ]
