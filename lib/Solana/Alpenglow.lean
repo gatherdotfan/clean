@@ -305,7 +305,19 @@ def notVoteState : VoteState := ⟨false, ByteArray.empty, ByteArray.empty, fals
 /-- Authorised voters (a count, then epoch and key, 40 bytes each) as Agave holds them, in a map by epoch:
 in order of epoch, and of two for one epoch the later. (Read back from an account, they come out so.) -/
 def byEpoch (voters : ByteArray) : ByteArray := Id.run do
-  let count := min (Wire.u64 voters 0).toNat ((voters.size - min voters.size 8) / 40)
+  let declared := Wire.u64 voters 0
+  let count := min declared.toNat ((voters.size - min voters.size 8) / 40)
+  -- A serialized BTreeMap already has strictly increasing epochs. Reuse its packed bytes.
+  if declared == count.toUInt64 && voters.size == 8 + 40 * count then
+    let mut previous := Wire.u64 voters 8
+    let mut ordered := true
+    for k in [1:count] do
+      let epoch := Wire.u64 voters (8 + 40 * k)
+      if epoch <= previous then
+        ordered := false
+        break
+      previous := epoch
+    if ordered then return voters
   let mut entries : Array ByteArray := Array.emptyWithCapacity count
   for k in [0:count] do
     let e := voters.extract (8 + 40 * k) (48 + 40 * k)
@@ -414,11 +426,13 @@ def voterAt (voters : ByteArray) (epoch : UInt64) : ByteArray := Id.run do
   -- (an entry past the end would read as epoch 0 and no key)
   if count > voters.size then
     return ByteArray.empty
-  let mut found := ByteArray.empty
+  let mut found := voters.size
   for k in [0:count] do
-    if Wire.u64 voters (8 + 40 * k) <= epoch then
-      found := voters.extract (8 + 40 * k) (48 + 40 * k)
-  return found
+    let at_ := 8 + 40 * k
+    if Wire.u64 voters at_ <= epoch then
+      found := at_
+  if found >= voters.size then return ByteArray.empty
+  return voters.extract found (found + 40)
 
 /-- The list with the entries before epoch `low` dropped and, if `key` is one, `key` entered at `epoch`. -/
 def votersWith (voters : ByteArray) (low epoch : UInt64) (key : ByteArray) : ByteArray := Id.run do
