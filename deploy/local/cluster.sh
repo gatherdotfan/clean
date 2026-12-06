@@ -184,7 +184,14 @@ cmd_transfer() {
 
 cmd_status() {
   local rpc='{"jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"finalized"}]}'
-  say "agave finalized slot: $(in_ns curl -s -H 'content-type: application/json' -d "$rpc" http://127.0.0.1:$RPC | grep -oE '"result":[0-9]+' | cut -d: -f2)"
+  local slot status=0
+  if slot=$(in_ns curl -fsS -H 'content-type: application/json' -d "$rpc" http://127.0.0.1:$RPC |
+      grep -oE '"result"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$'); then
+    say "agave finalized slot: $slot"
+  else
+    say "cannot read the finalized slot from Agave" >&2
+    status=1
+  fi
   [ -f "$DATA/run/node.log" ] && say "node: $(tail -1 "$DATA/run/node.log" | cut -c1-220)"
   if [ -f "$DATA/run/replay.log" ]; then
     # (live, it says each block's hash only when it differs; the summary lines count the ones that match)
@@ -192,6 +199,7 @@ cmd_status() {
     say "replay: $(grep -cE '\(differs\)|differs from' "$DATA/run/replay.log") bank hashes differed; $(grep -cE '^slot [0-9]+: led' "$DATA/run/replay.log") blocks led"
   fi
   [ -f "$DATA/run/vote.log" ] && say "vote: $(grep -E '^root' "$DATA/run/vote.log" | tail -1 | cut -c1-300)"
+  return "$status"
 }
 
 cmd_stop() {  # TERM, to each one's process group: none handles INT, and a script's background jobs ignore it
