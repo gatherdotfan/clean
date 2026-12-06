@@ -3847,6 +3847,7 @@ structure ReplayOptions where
   interpret : Bool
   checkers : Nat
   certsAside : Bool
+  blockWatch : Bool
   workerCount : Nat
   workerSpinUs : UInt64
   identityFile : String
@@ -4021,12 +4022,22 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
-    interpret := interpret, checkers := checkers, certsAside := certsAside,
+    interpret := interpret, checkers := checkers, certsAside := certsAside, blockWatch := blockWatch,
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost }
   return some replay
 
+/-- The wait between passes when there is nothing to do: up to 20 ms, or until the answer about a certificate
+comes, if one was asked for (`Prover.State.wait`). With --block-watch, or until a block's file arrives if no
+answer is to come; if one is, it is waited for 5 ms at a time, so that a file that arrives meanwhile waits less. -/
+def idle (watch : BlockWatch.State) (prover : Prover.State) : IO Prover.State := do
+  if watch.on && !(prover.on && prover.out) then
+    watch.wait 20
+    return prover
+  prover.wait (if watch.on then 5 else 20)
+
+set_option maxHeartbeats 400000 in
 /-- Open the state and execute the requested blocks with the parsed replay flags. -/
 def run (opts : ReplayOptions) : IO Unit := do
   let live := opts.block.live
@@ -4131,7 +4142,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       fail "cannot start a process to check certificates"
   -- ---- with --live --block-watch: the blocks directory watched (`BlockWatch`)
   let mut watch := BlockWatch.off
-  if live && blockWatch then
+  if live && opts.blockWatch then
     watch ← BlockWatch.start blocksDir
     if !watch.on then
       IO.println s!"cannot watch {blocksDir}: its blocks are looked for as without --block-watch"
@@ -4626,18 +4637,8 @@ def run (opts : ReplayOptions) : IO Unit := do
       -- what has arrived in the directory since
       phases ← Phase.lap phases Phase.loop
       -- (the next 256 slots' files; with --block-watch, those named as arrived since, and all once a second)
-      watch ← watch.take final.slot
-      let lookAt ← Sys.monoMs
-      let every := watch.all lookAt
-      let mut looks : Array UInt64 := Array.emptyWithCapacity (if every then 256 else 0)
-      if every then
-        watch := watch.lookedFor lookAt final.slot 256
-        for s in [1:257] do
-          looks := looks.push (final.slot + s.toUInt64)
-      else
-        let (rest, due) := watch.due final.slot 256
-        watch := rest
-        looks := due
+      let (watched, looks, every) ← watch.next final.slot 256
+      watch := watched
       for sl in looks do
         if waitingAt waiting sl == Sbpf.notFound then
           let w ← savedBlock blocksDir sl
@@ -4645,9 +4646,7 @@ def run (opts : ReplayOptions) : IO Unit := do
             waiting := waiting.push w
             -- (with --timing: how long after its file was written it was found, and how)
             if timing then
-              let written ← Sys.writtenMs s!"{blocksDir}/{sl}.block"
-              let nowWall ← Sys.nowMs
-              IO.println s!"timing: slot {sl}: found {if written != 0 && nowWall >= written then nowWall - written else 0} ms after its file was written, {if !watch.on then "looked for" else if every then "looked for with the others (each second)" else "named by the watch"}"
+              BlockWatch.sayFound blocksDir sl watch.on every
             -- (found: when it was asked for, if it was, for the `fetch` line)
             let wasAsked := askSlot[sl.toNat % 4096]'(by omega) == sl
             let first := askFirst[sl.toNat % 4096]'(by omega)
@@ -4998,10 +4997,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       phases ← Phase.lap phases Phase.loop
     -- (or until the answer about a certificate comes, if one was asked for; with --block-watch, or until a
     -- file arrives, if no answer is to come: one that is waits on its ring, 5 ms at a time)
-    if watch.on && !(prover.on && prover.out) then
-      watch.wait 20
-    else
-      prover ← prover.wait (if watch.on then 5 else 20)
+    prover ← idle watch prover
     phases ← Phase.lap phases Phase.sleep
   if live || timing then
     phases ← Phase.lap phases Phase.loop

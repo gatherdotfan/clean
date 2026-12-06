@@ -106,6 +106,26 @@ def State.due (w : State) (final reach : UInt64) : State × Array UInt64 := Id.r
       rest := rest.push s
   return ({ w with named := rest }, due)
 
+/-- The slots whose files this pass reads, after the block made final at `final`: those named since (`take`,
+`due`), or every one up to `final + reach` (`all`); and whether it is every one. -/
+def State.next (w0 : State) (final reach : UInt64) : IO (State × Array UInt64 × Bool) := do
+  let w ← w0.take final
+  let now ← Sys.monoMs
+  if w.all now then
+    let mut looks : Array UInt64 := Array.emptyWithCapacity reach.toNat
+    for s in [1:reach.toNat + 1] do
+      looks := looks.push (final + s.toUInt64)
+    return (w.lookedFor now final reach, looks, true)
+  let (rest, due) := w.due final reach
+  return (rest, due, false)
+
+/-- With --timing: says how long after its file was written the block for `slot` was found, and how. -/
+def sayFound (dir : String) (slot : UInt64) (watching every : Bool) : IO Unit := do
+  let written ← Sys.writtenMs s!"{dir}/{slot}.block"
+  let now ← Sys.nowMs
+  let how := if !watching then "looked for" else if every then "looked for with the others (each second)" else "named by the watch"
+  IO.println s!"timing: slot {slot}: found {if written != 0 && now >= written then now - written else 0} ms after its file was written, {how}"
+
 /-- Waits up to `ms` for a file to arrive (returns at once if one has, not yet taken). -/
 def State.wait (w : State) (ms : UInt64) : IO Unit := do
   let _ ← Sys.waitReadable w.fd ms
