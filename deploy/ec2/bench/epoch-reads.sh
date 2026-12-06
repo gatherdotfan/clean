@@ -77,11 +77,23 @@ while [ "$r" -le "$ROUNDS" ]; do
   run "warm-B$r" B warm
   r=$((r + 1))
 done
-for f in "$W"/runs/*.d/turn.bin; do
-  if cmp -s "$W/runs/cold-A1.d/turn.bin" "$f"; then
-    say "turn.bin: $(basename "$(dirname "$f")" .d) identical to cold-A1's ($(wc -c < "$f") bytes)"
-  else
-    say "turn.bin: $(basename "$(dirname "$f")" .d) DIFFERS from cold-A1's"
-  fi
+# (every run must have written one: a run that wrote none, or another, fails)
+bad=0
+for t in cold warm; do
+  for b in A B; do
+    r=1
+    while [ "$r" -le "$ROUNDS" ]; do
+      f=$W/runs/$t-$b$r.d/turn.bin
+      if [ ! -s "$W/runs/cold-A1.d/turn.bin" ] || [ ! -f "$f" ]; then
+        say "turn.bin: $t-$b$r MISSING (or cold-A1's is)"; bad=1
+      elif cmp -s "$W/runs/cold-A1.d/turn.bin" "$f"; then
+        say "turn.bin: $t-$b$r identical to cold-A1's ($(wc -c < "$f") bytes)"
+      else
+        say "turn.bin: $t-$b$r DIFFERS from cold-A1's"; bad=1
+      fi
+      r=$((r + 1))
+    done
+  done
 done
+[ "$bad" = 0 ] && say "turn.bin: all $((4 * ROUNDS)) runs identical" || say "turn.bin: NOT all identical"
 say EPOCH-READS-END

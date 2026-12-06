@@ -9,9 +9,15 @@ them too, each a share, so that the store's pages are in memory when `turn` reac
 it, or as the snapshot's store does. And they must all be gone once `turn` is through.
 
 Here 6,000 stake accounts, delegated to 40 validators, lie in the snapshot's store; every seventh has a newer
-version in a log of changes, and every eleventh one held in memory. The turn's result is printed as a hash of
-all it returns: the same as main's, before the readers were added (tests/expected was made by main's `turn`
-on this input). (Runs as machine code only: it uses files and processes.) -/
+version in an older log of changes and every seventeenth one in a newer log, every eleventh one is held as final
+blocks left it, every thirteenth as a block not yet final left it, and every nineteenth as the block being
+executed leaves it. The turn's result is printed as a hash of all it returns: the same as main's `turn` gives on
+this input, before the readers were added. Also: a record that cannot be read is absent to `peek` (and stops
+nothing); fewer than 4,096 stake accounts start no reader; a turn that cannot start any (no process may be
+made) works out the same; and no reader outlives the turn, the first or those it started (this process
+takes them in as they are orphaned: `PR_SET_CHILD_SUBREAPER`). (Runs as machine code only: it uses files and
+processes.)
+-/
 
 open RunReplay
 
@@ -66,6 +72,15 @@ def fill (dir : String) (accounts : Array Sbpf.Account) : IO Unit := do
 def put (b : ByteArray) (a : Sbpf.Account) : ByteArray :=
   Wire.putU64 (Wire.putU64 (Wire.putU64 ((b ++ a.key) ++ a.owner) a.lamports) (if a.executable then 1 else 0)) a.data.size.toUInt64 ++ a.data
 
+/-- All that `turn` returns, as bytes. -/
+def returned (writes : Array Sbpf.Account) (supply : UInt64) (rows : ByteArray) (starts : Array UInt64) (next : Snapshot.EpochStakes) : ByteArray := Id.run do
+  let mut b := Wire.putU64 ByteArray.empty supply
+  for a in writes do
+    b := put b a
+  for s in starts do
+    b := Wire.putU64 b s
+  return (b ++ rows) ++ Snapshot.EpochStakes.toBytes next
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
@@ -79,45 +94,89 @@ def main : IO Unit := do
     votes := votes.push vote
     snapshot := snapshot.push ⟨vote, Bank.voteProgram, 10000000000, voteData vote (key s!"node {v}") v 40000 (epoch - 1), false⟩
   let mut keys := ByteArray.empty
+  let mut older : Array Sbpf.Account := #[]
   let mut newer : Array Sbpf.Account := #[]
   let mut held : Array Sbpf.Account := #[]
+  let mut pending : Array Sbpf.Account := #[]
+  let mut top : Array Sbpf.Account := #[]
   for k in [0:count] do
     let a : Sbpf.Account := ⟨key s!"stake {k}", Bank.stakeProgram, 1000000000 * (1 + (k % 50).toUInt64),
       stakeData votes[k % 40]! (900000000 * (1 + (k % 50).toUInt64)) (if k % 13 == 0 then 1 else 0xFFFFFFFFFFFFFFFF) 1000, false⟩
     keys := keys ++ a.key
     snapshot := snapshot.push a
     if k % 7 == 0 then
-      newer := newer.push { a with lamports := a.lamports + 5000000 }
+      older := older.push { a with lamports := a.lamports + 5000000 }
+    if k % 17 == 0 then
+      newer := newer.push { a with lamports := a.lamports + 6000000 }
     if k % 11 == 0 then
       held := held.push { a with lamports := a.lamports + 7000000 }
+    if k % 13 == 0 then
+      pending := pending.push { a with lamports := a.lamports + 8000000 }
+    if k % 19 == 0 then
+      top := top.push { a with lamports := a.lamports + 9000000 }
   -- (and one address listed that holds nothing)
   keys := keys ++ key "no stake account"
   fill s!"{base}/snap" snapshot
-  fill s!"{base}/log" newer
-  let mut world : World := ⟨#[← Accounts.Shard.openRead s!"{base}/snap" 0 7], #[← Accounts.Shard.openRead s!"{base}/log" 0 7],
-    Held.empty 1024, #[], Held.empty 1024, ByteArray.empty⟩
+  fill s!"{base}/older" older
+  fill s!"{base}/newer" newer
+  let mut heldHere := Held.empty 1024
   for a in held do
+    heldHere := heldHere.keep a false ByteArray.empty
+  let mut below := Held.empty 1024
+  for a in pending do
+    below := below.keep a true ByteArray.empty
+  let mut world : World := ⟨#[← Accounts.Shard.openRead s!"{base}/snap" 0 7],
+    #[← Accounts.Shard.openRead s!"{base}/newer" 0 7, ← Accounts.Shard.openRead s!"{base}/older" 0 7], heldHere, #[below],
+    Held.empty 1024, ByteArray.empty⟩
+  for a in top do
     world := world.keep a true
   -- `peek` finds each account as `get` does
   let mut differ := 0
+  let mut total : UInt64 := 0
   for k in [0:keys.size / 32] do
     let key := keys.extract (32 * k) (32 * k + 32)
     let a ← world.get key
     let b ← world.peek key
+    total := total + a.lamports
     if a.key != b.key || !(same a b) then
       differ := differ + 1
-  IO.println s!"{keys.size / 32} addresses: peek and get differ on {differ}"
+  IO.println s!"{keys.size / 32} addresses, {total} lamports in all: peek and get differ on {differ}"
+  -- a record that cannot be read: absent to `peek` (`get` would stop)
+  fill s!"{base}/cut" #[snapshot[0]!]
+  let cutLog := Accounts.Shard.path s!"{base}/cut" "accounts" 0
+  let fd ← Sys.openFile cutLog 2
+  Sys.truncate fd 40
+  Sys.close fd
+  let broken : World := ⟨#[← Accounts.Shard.openRead s!"{base}/cut" 0 7], #[], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty⟩
+  let lost ← broken.peek snapshot[0]!.key
+  IO.println s!"a record cut short: peek finds {lost.lamports} lamports, {lost.data.size} bytes"
+  -- fewer than 4,096: no reader
+  IO.println s!"readers for 4,095 stake accounts: {(← readAhead world (keys.extract 0 (32 * 4095))).size}"
   let machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
   let manifest := Snapshot.parse ByteArray.empty
+  -- with no process allowed to be made (setrlimit(RLIMIT_NPROC, 0), in a process of its own): no reader, the same turn
+  let pid ← Sys.fork
+  if pid == 0 then
+    let lim := Sys.scratch 16
+    Mem.store64 (Unsafe.addr lim + 24) 0
+    Mem.store64 (Unsafe.addr lim + 32) 0
+    let _ ← Sys.syscall 160 6 (Unsafe.addr lim + 24) 0 0 0 0
+    IO.println s!"no process allowed: readers {(← readAhead world keys).size}"
+    let (writes, supply, rows, starts, next) ← turn world machine manifest keys epoch 1000000000000000 99 (key "blockhash") 4096
+    IO.println s!"no process allowed: all the turn returns: {Hex.encode (Sha256.hash (returned writes supply rows starts next))}"
+    Sys.exit 0
+  let _ ← Sys.syscall 61 pid 0 0 0 0 0
+  -- (orphans of this process's descendants come to it, as to init: every reader is reaped here)
+  let _ ← Sys.syscall 157 36 1 0 0 0 0
   let (writes, supply, rows, starts, next) ← turn world machine manifest keys epoch 1000000000000000 99 (key "blockhash") 4096
-  -- (no process of this one's left: wait4(-1, WNOHANG) finds no child, ECHILD)
-  let r ← Sys.syscall 61 0xFFFFFFFFFFFFFFFF 0 1 0 0 0
-  IO.println s!"processes left after the turn: {if Sys.isErr r && Sys.errno r == 10 then "none" else s!"some ({r})"}"
-  let mut b := Wire.putU64 ByteArray.empty supply
-  for a in writes do
-    b := put b a
-  for s in starts do
-    b := Wire.putU64 b s
-  b := (b ++ rows) ++ Snapshot.EpochStakes.toBytes next
+  -- no reader left: wait4(-1, WNOHANG) reaps those that ended, until it finds no child (ECHILD); 5 s at most
+  let deadline := (← Sys.monoMs) + 5000
+  let mut left := "some"
+  while (← Sys.monoMs) < deadline do
+    let r ← Sys.syscall 61 0xFFFFFFFFFFFFFFFF 0 1 0 0 0
+    if Sys.isErr r && Sys.errno r == 10 then
+      left := "none"
+      break
+  IO.println s!"processes left after the turn: {left}"
   IO.println s!"turn: {rows.size / 56} rewards over {starts.size - 1} blocks, {writes.size} accounts written, {next.voters.size} validators next; supply {supply}"
-  IO.println s!"all it returns: {Hex.encode (Sha256.hash b)}"
+  IO.println s!"all the turn returns: {Hex.encode (Sha256.hash (returned writes supply rows starts next))}"
