@@ -450,7 +450,8 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
       for j in listed do
         if j == i then
           taken := true
-      if entry.sources != "" && !taken && (best == seen.size || slot > bestSlot) && (base == 0 || slot == base) then
+      let preferred := best == seen.size || slot > bestSlot || (slot == bestSlot && entry.count > e.count)
+      if entry.sources != "" && !taken && preferred && (base == 0 || slot == base) then
         best := i
         bestSlot := slot
         e := entry
