@@ -399,10 +399,13 @@ structure Decoder where
   /-- at least one frame has ended and no further input is pending -/
   atEnd : Bool
   error : String
+  /-- frames ended so far, and the most output one of them made -/
+  frames : UInt64
+  largest : UInt64
   deriving Inhabited
 
 def Decoder.create : Decoder :=
-  ⟨ByteArray.empty, ByteArray.empty, 0, 0, false, false, 1, 4, 8, none, none, none, noHuffman, 0, false, ""⟩
+  ⟨ByteArray.empty, ByteArray.empty, 0, 0, false, false, 1, 4, 8, none, none, none, noHuffman, 0, false, "", 0, 0⟩
 
 def Decoder.fail (d : Decoder) (why : String) : Decoder := { d with error := why }
 
@@ -797,7 +800,7 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
           d := { d with written := d.written + made.toUInt64, produced := d.produced + made.toUInt64 }
           o := o + 3 + stored.toNat + trailer
           if last then
-            d := { d with inFrame := false, atEnd := true }
+            d := { d with inFrame := false, atEnd := true, frames := d.frames + 1, largest := max d.largest d.produced }
   return ({ d with window := window, pending := b.extract o b.size, atEnd := d.atEnd && o == b.size && !d.inFrame }, out)
 
 /-- Decompresses a whole stream held in memory. Returns an empty array and the reason if it is not valid. -/

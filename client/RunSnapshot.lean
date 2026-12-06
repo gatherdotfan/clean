@@ -846,6 +846,7 @@ def failLoad (updating : Bool) (dir load : String) (logLengths : Array UInt64) (
 --   +0 bytes of the archive read   +8 bytes unpacked   +16 reconnections   +24 finished
 --   +32 why it stopped early: 0 = it did not, 1 = the archive is not valid Zstandard, 2 = the source failed
 --   +40 the length of the reason   +64 the reason, up to 4000 bytes
+--   +4072 Zstandard frames decoded   +4080 the most output of one of them
 
 /-- Writes `text` (up to 4000 bytes of it) at `at_`, its length at `at_ - 24`. -/
 def putReason (at_ : UInt64) (text : String) : IO Unit := do
@@ -884,12 +885,16 @@ def unpack (s0 : Source) (out page : UInt64) : IO Unit := do
     Mem.store64 page src.received
     Mem.store64 (page + 8) d.total.toUInt64
     Mem.store64 (page + 16) src.reconnects
+    Mem.store64 (page + 4072) d.frames
+    Mem.store64 (page + 4080) d.largest
     if bytes.size != 0 then
       if !(← Sys.writeFully out bytes) then
         break
   Mem.store64 page src.received
   Mem.store64 (page + 8) d.total.toUInt64
   Mem.store64 (page + 16) src.reconnects
+  Mem.store64 (page + 4072) d.frames
+  Mem.store64 (page + 4080) d.largest
   if d.error == "" && src.error != "" then
     putReason (page + 64) src.error
     Mem.store64 (page + 32) 2
@@ -1600,6 +1605,10 @@ def main : IO Unit := do
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
     -- An update or staged replacement removed the old marker before publishing its files.
     Sys.exit (if incremental || load != dir then 2 else 1)
+  -- (Agave 4.4 and later write an archive as Zstandard frames of 32 MiB of tar each, which can be decoded apart)
+  let frames ← if oneProcess then pure d.frames else Mem.load64 (unpacking + 4072)
+  let largest ← if oneProcess then pure d.largest else Mem.load64 (unpacking + 4080)
+  IO.println s!"frames       {Fmt.thousands frames} Zstandard frame{if frames == 1 then "" else "s"}, the largest unpacked to {size largest}"
   IO.println s!"store        {dir}: {workers} shards, {size logBytes}"
   let reconnects ← if oneProcess then pure src.reconnects else Mem.load64 (unpacking + 16)
   IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if reconnects != 0 then s!" ({reconnects} reconnections)" else ""}"
