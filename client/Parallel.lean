@@ -575,9 +575,10 @@ def hashes (inputs : Array ByteArray) (start stop : Nat) (native : UInt64) : Byt
   for hk : k in [0:inputs.size] do
     if start <= k && k < stop then
       part := part.push inputs[k]
-  let mut out := ByteArray.emptyWithCapacity 65536
+  -- (each root's 2048 bytes written into `out` as they are made: `Blake3.Node.bytesInto`)
+  let mut out := ByteArray.emptyWithCapacity (2048 * part.size)
   for r in Blake3.rootNodes part Fast.quick do
-    out := out ++ r.bytesBy 2048 Fast.quick
+    out := r.bytesInto out 2048 Fast.quick
   return out
 
 /-- Those `hashes` for a worker to work out (message 4). -/
@@ -754,7 +755,9 @@ def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String)
             if got.isNone then
               since ← timedOut pool since stopFile slot
     if hb : j + 1 < bounds.size then
-      outs := outs ++ (match got with | some m => m.data | none => hashes inputs bounds[j] bounds[j + 1] native)
+      let part := match got with | some m => m.data | none => hashes inputs bounds[j] bounds[j + 1] native
+      -- (the first part is taken as it is, not copied: with no workers, or few inputs, it is all of them)
+      outs := if outs.size == 0 then part else outs ++ part
   return outs
 
 /-- Where `key` goes in a worker's accounts for the block (`slots`, open-addressed, each an index into `accounts`

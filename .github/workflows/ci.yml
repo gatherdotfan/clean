@@ -21,11 +21,12 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
-      - name: compare both transaction parsers on the native fixture suite
+      - name: compare transaction and vote-state parsers on the native fixture suite
         run: |
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           python3 tests/tx_reference/prepare.py "$work"
+          python3 tests/vote_reference/prepare.py "$work"
           cd "$work"
           sh tests/run.sh
       - name: step-2 run review summarizes the recorded logs
@@ -74,6 +75,8 @@ jobs:
         run: tests/snapshot_chunked.sh
       - name: a snapshot loads when the bytes unpacked so far end inside an account's padding
         run: tests/snapshot_padding.sh
+      - name: layered replay lookups match the exhaustive walk and reduce probes
+        run: tests/recent_layers.sh
       - name: replay flags retain their help, diagnostics and exit status
         run: tests/replay_options.sh
       - name: replay --live with workers writes its report of program time without --votes
@@ -229,6 +232,8 @@ jobs:
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-${{ hashFiles('rt/**/*.lean', 'lib/**/*.lean', 'client/**/*.lean', 'proofs/**/*.lean', 'tests/**/*.lean', 'conformance/**/*.lean') }}
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
+      - name: libzstd's decoder in lib/Encoding/ZstdCode.lean is what leanc/code/zstd/ makes, by the toolchain's clang
+        run: make check-zstd-code
       - name: BLAKE3's code in lib/Crypto/Blake3Code.lean is what leanc/code/blake3/ makes, by the toolchain's clang
         run: make check-blake3-code
       - name: the suite reports official Lean failures and warnings
