@@ -1,6 +1,6 @@
 import Sys
 import Fmt
-import Solana.Sbpf
+import Solana.Bank
 import Encoding.Hex
 
 /-!
@@ -24,7 +24,7 @@ def usage : String :=
   "                      KEY and OWNER are Base58 addresses, or `program` (the program being run),\n" ++
   "                      `system`, or any other word, which becomes a stand-in address.\n" ++
   "                      FLAGS: s = signer, w = writable.\n" ++
-  "                      A SPEC that is only a KEY names a loaded program (or `system`) as an account.\n" ++
+  "                      A SPEC that is only a KEY names a loaded program or runtime builtin as an account.\n" ++
   "  --program KEY=FILE  another program this one may call, loaded under address KEY; repeatable\n" ++
   "  --program-id ADDR   the address of the program being run (default: a stand-in)\n" ++
   "  --slot N            the slot the Clock sysvar reports (default 0)\n" ++
@@ -144,7 +144,8 @@ def main : IO Unit := do
       i := i + 2
 
   let programId := address programName ByteArray.empty
-  let base := Sbpf.Machine.create ⟨slot, 0, 0, 0, 0⟩ budget
+  let bank := Bank.create ⟨slot, 0, 0, 0, 0⟩
+  let base := { bank.machine with budget := budget }
   if programId.size != 32 || base.isBuiltin programId then
     fail s!"--program-id {programName} must name an address available for the supplied program"
     return
@@ -184,10 +185,13 @@ def main : IO Unit := do
     let mut writable := false
     if f.size == 1 then
       -- a program passed as an account
-      if key == Sbpf.systemProgram then
-        accounts := accounts.push ⟨key, Base58.decode "NativeLoader1111111111111111111111111111111", 1, "system_program".toUTF8, true⟩
-      else
+      if base.isBuiltin key then
+        accounts := accounts.push (bank.get key)
+      else if machine.find key < machine.programs.size then
         accounts := accounts.push (Sbpf.programAccount key)
+      else
+        fail s!"account '{spec}' must name a loaded program or runtime builtin"
+        return
     else
       if f.size < 4 || f.size > 5 then
         fail s!"account '{spec}' should be KEY:OWNER:LAMPORTS:DATAHEX[:FLAGS]"
