@@ -1105,13 +1105,14 @@ def main : IO Unit := do
       if out.size == 0 then
         break
     -- what is left of the last round, then the new bytes
-    if o == buf.size then
+    if o >= buf.size then
+      -- (a place past the end is in an account's padding, which the bytes arrived so far ended inside:
+      -- what is left of it is at the start of the new ones)
+      o := o - buf.size
       buf := out
-    else if o == 0 then
-      buf := buf ++ out
     else
-      buf := buf.extract o buf.size ++ out
-    o := 0
+      buf := (if o == 0 then buf else buf.extract o buf.size) ++ out
+      o := 0
     let mut waiting := false
     -- (the place reached is in what has arrived, or no further past it than an account's padding)
     while !waiting && !finished && error == "" && o <= buf.size + 8 do
