@@ -47,6 +47,8 @@ jobs:
         run: tests/snapshot_clock.sh
       - name: a node that receives blocks refuses to start with no follow tiles, rather than count valid shreds as bad
         run: tests/follow_tiles.sh
+      - name: startup validates ports before discovery
+        run: tests/startup_ports.sh
       - name: timeouts run on a clock that only moves forward, with the wall clock set back
         run: tests/quic_clock.sh
       - name: --peek fails, and says why, on an archive it cannot read the manifest of

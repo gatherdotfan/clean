@@ -264,7 +264,10 @@ def main : IO Unit := do
       else if a == "--block-interval" then
         blockInterval := (← numberArg a v).toUInt64
       else if a == "--tvu-port" then
-        tvuPort := (← numberArg a v).toUInt16
+        let n ← numberArg a v
+        if n > 65535 then
+          die s!"{a} must be between 0 and 65535, got '{v}'"
+        tvuPort := n.toUInt16
       else if a == "--tpu-port" then
         tpuPort := (← numberArg a v).toUInt16
       else if a == "--transactions" then
