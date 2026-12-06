@@ -149,6 +149,9 @@ def unknownTagLimit : Nat := 64
 def unknownTagKeys : Nat := 256
 def unknownTagCounts : Nat := unknownTagKeys + unknownTagLimit
 
+/-- One counter per Crds.Reject.labels entry, after the unknown-tag tables. -/
+def crdsRejectionCauses : Nat := unknownTagCounts + unknownTagLimit
+
 def noteMalformed (m : Ipc.Metrics) (cause : Nat) : IO Unit := do
   m.add malformed 1
   m.add cause 1

@@ -27,6 +27,15 @@ def noteUnscannableRecord (m : Ipc.Metrics) (b : ByteArray) (tagAt : Nat) : IO U
       return
   M.noteMalformed m M.recordCutShort
 
+/-- Count a message once for each semantic cause it contained. A later structural
+error may already have counted the same message in the overall total. -/
+def noteCrdsRejections (m : Ipc.Metrics) (reasons : UInt64) (alreadyCounted : Bool) : IO Unit := do
+  if reasons == 0 then return
+  if !alreadyCounted then m.add M.malformed 1
+  let labels := Crds.Reject.labels
+  for h : i in [0:labels.size] do
+    if reasons &&& (labels[i]'h.upper).1 != 0 then m.add (M.crdsRejectionCauses + i) 1
+
 def verifyPacket (m : Ipc.Metrics) (out : Ipc.Ring) (tile : Nat) (msg : Ipc.Msg) : IO Unit := do
   let b := msg.data
   let kind := Wire.u32 b 0
@@ -49,16 +58,25 @@ def verifyPacket (m : Ipc.Metrics) (out : Ipc.Ring) (tile : Nat) (msg : Ipc.Msg)
       M.noteMalformed m M.tooManyRecords
       return
     let mut o := 44
+    let mut reasons : UInt64 := 0
+    let mut alreadyCounted := false
     for _ in [0:count.toNat] do
       let tagAt := Wire.adv b o 64
       let info := Crds.scan b tagAt
       -- (a record cut short stops at `Wire.bad`; all of a whole one lies within the packet)
-      if o > b.size || info.origin > b.size || info.stop > b.size then
+      let keyEnd := Wire.adv b info.origin 32
+      if o > b.size || info.stop > b.size || keyEnd > info.stop then
         noteUnscannableRecord m b tagAt
+        alreadyCounted := true
         break
+      if info.rejection != 0 then
+        reasons := reasons ||| info.rejection
+        -- Retired or invalid field values with a known record boundary.
+        o := info.stop
+        continue
       let t0 ← IO.monoNanosNow
-      let good := Ed25519.verify (b.extract info.origin (info.origin + 32)) (b.extract o (o + 64))
-        (b.extract (o + 64) info.stop)
+      let good := Ed25519.verify (b.extract info.origin keyEnd) (b.extract o tagAt)
+        (b.extract tagAt info.stop)
       let t1 ← IO.monoNanosNow
       m.add (M.tileBusyUs + tile) ((t1 - t0) / 1000).toUInt64
       m.add (M.tileSigs + tile) 1
@@ -68,6 +86,7 @@ def verifyPacket (m : Ipc.Metrics) (out : Ipc.Ring) (tile : Nat) (msg : Ipc.Msg)
       else
         m.add M.sigBad 1
       o := info.stop
+    noteCrdsRejections m reasons alreadyCounted
   else if kind == 0 then
     -- someone pulling from us; this client only listens
     m.add M.pullReqRx 1
