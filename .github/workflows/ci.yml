@@ -51,6 +51,8 @@ jobs:
         run: tests/quic_clock.sh
       - name: --peek fails, and says why, on an archive it cannot read the manifest of
         run: tests/snapshot_peek.sh
+      - name: a snapshot URL with a query is named by its path, not by what follows it
+        run: tests/snapshot_url.sh
       - name: a snapshot is not loaded over the saved state of a replay, which would go on from it
         run: tests/snapshot_replace.sh
       - name: of two sources of a snapshot, the faster is listed first, and the load takes it

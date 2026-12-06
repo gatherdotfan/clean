@@ -205,6 +205,12 @@ def baseName (path : String) : String := Id.run do
       start := i + 1
   return String.fromUTF8! (b.extract start b.size)
 
+/-- The name of the archive the path of a URL asks for: its last component, without the query that may follow
+(`/incremental-snapshot-<base>-<slot>-<hash>.tar.zst?source=/beta` asks for the archive so named, not `beta`). -/
+def archiveName (path : String) : String :=
+  let b := path.toUTF8
+  baseName (String.fromUTF8! (b.extract 0 (RunBlock.findAt b "?".toUTF8 0)))
+
 /-- A count that may have gone below zero, wrapping around, as a signed number. -/
 def signed (d : UInt64) : String :=
   if d >= 0x8000000000000000 then s!"-{Fmt.thousands (0 - d)}" else s!"+{Fmt.thousands d}"
@@ -920,7 +926,7 @@ def main : IO Unit := do
     if r.status != 200 then
       fail (if r.status == 0 then s!"{hostPort} does not answer" else s!"{hostPort} answers {r.status} for {path}")
     src := { src with http := true, fd := r.fd, ip := ip, port := port, path := path, total := r.length, early := r.body }
-    name := baseName path
+    name := archiveName path
   let (fullNamedSlot, fullNamedHash) := Snapshot.nameParts name
   let (namedBase, incrNamedSlot, incrNamedHash) := Snapshot.incrementalParts name
   let namedSlot := if incremental then incrNamedSlot else fullNamedSlot
