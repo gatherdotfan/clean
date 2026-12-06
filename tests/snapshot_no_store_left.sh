@@ -32,10 +32,28 @@ apply() {
   fi
 }
 
+$B snapshot --help > "$W/help.txt" 2>&1
+if sed -n '/^    --replace/,/^    --peek/p' "$W/help.txt" | grep -q 'exit status 2'; then
+  ok "replacement help identifies the exit status when publication leaves no store"
+else
+  bad "replacement help omits exit status 2"
+fi
+
 for mode in "" --one-process; do
   s=$W/renamed$mode
   $B snapshot --file $FULL --accounts $s --workers 4 --nodes 127.0.0.1:9 > $W/load.txt 2>&1 ||
     { bad "full snapshot of slot 520"; tail -3 $W/load.txt; continue; }
+  r=$W/full-marker$mode
+  cp -R "$s" "$r" || exit 1
+  # Occupy just the final marker's temporary path before the writer starts.
+  sh -c 'mkdir "$1/state.json.$$.tmp" || exit 3; shift; exec "$@"' sh "$r" \
+    "$B" snapshot $mode --file "$FULL" --accounts "$r" --workers 4 --replace --nodes 127.0.0.1:9 > "$W/marker.txt" 2>&1
+  code=$?
+  if [ "$code" -eq 2 ] && [ ! -e "$r/state.json" ] && grep -q "FAILED: cannot write $r/state.json" "$W/marker.txt"; then
+    ok "a full replacement that cannot write the final marker leaves no store and exits 2${mode:+ ($mode)}"
+  else
+    bad "final marker failure: exit $code, expected 2 and no store"; tail -3 "$W/marker.txt"
+  fi
   r=$W/full-rename$mode
   cp -R "$s" "$r" || exit 1
   mv "$r/status_cache.bin" "$W/full-cache$mode.bin" && mkdir "$r/status_cache.bin" || exit 1

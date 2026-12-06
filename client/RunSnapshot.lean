@@ -44,7 +44,8 @@ def usage : String :=
   "    --workers N       processes filing accounts, and shards in the store (default 16)\n" ++
   "    --expect HASH     the snapshot hash to insist on (default: the one in the archive's name)\n" ++
   "    --replace         load a full snapshot beside the existing store and replace it once verified\n" ++
-  "                      (needs room for both stores during the load)\n" ++
+  "                      (needs room for both stores during the load). A publication failure that leaves\n" ++
+  "                      no store returns exit status 2.\n" ++
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
   "    --one-process     unpack the archive in the process that reads the tar, as before the\n" ++
   "                      unpacking had a process of its own (slower; the result is the same)\n" ++
@@ -1594,8 +1595,8 @@ def main : IO Unit := do
     s!"  \"dataBytes\": {dataBytes},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
   if !(← Sys.writeFileAtomic s!"{dir}/state.json" state.toUTF8) then
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
-    -- (an update's old state.json was removed when it started: no store)
-    Sys.exit (if incremental then 2 else 1)
+    -- An update or staged replacement removed the old marker before publishing its files.
+    Sys.exit (if incremental || load != dir then 2 else 1)
   IO.println s!"store        {dir}: {workers} shards, {size logBytes}"
   let reconnects ← if oneProcess then pure src.reconnects else Mem.load64 (unpacking + 16)
   IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if reconnects != 0 then s!" ({reconnects} reconnections)" else ""}"
