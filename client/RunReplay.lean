@@ -2602,22 +2602,22 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             let aligned := wi < 64 && sameKeys (if hp : u < planned.size then planned[u] else Array.emptyWithCapacity 0) keys2
               && mine.size.toUInt64 == named2.toUInt64 + keys2.size.toUInt64
             let (owns, holds) := Parallel.holdsOf mine firsts holders accounts2 aligned wi
-            let mut placed := true
-            for x in owns do
-              if !x then
-                placed := false
-            -- (one sent ahead only with every account placed, and no code to go with it)
-            if !early || (placed && lacking.size == 0) then
+            -- (one sent ahead only with every account placed, no code to go with it, and every account that
+            -- those it waits for may write held by the worker: `Parallel.mayGo`)
+            let pending := if early then Parallel.pendingWrites (if hd : u < deps.size then deps[u] else Array.emptyWithCapacity 0)
+              onWorker places planUses else Array.emptyWithCapacity 0
+            if Parallel.mayGo early mine owns holds pending lacking.size then
               let (worker, out, how) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
               let pushed ← Parallel.sendTx worker.ask pool[wi].forget other.serialize
                 (if known2 then other.message.blockhash else latest) out how lacking
               if pushed then
                 pool := pool.set wi { worker with queue := worker.queue.push u } hw
-                if ho : u < onWorker.size then
-                  onWorker := onWorker.set u wi ho
-                holders := Parallel.noteHolders holders mine owns uses aligned wi
-                -- (those that wait for it may follow it there)
-                chained := Parallel.offer chained (if hu : u < unlocks.size then unlocks[u] else Array.emptyWithCapacity 0) deps onWorker writesTable
+                -- (who holds what now, and those that wait for it may follow it there)
+                let (onWorker2, holders2, chained3) := Parallel.tookIt onWorker holders chained u wi mine owns uses aligned
+                  unlocks deps writesTable
+                onWorker := onWorker2
+                holders := holders2
+                chained := chained3
                 let sent ← Sys.nowUs
                 if hs : u < sentAt.size then
                   sentAt := sentAt.set u (if inHand != 0 then sent ||| Phase.behind else sent) hs
@@ -2626,9 +2626,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                   blocked := blocked - 1
               else if !early then
                 tooLarge := tooLarge.push u
-                if ho : u < onWorker.size then
-                  onWorker := onWorker.set u Parallel.here ho
-                holders := Array.replicate holders.size 0
+                let (onWorker2, holders2) := Parallel.runsHere onWorker holders u mine uses aligned
+                onWorker := onWorker2
+                holders := holders2
                 unsent := unsent - 1
         us ← Phase.lap us Phase.send
         -- (what this wait is for: `Phase.waitSeen`)

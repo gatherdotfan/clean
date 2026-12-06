@@ -582,6 +582,54 @@ def noteHolders (holders0 : Array UInt64) (mine : Array Nat) (owns : Array Bool)
         holders := holders.set at_ (if (if hs : k < uses.size then uses[k].2 else true) then bit else holders[at_] ||| bit) hh
   return holders
 
+/-- The places that those of `deps` (what a transaction waits for) not kept yet may write, as planned (`places`,
+`uses`). -/
+def pendingWrites (deps : Array Nat) (onWorker : Array Nat) (places : Array (Array Nat)) (uses : Array (Array (ByteArray × Bool))) :
+    Array Nat := Id.run do
+  let mut out : Array Nat := Array.emptyWithCapacity 8
+  for d in deps do
+    if (if h : d < onWorker.size then onWorker[d] else kept) != kept then
+      let mine := if h : d < places.size then places[d] else Array.emptyWithCapacity 0
+      let theirs := if h : d < uses.size then uses[d] else Array.emptyWithCapacity 0
+      for hj : j in [0:mine.size] do
+        if (if h : j < theirs.size then theirs[j].2 else true) then
+          out := out.push mine[j]
+  return out
+
+/-- Whether a transaction goes to the worker now, `holdsOf` having given which of its accounts (`mine`) are
+placed there (`owns`) and held (`holds`): at once if it waits for nothing (`early` false); sent ahead only with
+every account placed, no code to go with it (`lacking`, how many programs), and every account that one of those
+it waits for may write (`pending`: `pendingWrites`) held by the worker, as that one will leave it. Such an
+account not held would go as the executor has it, from before that one ran. -/
+def mayGo (early : Bool) (mine : Array Nat) (owns holds : Array Bool) (pending : Array Nat) (lacking : Nat) : Bool := Id.run do
+  if !early then
+    return true
+  if lacking != 0 then
+    return false
+  for hk : k in [0:mine.size] do
+    if !(if h : k < owns.size then owns[k] else false) then
+      return false
+    if !(if h : k < holds.size then holds[k] else false) then
+      for at_ in pending do
+        if at_ == mine[k] then
+          return false
+  return true
+
+/-- Once transaction `u`, free to go, could not be sent (too large): it runs on the executor (`here`), and no worker
+holds what it may write as it will leave it. Of accounts not as planned (`aligned` false), no worker is known to
+hold any. -/
+def runsHere (onWorker0 : Array Nat) (holders0 : Array UInt64) (u : Nat) (mine : Array Nat) (uses : Array (ByteArray × Bool))
+    (aligned : Bool) : Array Nat × Array UInt64 := Id.run do
+  let onWorker := if h : u < onWorker0.size then onWorker0.set u here h else onWorker0
+  if !aligned then
+    return (onWorker, Array.replicate holders0.size 0)
+  let mut holders := holders0
+  for hk : k in [0:mine.size] do
+    if (if h : k < uses.size then uses[k].2 else true) then
+      if h : mine[k] < holders.size then
+        holders := holders.set mine[k] 0 h
+  return (onWorker, holders)
+
 /-- How many bytes of translated machine code a worker keeps. -/
 def codeBudget : Nat := 268435456
 
@@ -1036,6 +1084,16 @@ def offer (chained0 : Array (Array Nat)) (waiting : Array Nat) (deps : Array (Ar
       if hc : f < chained.size then
         chained := chained.set f (insertSorted chained[f] v) hc
   return chained
+
+/-- Once transaction `u` went to worker `wi`: where each is (`onWorker`), who holds what (`noteHolders`), and those
+that wait for it that may follow it there (`offer`). -/
+def tookIt (onWorker0 : Array Nat) (holders0 : Array UInt64) (chained0 : Array (Array Nat)) (u wi : Nat) (mine : Array Nat)
+    (owns : Array Bool) (uses : Array (ByteArray × Bool)) (aligned : Bool) (unlocks deps : Array (Array Nat))
+    (writesTable : Array Bool) : Array Nat × Array UInt64 × Array (Array Nat) :=
+  let onWorker := if h : u < onWorker0.size then onWorker0.set u wi h else onWorker0
+  let holders := noteHolders holders0 mine owns uses aligned wi
+  let chained := offer chained0 (if h : u < unlocks.size then unlocks[u] else Array.emptyWithCapacity 0) deps onWorker writesTable
+  (onWorker, holders, chained)
 
 -- ------------------------------------------------------------------------- whom to send to next
 
