@@ -85,14 +85,17 @@ def main : IO Unit := do
     IO.println "could not start sampler"
     return
   let first ← sawRequest fd 76 15000
-  -- Hold the advertised tip at the current sample while the first fetch times out.
+  -- At a stationary tip, another fetch must retain the full 24-slot lag.
+  let insideLag ← sawRequest fd 77 9000
+  -- Also exercise the earlier control where the tip falls to the current sample.
   sh.metrics.set M.tipSlot 76
-  let beyond ← sawRequest fd 77 9000
+  let beyond ← sawRequest fd 77 2000
   sh.metrics.set M.tipSlot 103
   let resumed ← sawRequest fd 79 15000
   Sys.kill pid 9
   let _ ← Sys.waitChild
   IO.println s!"first sample at slot 76: {first}"
+  IO.println s!"requested slot 77 while tip held at 100: {insideLag}"
   IO.println s!"requested slot 77 while tip held at 76: {beyond}"
   IO.println s!"sampled slot 79 after tip advanced to 103: {resumed}"
   -- 4,294,968 seconds becomes 704 ms if the milliseconds are narrowed to UInt32.

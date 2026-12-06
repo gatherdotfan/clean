@@ -49,9 +49,9 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
       let repair := snap.field row Nodes.fRepair
       if repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
         known := known.push ⟨snap.keys.extract (32 * row) (32 * row + 32), addrIp repair, addrPort repair, 0⟩
-    if tip > 64 && lastSlot < tip && known.size >= 8 then
-      -- a slot old enough that validators have all of it, and not one already done
-      let slot := if tip - 24 > lastSlot then tip - 24 else lastSlot + 1
+    if tip > 64 && lastSlot < tip - 24 && known.size >= 8 then
+      -- Wait for the next eligible slot even when the cluster tip stays put.
+      let slot := tip - 24
       if cfg.stateDir != "" && slot >= covered then
         let (more, wrong) ← LeaderSchedule.extend cfg.epochSchedule schedule s!"{cfg.stateDir}/live" 0
         schedule := more
