@@ -511,6 +511,9 @@ def main : IO Unit := do
   if peers.size == 0 then
     RunProgram.fail s!"no leansol node answers at {node}, or it knows no validator with a repair address yet (start one with --metrics and give it a minute, or name one with --node)"
   if slot == 0 then
+    if tip < 24 then
+      RunProgram.fail s!"cannot choose a block 24 slots behind tip {tip}: give an explicit slot or wait for the tip to advance"
+      return
     slot := tip - 24
   let seed ← IO.getRandomBytes 32
   let pubkey := Ed25519.publicKey seed
