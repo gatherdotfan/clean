@@ -26,6 +26,56 @@ typedef struct {
 
 static const char *S(const char *s) { return intern(s); }
 
+// ---------------------------------------------------------- unused variables
+// Official Lean's linter (Lean/Linter/UnusedVariables.lean) warns about a variable no identifier refers to.
+// The parser records, for each `def`, the variables it binds: every name, where in the token stream it is
+// bound, and the tokens it is in scope over (`lint_report` then looks for a reference among them).
+enum { B_PARAM, B_PROOF_PARAM, B_BODY };
+typedef struct {
+  int tok, from, to, kind; // `to` < 0: the scope is still open
+  bool used;
+} Binder;
+typedef struct LintDef {
+  const char *file;
+  Token *toks;
+  int start, body, end; // the def's first token, its body's first token, the token after it
+  bool auto_index;      // the body has an `a[i]` whose proof the official toolchain finds by a tactic
+  Binder *b;
+  int nb, cap;
+  struct LintDef *next;
+} LintDef;
+static LintDef *lint_defs, *lint_last, *lint_cur;
+static bool lint_auto_index;
+static const char **lint_autoparam; // functions with a parameter `(h : P := by tac)`: a call runs a tactic
+static int nlint_autoparam, cap_lint_autoparam;
+
+static int lint_bind(P *p, Token *t, int kind) {
+  LintDef *d = lint_cur;
+  if (!d || p->toks != d->toks || t->kind != T_IDENT || t->text[0] == '_') return -1;
+  for (const char *s = t->text; *s; s++)
+    if (*s == '.') return -1; // a constructor or a constant in a pattern, not a variable
+  if (d->nb == d->cap) {
+    int cap = d->cap ? d->cap * 2 : 16;
+    Binder *nb = xalloc(sizeof(Binder) * (u64)cap);
+    memcpy(nb, d->b, sizeof(Binder) * (u64)d->nb);
+    d->b = nb;
+    d->cap = cap;
+  }
+  d->b[d->nb] = (Binder){(int)(t - p->toks), -1, -1, kind, false};
+  return d->nb++;
+}
+static int lint_mark(void) { return lint_cur ? lint_cur->nb : 0; }
+// The binders recorded since `mark` whose scope has no start yet are in scope from token `from` on; those
+// whose scope has no end yet, up to token `to`.
+static void lint_from(int mark, int from) {
+  for (int i = mark; lint_cur && i < lint_cur->nb; i++)
+    if (lint_cur->b[i].from < 0) lint_cur->b[i].from = from;
+}
+static void lint_to(int mark, int to) {
+  for (int i = mark; lint_cur && i < lint_cur->nb; i++)
+    if (lint_cur->b[i].to < 0) lint_cur->b[i].to = to;
+}
+
 static Token *peek(P *p) { return &p->toks[p->pos]; }
 static Token *peek2(P *p) { return peek(p)->kind == T_EOF ? peek(p) : &p->toks[p->pos + 1]; }
 static Token *next(P *p) {
@@ -294,9 +344,13 @@ static Node *parse_let_head(P *p) {
   int save = p->pos_col;
   p->pos_col = t->col;
   if (accept_kw(p, "mut")) n->flag |= 1;
+  int mark = lint_mark();
   if (is_sym(p, "(") || is_sym(p, "⟨")) {
+    int from = p->pos;
     n->a = parse_expr(p, 80);
+    for (int i = from; i < p->pos; i++) lint_bind(p, &p->toks[i], B_BODY);
   } else {
+    lint_bind(p, peek(p), B_BODY);
     n->name = expect_ident(p);
   }
   if (accept_sym(p, ":")) n->type = parse_type(p);
@@ -307,6 +361,7 @@ static Node *parse_let_head(P *p) {
     expect_sym(p, ":=");
   }
   n->b = parse_expr(p, 0);
+  lint_from(mark, p->pos); // the value is not in the scope: `let x := x + 1` refers to an earlier x
   p->pos_col = save;
   return n;
 }
@@ -344,8 +399,9 @@ static bool prop_ahead(P *p) {
 }
 
 // `if h : c`, `for h : i in`: a name for the fact, which is a proof and erased.
+// The name is a variable all the same (`lint_bind`).
 static void skip_fact_name(P *p) {
-  if (peek(p)->kind == T_IDENT && tok_is(peek2(p), T_SYM, ":")) next(p), next(p);
+  if (peek(p)->kind == T_IDENT && tok_is(peek2(p), T_SYM, ":")) lint_bind(p, next(p), B_BODY), next(p);
 }
 
 static Node *parse_primary(P *p) {
@@ -399,19 +455,24 @@ static Node *parse_primary(P *p) {
     if (t->text == S("if")) {
       next(p);
       Node *n = mk(p, N_IF, t);
+      int mark = lint_mark();
       skip_fact_name(p);
       n->a = parse_expr(p, 0);
       expect_kw(p, "then");
+      lint_from(mark, p->pos);
       n->b = parse_expr(p, 0);
       expect_kw(p, "else");
       n->c = parse_expr(p, 0);
+      lint_to(mark, p->pos);
       return n;
     }
     if (t->text == S("match")) return parse_match(p, false);
     if (t->text == S("let")) {
+      int mark = lint_mark();
       Node *n = parse_let_head(p);
       accept_sym(p, ";");
       n->c = parse_expr(p, 0);
+      lint_to(mark, p->pos);
       return n;
     }
     if (t->text == S("do")) {
@@ -618,6 +679,7 @@ static Node *parse_postfix(P *p) {
         ix->flag = 'k';
       } else {
         ix->flag = 'k'; // a[i]: the official toolchain proves the index in range
+        lint_auto_index = true;
       }
       n = ix;
     } else {
@@ -726,6 +788,7 @@ static Node *parse_block(P *p, Token *intro) {
   Vec stmts = {0};
   bool save_do = p->no_do;
   p->no_do = false;
+  int mark = lint_mark(); // a `let` in the block is in scope to its end
   if (first->line == intro->line) {
     vpush(&stmts, parse_stmt(p));
   } else {
@@ -734,6 +797,7 @@ static Node *parse_block(P *p, Token *intro) {
     while (!block_end(p) && peek(p)->col == col) vpush(&stmts, parse_stmt(p));
     if (stmts.n == 0) err(p, first, "expected a statement");
   }
+  lint_to(mark, p->pos);
   p->no_do = save_do;
   n->list = stmts.v;
   n->n = stmts.n;
@@ -754,9 +818,11 @@ static Node *parse_do_if(P *p, int col) {
   Token *t = expect_kw(p, "if");
   Node *n = mk(p, N_IF, t);
   n->flag = 1; // statement form
+  int mark = lint_mark();
   skip_fact_name(p);
   n->a = parse_expr(p, 0);
   Token *th = expect_kw(p, "then");
+  lint_from(mark, p->pos); // `if h : c`: h is in scope in both branches
   n->b = parse_block(p, th);
   if (is_kw(p, "else") && peek(p)->col >= col) {
     Token *el = next(p);
@@ -770,6 +836,7 @@ static Node *parse_do_if(P *p, int col) {
       n->c = parse_block(p, el);
     }
   }
+  lint_to(mark, p->pos);
   return n;
 }
 
@@ -784,19 +851,26 @@ static Node *parse_stmt(P *p) {
     } else if (t->text == S("for")) {
       next(p);
       n = mk(p, N_FOR, t);
+      int mark = lint_mark(); // `for h : x in e do b`: h and x are in scope in b
       skip_fact_name(p);
+      lint_bind(p, peek(p), B_BODY);
       n->name = expect_ident(p);
       expect_kw(p, "in");
       n->a = parse_cond(p);
       Token *d = expect_kw(p, "do");
+      lint_from(mark, p->pos);
       n->b = parse_block(p, d);
+      lint_to(mark, p->pos);
     } else if (t->text == S("while")) {
       next(p);
       n = mk(p, N_WHILE, t);
+      int mark = lint_mark(); // `while h : c do b`: h is in scope in b
       skip_fact_name(p);
       n->a = parse_cond(p);
       Token *d = expect_kw(p, "do");
+      lint_from(mark, p->pos);
       n->b = parse_block(p, d);
+      lint_to(mark, p->pos);
     } else if (t->text == S("repeat")) {
       next(p);
       n = mk(p, N_REPEAT, t);
@@ -859,25 +933,33 @@ static void skip_command(P *p) {
   } while (peek(p)->kind != T_EOF && peek(p)->col != 0);
 }
 
-static void parse_params(P *p, Vec *out) {
+// Returns whether a parameter is a proof the official toolchain finds by a tactic, `(h : P := by tac)`.
+static bool parse_params(P *p, Vec *out) {
+  bool autoparam = false;
   while (is_sym(p, "(") || is_sym(p, "{")) {
     if (is_sym(p, "{")) { // {n : Nat}: an implicit argument, for types and proofs only; erased
       Token *t = next(p);
+      for (int i = p->pos; p->toks[i].kind == T_IDENT; i++) lint_bind(p, &p->toks[i], B_PARAM);
       skip_proof(p, t->line, -1);
       expect_sym(p, "}");
       continue;
     }
     next(p);
     Vec names = {0};
+    int mark = lint_mark();
     while (peek(p)->kind == T_IDENT) {
       Node *prm = mk(p, N_PARAM, peek(p));
+      lint_bind(p, peek(p), B_PARAM);
       prm->name = next(p)->text;
       vpush(&names, prm);
     }
     if (names.n == 0) err(p, peek(p), "expected parameter name");
     expect_sym(p, ":");
     if (prop_ahead(p)) { // a proof: checked by the official toolchain, erased here (and so are the arguments for it)
+      for (int i = mark; i < lint_mark(); i++) lint_cur->b[i].kind = B_PROOF_PARAM;
+      int from = p->pos;
       skip_proof(p, peek(p)->line, -1);
+      for (int i = from; i < p->pos; i++) autoparam |= tok_is(&p->toks[i], T_SYM, ":=");
       expect_sym(p, ")");
       for (int i = 0; i < names.n; i++) {
         names.v[i]->flag = 8;
@@ -896,6 +978,7 @@ static void parse_params(P *p, Vec *out) {
   }
   if (is_sym(p, "{") || is_sym(p, "["))
     err(p, peek(p), "implicit and instance binders are not supported by leanc (functions must be monomorphic)");
+  return autoparam;
 }
 
 static void stamp(P *p, Node *n) {
@@ -914,6 +997,7 @@ Module parse_module(const char *file, const char *src, u64 len) {
   int ns_depth = 0;
   const char *pending_extern = NULL;
   bool after_attr = false, pending_inline = false;
+  bool pending_foreign = false; // @[extern] or @[implemented_by]: official Lean does not lint the parameters
 
   while (peek(p)->kind != T_EOF) {
     Token *t = peek(p);
@@ -931,6 +1015,7 @@ Module parse_module(const char *file, const char *src, u64 len) {
         if (a->kind == T_IDENT && a->text == S("extern") && peek(p)->kind == T_STR)
           pending_extern = intern_n(peek(p)->str, peek(p)->slen);
         if (a->kind == T_IDENT && (a->text == S("inline") || a->text == S("always_inline"))) pending_inline = true;
+        if (a->kind == T_IDENT && (a->text == S("extern") || a->text == S("implemented_by"))) pending_foreign = true;
       }
       next(p);
       after_attr = true;
@@ -988,8 +1073,20 @@ Module parse_module(const char *file, const char *src, u64 len) {
       Node *d = mk(p, N_DEF, t);
       stamp(p, d);
       d->name = qualify(p, expect_ident(p));
+      LintDef *ld = xalloc(sizeof(LintDef));
+      *ld = (LintDef){.file = file, .toks = p->toks, .start = (int)(t - p->toks)};
+      lint_cur = ld;
       Vec params = {0};
-      parse_params(p, &params);
+      if (parse_params(p, &params)) {
+        if (nlint_autoparam == cap_lint_autoparam) {
+          cap_lint_autoparam = cap_lint_autoparam ? cap_lint_autoparam * 2 : 16;
+          const char **na = xalloc(sizeof(char *) * (u64)cap_lint_autoparam);
+          memcpy(na, lint_autoparam, sizeof(char *) * (u64)nlint_autoparam);
+          lint_autoparam = na;
+        }
+        const char *dot = str_rchr(d->name, '.');
+        lint_autoparam[nlint_autoparam++] = dot ? intern(dot + 1) : d->name;
+      }
       d->list = params.v;
       d->n = 0;
       for (int i = 0; i < params.n; i++) // proofs are taken out; d->num marks where they were
@@ -1020,9 +1117,21 @@ Module parse_module(const char *file, const char *src, u64 len) {
           skip_command(p);
         } else {
           if (!d->type) fatal_at(file, t->line, t->col, "definition '%s' needs an explicit return type", d->name);
+          ld->body = p->pos;
+          lint_auto_index = false;
           d->a = parse_expr(p, 0);
+          ld->end = p->pos;
+          ld->auto_index = lint_auto_index;
+          lint_to(0, ld->end);
+          for (int i = 0; i < ld->nb; i++) // the parameters of a function with a foreign definition are not linted
+            if (pending_foreign && ld->b[i].kind != B_BODY) ld->b[i].kind = -1;
+          if (lint_last) lint_last->next = ld;
+          else lint_defs = ld;
+          lint_last = ld;
         }
       }
+      lint_cur = NULL;
+      pending_foreign = false;
       vpush(&decls, d);
     } else if (kw == S("structure")) {
       next(p);
@@ -1090,6 +1199,7 @@ Module parse_module(const char *file, const char *src, u64 len) {
       // Proofs and instances are checked by the official toolchain and
       // erased here: they have no run-time content in this subset.
       pending_extern = NULL;
+      pending_foreign = false;
       skip_command(p);
     } else {
       err(p, t, "unsupported top-level command");
@@ -1098,4 +1208,101 @@ Module parse_module(const char *file, const char *src, u64 len) {
   m.decls = decls.v;
   m.ndecls = decls.n;
   return m;
+}
+
+// ---------------------------------------------------------- unused variables
+// Official Lean's linter, with its defaults, as far as leanc's subset goes (Lean/Linter/UnusedVariables.lean):
+// - a name that starts with `_` is not linted;
+// - nor is a parameter of an `@[extern]` or `@[implemented_by]` function, or of an `opaque` (or `instance`,
+//   `theorem`, `structure`, `inductive`: commands leanc does not parse for this);
+// - a variable is used if an identifier in its scope refers to it (`x` or `x.f`; in `s!"..."`, `{x}`);
+// - if the body runs a tactic (`by`, an `a[i]` without a proof, a call of a function with a proof parameter
+//   `(h : P := by tac)`), variables bound in the body are not linted, nor are proof parameters (a tactic may use
+//   them without naming them); data parameters still are;
+// - a definition with `sorry` is not linted.
+// Not covered: variables bound by `match` patterns, `fun` (which leanc does not compile), `have`, and in the
+// bodies of `@[extern]` functions (which leanc skips).
+static bool lint_runs_tactic(Token *t) {
+  // Functions of Lean's own library with a proof parameter `(h : P := by get_elem_tactic)`, by the last part
+  // of their name: Array, ByteArray, Vector.
+  static const char *builtin[] = {"set", "swap", "swapAt", "back", "eraseIdx", "insertIdx", "get", "uget", "uset", NULL};
+  if (t->kind == T_KW) return t->text == S("by");
+  if (t->kind != T_IDENT && t->kind != T_DOTID) return false;
+  const char *last = str_rchr(t->text, '.');
+  last = last ? intern(last + 1) : t->text;
+  for (int i = 0; builtin[i]; i++)
+    if (last == S(builtin[i])) return true;
+  for (int i = 0; i < nlint_autoparam; i++)
+    if (last == lint_autoparam[i]) return true;
+  return false;
+}
+
+static bool is_name_byte(u8 c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '\'' || c >= 0x80; }
+
+// The binder of `d` that a reference to `name` at token k refers to: the one in scope there bound last.
+static void lint_use(LintDef *d, const char *name, int k) {
+  int best = -1;
+  for (int j = 0; j < d->nb; j++) {
+    Binder *b = &d->b[j];
+    if (d->toks[b->tok].text == name && b->from <= k && k < b->to && (best < 0 || b->from >= d->b[best].from)) best = j;
+  }
+  if (best >= 0) d->b[best].used = true;
+}
+
+int lint_report(void) {
+  int count = 0;
+  for (LintDef *d = lint_defs; d; d = d->next) {
+    if (d->nb == 0) continue;
+    bool tactics = d->auto_index, sorry = false;
+    for (int k = d->start; k < d->end; k++) {
+      Token *t = &d->toks[k];
+      if (t->kind == T_IDENT && (t->text == S("sorry") || t->text == S("admit"))) sorry = true;
+      if (k >= d->body && lint_runs_tactic(t)) tactics = true;
+    }
+    if (sorry) continue;
+    for (int j = 0; j < d->nb; j++)
+      if (d->b[j].from < 0) d->b[j].from = d->b[j].tok + 1; // a parameter: in scope from the next token on
+    for (int k = d->start; k < d->end; k++) {
+      Token *t = &d->toks[k];
+      if (t->kind == T_IDENT) {
+        bool binds = false;
+        for (int j = 0; j < d->nb; j++) binds |= d->b[j].tok == k;
+        if (binds) continue;
+        const char *dot = t->text;
+        while (*dot && *dot != '.') dot++;
+        lint_use(d, intern_n(t->text, (int)(dot - t->text)), k);
+      } else if (t->kind == T_INTERP) { // the names in the {}s of s!"..."
+        int depth = 0;
+        for (int i = 0; i < t->slen;) {
+          u8 c = (u8)t->str[i];
+          if (c == '{') depth++;
+          else if (c == '}') depth--;
+          if (depth > 0 && is_name_byte(c) && !(c >= '0' && c <= '9') && (i == 0 || t->str[i - 1] != '.')) {
+            int s = i;
+            while (i < t->slen && is_name_byte((u8)t->str[i])) i++;
+            lint_use(d, intern_n(t->str + s, i - s), k);
+            continue;
+          }
+          i++;
+        }
+      }
+    }
+    // in the order they appear
+    for (int last = -1;;) {
+      int j = -1;
+      for (int i = 0; i < d->nb; i++)
+        if (d->b[i].tok > last && (j < 0 || d->b[i].tok < d->b[j].tok)) j = i;
+      if (j < 0) break;
+      last = d->b[j].tok;
+      Binder *b = &d->b[j];
+      if (b->used || b->kind < 0 || (tactics && b->kind != B_PARAM)) continue;
+      Token *t = &d->toks[b->tok];
+      Buf m = {0};
+      buf_fmt(&m, "%s:%d:%d: warning: Variable name `%s` is not explicitly referenced. (Official Lean's unused variables "
+                  "linter warns about it too; name it `_%s` if it is meant to be unused.)\n", d->file, t->line, t->col, t->text, t->text);
+      plat_write(2, m.p, m.len);
+      count++;
+    }
+  }
+  return count;
 }
