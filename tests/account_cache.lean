@@ -278,7 +278,7 @@ def main : IO Unit := do
   let file := hotKeys bigW 1000000
   let keysBack := hotKeysOf file 2000000
   let fresh ← world snap s!"{snap}-warm" (← AccountCache.create 1073741824 true)
-  let (warmed, _, _) ← warm { fresh with overlays := bigW.overlays } keysBack 4
+  let (warmed, _, _, _) ← warm { fresh with overlays := bigW.overlays } keysBack 4
   let mut same := true
   for k in [0:keysBack.size / 32] do
     let key := keysBack.extract (32 * k) (32 * k + 32)
@@ -291,11 +291,20 @@ def main : IO Unit := do
   IO.println s!"starting warm: {keysBack.size / 32} addresses written down (of {bigW.held.accounts.size} held and {bigW.cache.count} cached), {if warmed.cache.count.toNat == keysBack.size / 32 && same then "each in the cache as the store has it" else "SOME WRONG"}; {if (hotKeysOf (file.extract 0 20) 2000000).size == 0 && (hotKeysOf ("hotkeys2".toUTF8 ++ file.extract 8 file.size) 2000000).size == 0 then "a file cut short or of another kind gives none" else "A BAD FILE GIVES SOME"}; {if (hotKeysOf file 10) == keysBack.extract 0 320 && (hotKeysOf (file.extract 0 (16 + 320)) 10) == keysBack.extract 0 320 && hotKeysRead 2000000 == 16 + 32 * 2000000 then "of a longer file, only the first as many as asked for, read alone" else "OF A LONGER FILE, NOT THE FIRST"}"
   -- (into a cache with room for few: the first addresses, the most used, as many as fit; made smaller, it keeps the first)
   let few ← world snap s!"{snap}-warm-few" (← AccountCache.create 30000 false)
-  let (fewW, _, _) ← warm { few with overlays := bigW.overlays } keysBack 4
+  let (fewW, _, _, _) ← warm { few with overlays := bigW.overlays } keysBack 4
   let firstFew := firstIn fewW.cache keysBack
   let smaller ← fewW.cache.trimTo (fewW.cache.bytes / 2)
   let firstSmaller := firstIn smaller keysBack
   IO.println s!"starting warm with room for few: {if firstFew > 0 && firstFew.toUInt64 == fewW.cache.count && fewW.cache.bytes <= 30000 then "the first addresses, as many as fit, within the bound" else s!"WRONG ({firstFew} first, {fewW.cache.count} cached, {fewW.cache.bytes} bytes)"}; {if firstSmaller > 0 && firstSmaller.toUInt64 == smaller.count && firstSmaller < firstFew then "made smaller, it keeps the first" else s!"MADE SMALLER, NOT THE FIRST ({firstSmaller} of {smaller.count})"}"
+  -- (an address whose record cannot be read, its log a directory: left out, the start goes on)
+  let bad := address 950
+  fill s!"{snap}-unread" #[recordOf (accountOf bad 5)]
+  Sys.unlink (Accounts.Shard.path s!"{snap}-unread" "accounts" 0)
+  Sys.mkdir (Accounts.Shard.path s!"{snap}-unread" "accounts" 0)
+  let unreadLog ← Accounts.Shard.openRead s!"{snap}-unread" 0 7
+  let u ← world snap s!"{snap}-warm-unread" (← AccountCache.create 1073741824 false)
+  let (uW, _, _, unread) ← warm { u with overlays := #[unreadLog] } (bad ++ keysBack.extract 0 320) 4
+  IO.println s!"starting warm with a record that cannot be read: {if unread == 1 && uW.cache.count == 10 && (uW.cache.get bad).isNone then "it is left out, the ten others in, the start goes on" else s!"WRONG ({unread} not read, {uW.cache.count} cached)"}"
   -- the accounts held across saves
   let mut hot : Array Sbpf.Account := Array.emptyWithCapacity 10
   for i in [0:10] do

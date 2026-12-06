@@ -239,32 +239,44 @@ there nor one an older log or the snapshot has: going on with either would run t
 def unreadable (s : Accounts.Shard) (loc : UInt64) : IO Unit := do
   fail s!"the accounts store cannot be read: {← s.fault ByteArray.empty loc}"
 
-/-- The account at `key` as a log has it, or else as the snapshot does (counted in `w.cache`'s counters). -/
-def World.fromStore (w : World) (key : ByteArray) : IO Sbpf.Account := do
+/-- The account at `key` as a log has it, or else as the snapshot does (counted in `w.cache`'s counters); none if
+its record cannot be read, where `strict` stops the run instead (`unreadable`). -/
+def World.fromStoreOr (w : World) (key : ByteArray) (strict : Bool) : IO (Option Sbpf.Account) := do
   for overlay in w.overlays do
     -- (`locate` that cannot read the log gives an entry of 0, and where the record is)
     let (entry, loc) ← overlay.locate ByteArray.empty key 0
     if loc != Accounts.none_ then
       let r ← overlay.recordAt ByteArray.empty loc
       if entry == 0 || r.size == 0 then
-        unreadable overlay loc
+        if strict then
+          unreadable overlay loc
+        return none
       w.cache.bump AccountCache.cOverlay 1
-      return ofRecord r
+      return some (ofRecord r)
   let id := Accounts.shardOf key 0 w.shards.size
   if h : id < w.shards.size then
     let shard := w.shards[id]
     let (entry, found) ← shard.locate ByteArray.empty key 0
     if found == Accounts.none_ then
       w.cache.bump AccountCache.cAbsent 1
-      return absent key
+      return some (absent key)
     let r ← shard.recordAt ByteArray.empty found
     if entry == 0 || r.size == 0 then
-      unreadable shard found
+      if strict then
+        unreadable shard found
+      return none
     w.cache.bump AccountCache.cSnapshot 1
-    return ofRecord r
+    return some (ofRecord r)
   else
     w.cache.bump AccountCache.cAbsent 1
-    return absent key
+    return some (absent key)
+
+/-- The account at `key` as a log has it, or else as the snapshot does; a record that cannot be read stops the run. -/
+def World.fromStore (w : World) (key : ByteArray) : IO Sbpf.Account := do
+  let r ← w.fromStoreOr key true
+  match r with
+  | some a => return a
+  | none => return absent key
 
 /-- The account at `key` as the store has it: from the cache if it is there (`AccountCache`), else as a log has it,
 or else as the snapshot does. With the cache's check on, an account found there is read from the store too, and the
@@ -496,9 +508,11 @@ def waitFor (pid : UInt64) : IO Unit := do
 `helpers` processes read them all from the store, each a share, so that their pages are in memory; then this one
 reads them again, in their order, as many as the cache has room for (the rest would only make it let go of the
 first, the most used), and puts them in, the last first: the clock's hand, which starts at the first position,
-then comes to the least used first. And how long it took, in all and to read them first (ms). (Nothing has been saved since the store was opened, so what it
+then comes to the least used first. And how long it took, in all and to read them first (ms), and how many records
+could not be read: those are left out (a warm start only saves time; were a block to read one, that read stops the
+run as any does). (Nothing has been saved since the store was opened, so what it
 reads is what the store holds, which is all the cache may take: see `AccountCache`.) -/
-def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64 × UInt64) := do
+def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64 × UInt64 × UInt64) := do
   let n := keys.size.toUInt64 / 32
   let step := if helpers > 256 then 256 else helpers
   let started ← Sys.monoMs
@@ -509,7 +523,7 @@ def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64
       Sys.dieWithParent
       let mut k := i.toUInt64
       while k < n do
-        let _ ← w.fromStore (keys.extract (32 * k).toNat (32 * k + 32).toNat)
+        let _ ← w.fromStoreOr (keys.extract (32 * k).toNat (32 * k + 32).toNat) false
         k := k + step
       Sys.exit 0
     if !(Sys.isErr pid) then
@@ -521,22 +535,29 @@ def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64
   let store : World := ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let mut got : Array Sbpf.Account := Array.emptyWithCapacity 65536
   let mut bytes := cache0.bytes
+  let mut unread : UInt64 := 0
   for k in [0:n.toNat] do
     let key := keys.extract (32 * k.toUInt64).toNat (32 * k.toUInt64 + 32).toNat
     -- (one held is newer than the store: none is, at the start, but it would go before the cache anyway)
     if held.find key == Sbpf.notFound then
-      let a ← store.fromStore key
-      let cost := AccountCache.costOf a ByteArray.empty
-      if bytes + cost > cache0.most then
-        break
-      bytes := bytes + cost
-      got := got.push a
+      let r ← store.fromStoreOr key false
+      let (ok, a) := match r with
+        | some a => (true, a)
+        | none => (false, absent key)
+      if !ok then
+        unread := unread + 1
+      else
+        let cost := AccountCache.costOf a ByteArray.empty
+        if bytes + cost > cache0.most then
+          break
+        bytes := bytes + cost
+        got := got.push a
   let mut cache := cache0
   for j in [0:got.size] do
     if h : got.size - 1 - j < got.size then
       cache := cache.put (got[got.size - 1 - j]'h) ByteArray.empty
   cache ← cache.trim
-  return (⟨shards, overlays, held, below, top, stakes, cache⟩, (← Sys.monoMs) - started, read - started)
+  return (⟨shards, overlays, held, below, top, stakes, cache⟩, (← Sys.monoMs) - started, read - started, unread)
 
 /-- The system calls a program file names that the machine does not provide (for diagnosis). -/
 def missingCalls (elf : ByteArray) (found0 : String) : String := Id.run do
@@ -3890,9 +3911,9 @@ def main : IO Unit := do
     let (why, file) ← Sys.readFileOrWhy (hotKeysFile livePath) (hotKeysRead warmMost)
     let keys := hotKeysOf file warmMost
     if why == 0 && keys.size != 0 then
-      let (warmed, took, read) ← warm world keys 32
+      let (warmed, took, read, unread) ← warm world keys 32
       world := warmed
-      IO.println s!"state        warmed {world.cache.count} accounts ({world.cache.bytes / 1048576} MB) of {keys.size / 32} in {took} ms: read from the store by 32 processes in {read} ms, then into the cache"
+      IO.println s!"state        warmed {world.cache.count} accounts ({world.cache.bytes / 1048576} MB) of {keys.size / 32} in {took} ms: read from the store by 32 processes in {read} ms, then into the cache{if unread != 0 then s!"; {unread} whose records cannot be read now left out (a block that reads one will stop)" else ""}"
   -- ---- with --votes: the vote service is told who the validators are, of this epoch and of those after
   -- it whose stakes are known
   let sock ← if votes != 0 then Sys.udpSocket else pure 0
