@@ -246,9 +246,13 @@ def main : IO Unit := do
   let mut counts : Array UInt64 := Array.emptyWithCapacity 96
   let mut shown := 0
   for path in files do
+    let (readError, fixture) ← Sys.readFileOrWhy path 0x8000000
+    if readError != 0 then
+      IO.eprintln s!"conformance: cannot read fixture {path} (error {readError})"
+      Sys.exit 1
     let parts := RunProgram.split path 47
     let folder := part parts (parts.size - 2)
-    let (kind, why) := check (← Sys.readFile path 0x8000000) onMainnet known
+    let (kind, why) := check fixture onMainnet known
     let mut at_ := folders.size
     for hf : i in [0:folders.size] do
       if folders[i]'hf.upper == folder then at_ := i
