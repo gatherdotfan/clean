@@ -184,19 +184,18 @@ def mmapAnon (len : UInt64) : IO UInt64 := do
     panic 7 0
   return p
 
-def largeClass (sz : UInt64) : UInt64 := Id.run do
-  let mut c : UInt64 := 2048
-  while c < sz do
-    c := c <<< 1
-  return c
-
-def largeSlot (cls : UInt64) : UInt64 := Id.run do
-  let mut i : UInt64 := 65
-  let mut c : UInt64 := 2048
-  while c < cls do
-    c := c <<< 1
+/-- Which of the larger classes a request of `sz` bytes (rounded up to 16, more than 1 KiB) is in: `i` for
+the class of `2048 <<< i` bytes, the smallest that holds it, whose free list is at `largeSlot i`. -/
+def largeIndex (sz : UInt64) : UInt64 := Id.run do
+  -- (the number of bits in `(sz - 1) >>> 11`)
+  let mut v := (sz - 1) >>> 11
+  let mut i : UInt64 := 0
+  while v != 0 do
+    v := v >>> 1
     i := i + 1
-  return freeLists + i * 8
+  return i
+
+def largeSlot (i : UInt64) : UInt64 := freeLists + (65 + i) * 8
 
 /-- Carves `cls` bytes off the current chunk, starting a new chunk if needed (in an arena there is no
 other chunk: running out of it is running out of memory). -/
@@ -213,15 +212,10 @@ def bump (cls : UInt64) : IO UInt64 := do
   Mem.store64 heapEnd (chunk + chunkSize)
   return chunk
 
-def alloc (size : UInt64) : IO UInt64 := do
+/-- `alloc` when the free list of its class is empty, or the class is not one of the small ones. -/
+def allocSlow (size : UInt64) : IO UInt64 := do
   let sz := (size + 15) &&& 0xFFFFFFFFFFFFFFF0
   if sz <= 1024 then
-    let slot := freeLists + (sz >>> 1)
-    let head ← Mem.load64 slot
-    if head != 0 then
-      let next ← Mem.load64 head
-      Mem.store64 slot next
-      return head
     let p ← bump sz
     return p
   -- From here on, objects are placed so that the bytes of an array (which start 24 bytes in) begin on a
@@ -230,8 +224,9 @@ def alloc (size : UInt64) : IO UInt64 := do
   if sz > hugeThreshold && !arena then
     let p ← mmapAnon (((sz + 4095) &&& errorFloor) + 4096)
     return p + 40
-  let cls := largeClass sz
-  let slot := largeSlot cls
+  let i := largeIndex sz
+  let cls := 2048 <<< i
+  let slot := largeSlot i
   let head ← Mem.load64 slot
   if head != 0 then
     let next ← Mem.load64 head
@@ -243,24 +238,40 @@ def alloc (size : UInt64) : IO UInt64 := do
   let p ← bump (cls + 64)
   return ((p + 87) &&& 0xFFFFFFFFFFFFFFC0) - 24
 
-def free (p size : UInt64) : IO Unit := do
-  let sz := (size + 15) &&& 0xFFFFFFFFFFFFFFF0
-  if sz <= 1024 then
-    let slot := freeLists + (sz >>> 1)
+/-- `size` bytes. Requests up to 1 KiB whose class has a block free take it from the head of that class's list,
+here; all else is `allocSlow`'s. (This, with `free`'s first branch, runs for most objects a program makes: it
+is kept to the few operations it needs, `(size + 15) >>> 4 <<< 3` being `sz >>> 1` for `sz` rounded up to 16.) -/
+def alloc (size : UInt64) : IO UInt64 := do
+  if size <= 1024 then
+    let slot := freeLists + ((size + 15) >>> 4 <<< 3)
     let head ← Mem.load64 slot
-    Mem.store64 p head
-    Mem.store64 slot p
-    return
+    if head != 0 then
+      Mem.store64 slot (← Mem.load64 head)
+      return head
+  allocSlow size
+
+/-- `free` for a block of more than 1 KiB. -/
+def freeLarge (p size : UInt64) : IO Unit := do
+  let sz := (size + 15) &&& 0xFFFFFFFFFFFFFFF0
   -- (a huge block mapped on its own is exactly its size, not its class's: it goes back to the system, even
   -- from an arena; one carved from the arena is its class's size and is kept)
   let start ← Mem.load64 arenaStart
   if sz > hugeThreshold && ((← Mem.load64 arenaMode) == 0 || p < start || p >= (← Mem.load64 heapEnd)) then
     let _ ← Sys.syscall 11 (p - 40) (((sz + 4095) &&& errorFloor) + 4096) 0 0 0 0
     return
-  let slot := largeSlot (largeClass sz)
+  let slot := largeSlot (largeIndex sz)
   let head ← Mem.load64 slot
   Mem.store64 p head
   Mem.store64 slot p
+
+/-- Gives back the block at `p`, which was asked for with `size`: to the head of its class's list. -/
+def free (p size : UInt64) : IO Unit := do
+  if size <= 1024 then
+    let slot := freeLists + ((size + 15) >>> 4 <<< 3)
+    Mem.store64 p (← Mem.load64 slot)
+    Mem.store64 slot p
+    return
+  freeLarge p size
 
 /-- Makes the process's memory one region of `size` bytes, mapped and touched now (MAP_POPULATE): from
 here on everything is allocated from it and freed back to it, and the system is never asked for more.

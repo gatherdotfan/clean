@@ -589,6 +589,55 @@ def hashMessage (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.
       b := putBytes b inputs[k]
   return b
 
+/-- Sends `hashMessage inputs start stop` on ring `r` (tag 0), written straight into its slot: no message is made
+first. False, as `Ipc.Ring.push` says, if the ring is full or the message does not fit a slot; false too, sending
+nothing, if it would come to `messageMost` less 64 bytes or more. -/
+def sendHashMessage (r : Ipc.Ring) (inputs : Array ByteArray) (start stop : Nat) : IO Bool := do
+  let mut size : UInt64 := 5
+  for hk : k in [0:inputs.size] do
+    if start <= k && k < stop then
+      size := size + 4 + inputs[k].size.toUInt64
+  if size + 64 >= messageMost then
+    return false
+  let at_ ← r.claim size
+  if at_ == 0 then
+    return false
+  Mem.store8 at_ 4
+  Mem.store32 (at_ + 1) (stop - start).toUInt64
+  let mut p := at_ + 5
+  for hk : k in [0:inputs.size] do
+    if start <= k && k < stop then
+      Mem.store32 p inputs[k].size.toUInt64
+      p ← putAt (p + 4) inputs[k]
+  r.publish 0 size
+  return true
+
+/-- Sends the `hashMessage` of these accounts' `LtHash.accountInput`s on ring `r` (tag 0), each input written
+straight into the ring's slot from the account: neither the inputs nor the message are made. False as
+`sendHashMessage` says. -/
+def sendHashInputs (r : Ipc.Ring) (accounts : Array Sbpf.Account) : IO Bool := do
+  let mut size : UInt64 := 5
+  for a in accounts do
+    size := size + 4 + 9 + a.data.size.toUInt64 + a.owner.size.toUInt64 + a.key.size.toUInt64
+  if size + 64 >= messageMost then
+    return false
+  let at_ ← r.claim size
+  if at_ == 0 then
+    return false
+  Mem.store8 at_ 4
+  Mem.store32 (at_ + 1) accounts.size.toUInt64
+  let mut p := at_ + 5
+  for a in accounts do
+    -- (`LtHash.accountInput`: the lamports, the data, whether it is executable, the owner, the address)
+    Mem.store32 p (9 + a.data.size.toUInt64 + a.owner.size.toUInt64 + a.key.size.toUInt64)
+    Mem.store64 (p + 4) a.lamports
+    p ← putAt (p + 12) a.data
+    Mem.store8 p (if a.executable then 1 else 0)
+    p ← putAt (p + 1) a.owner
+    p ← putAt p a.key
+  r.publish 0 size
+  return true
+
 /-- The next message of `r`, looked for `tries` times before giving up: waking a process that sleeps takes
 longer than a transaction often does, and there are cores to spare. -/
 def spinPop (r : Ipc.Ring) (tries : Nat) : IO (Option Ipc.Msg) := do
@@ -684,9 +733,8 @@ def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String)
   for hj : j in [0:shares] do
     let mut sent := false
     if hw : j < pool.size ∧ j + 1 < bounds.size then
-      let message := hashMessage inputs bounds[j] bounds[j + 1]
-      if shares > 1 && message.size.toUInt64 + 64 < messageMost then
-        sent ← pool[j].ask.push 0 message
+      if shares > 1 then
+        sent ← sendHashMessage pool[j].ask inputs bounds[j] bounds[j + 1]
     sentTo := sentTo.push sent
   let mut outs := ByteArray.emptyWithCapacity (2048 * inputs.size)
   for hj : j in [0:sentTo.size] do
