@@ -209,6 +209,16 @@ def addToFile (f : ByteArray) (c : ByteArray) (remove wide : Bool) : ByteArray :
     let sum := addBytes (ofBytes f) c remove
     (bytes sum).copySlice 0 f 0 2048
 
+/-- `addToFile f (src.extract off (off + 2048)) remove wide`, the contribution read where it lies in `src` (as
+`Parallel.hashAll` gives many, one after another) without a copy of it being made first. -/
+def addToFileAt (f src : ByteArray) (off : UInt64) (remove wide : Bool) : ByteArray :=
+  if src.size.toUInt64 < 2048 || off > src.size.toUInt64 - 2048 then f
+  else if wide then
+    let loaded := src.copySlice off.toNat f 2048 2048
+    if remove then subFile loaded else addFile loaded
+  else
+    addToFile f (src.extract off.toNat (off + 2048).toNat) remove false
+
 /-- Adds an account to the sum, or removes it. An account with no lamports does not exist, and counts for nothing. -/
 def mixAccount (sum : Array UInt64) (lamports : UInt64) (data : ByteArray) (executable : Bool) (owner pubkey : ByteArray)
     (remove : Bool) : Array UInt64 :=
