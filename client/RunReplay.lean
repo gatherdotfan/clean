@@ -20,6 +20,7 @@ import Solana.Table
 import Solana.StatusCache
 import Ipc
 import Parallel
+import Prover
 import RunBlock
 import Asking
 
@@ -82,6 +83,8 @@ def usage : String :=
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
   "  --timing       say where each block's time went\n" ++
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
+  "  --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and\n" ++
+  "                 go on executing blocks meanwhile (by default the loop checks each before it goes on)\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
@@ -3514,6 +3517,8 @@ def main : IO Unit := do
   let mut timing := false
   let mut interpret := false
   let mut checkers := 3
+  -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
+  let mut certsAside := false
   let mut workerCount := 0
   let mut programCache := Parallel.programCacheDefault
   let mut trace := Sbpf.notFound
@@ -3543,6 +3548,9 @@ def main : IO Unit := do
       i := i + 1
     else if a == "--resume" then
       resume := true
+      i := i + 1
+    else if a == "--certs-aside" then
+      certsAside := true
       i := i + 1
     else if a == "--help" then
       IO.print usage
@@ -3680,6 +3688,12 @@ def main : IO Unit := do
       workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
         Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
+  -- ---- with --live --certs-aside: the process that checks finality certificates (`Prover`)
+  let mut prover := Prover.none_
+  if live && certsAside then
+    prover ← Prover.start 16777216
+    if !prover.on then
+      fail "cannot start a process to check certificates"
   let mut signaturesChecked : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state
@@ -4164,6 +4178,32 @@ def main : IO Unit := do
             if wasAsked then
               askSlot := askSlot.set (sl.toNat % 4096) 0 (by omega)
       phases ← Phase.lap phases Phase.blocks
+      -- (with --certs-aside: the answers that came about certificates, each for the block it is about, whether or
+      -- not that block's is the one checked now; as below, a certificate that holds proves its block, and one that
+      -- does not is ignored)
+      if prover.on then
+        prover ← prover.poll
+        if prover.slots.size != 0 then
+          let mut slots : Array UInt64 := Array.emptyWithCapacity waiting.size
+          let mut ids : Array ByteArray := Array.emptyWithCapacity waiting.size
+          for x in waiting do
+            slots := slots.push x.slot
+            ids := ids.push x.id
+          let (rest, verdicts) := prover.answersFor slots ids
+          prover := rest
+          for hk : k in [0:verdicts.size] do
+            if hw : k < waiting.size then
+              let x := waiting[k]
+              match verdicts[k] with
+              | none => pure ()
+              | some holds =>
+                if !x.proven && x.final.finalSlot != 0 then
+                  if holds then
+                    waiting := waiting.set k { x with proven := true } hw
+                    certified := certified + 1
+                  else
+                    IO.println s!"slot {x.slot}: its certificate that slot {x.final.finalSlot} is final does not hold, and is ignored"
+                    waiting := waiting.set k { x with final := Alpenglow.parse ByteArray.empty } hw
       let (found, _, _, known) := next waiting final.slot final.id true
       if found == Sbpf.notFound && waitingAt waiting known != Sbpf.notFound then
         -- (the block held for that slot is not the one the chain made final: it goes, to be fetched again)
@@ -4186,15 +4226,33 @@ def main : IO Unit := do
         let via := if leads < waiting.size then leads else against
         if hv : via < waiting.size then
           let w := waiting[via]'hv
-          signers := signersFor final.manifest signers w.final.finalSlot
-          if Alpenglow.finalProven w.final signers w.version then
-            waiting := waiting.set via { w with proven := true } hv
-            chosen := unproven
-            certified := certified + 1
-          else
-            IO.println s!"slot {w.slot}: its certificate that slot {w.final.finalSlot} is final does not hold, and is ignored"
-            waiting := waiting.set via { w with final := Alpenglow.parse ByteArray.empty } hv
-            continue
+          -- (checked here, or with --certs-aside by the process that checks them: asked, and blocks are executed
+          -- ahead meanwhile, its answer taken above when it comes; the same check, `Alpenglow.finalProven` with the
+          -- same validators, either way. Here after all if it cannot be sent, or the process ended or is stuck)
+          let mut verdict : Option Bool := none
+          let mut here := !prover.on
+          if prover.on then
+            let epoch := (scheduleOf final.manifest).epochOf w.final.finalSlot
+            let (asked, why) ← prover.settle w.slot w.id w.version epoch (stakesOf final.manifest epoch).voters
+              w.block.certificates Prover.patience
+            prover := asked
+            if why != "" then
+              IO.println s!"slot {w.slot}: {why}"
+              here := true
+          if here then
+            signers := signersFor final.manifest signers w.final.finalSlot
+            verdict := some (Alpenglow.finalProven w.final signers w.version)
+          match verdict with
+          | none => pure ()
+          | some holds =>
+            if holds then
+              waiting := waiting.set via { w with proven := true } hv
+              chosen := unproven
+              certified := certified + 1
+            else
+              IO.println s!"slot {w.slot}: its certificate that slot {w.final.finalSlot} is final does not hold, and is ignored"
+              waiting := waiting.set via { w with final := Alpenglow.parse ByteArray.empty } hv
+              continue
       phases ← Phase.lap phases Phase.certs
       -- blocks that are not here are asked for: those the chain is known to need, and those old enough
       -- that the node should have delivered them by now
@@ -4460,7 +4518,8 @@ def main : IO Unit := do
         phases := Phase.restart phases
         sinceN := n
       phases ← Phase.lap phases Phase.loop
-    IO.sleep 20
+    -- (or until the answer about a certificate comes, if one was asked for)
+    prover ← prover.wait 20
     phases ← Phase.lap phases Phase.sleep
   if live || timing then
     phases ← Phase.lap phases Phase.loop
