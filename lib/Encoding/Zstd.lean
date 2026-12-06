@@ -402,10 +402,20 @@ structure Decoder where
   /-- frames ended so far, and the most output one of them made -/
   frames : UInt64
   largest : UInt64
+  /-- the most a block of this frame may hold, or make: its window, or 128 KiB if that is less (RFC 8878's
+  Block_Maximum_Size) -/
+  blockMax : Nat
+  /-- the frame's output, as its header gives it (`unknownSize` if it does not) -/
+  content : UInt64
   deriving Inhabited
 
+/-- A frame's header that does not give the size of its output (as libzstd has it: a size of 2^64 - 1 in a
+header is taken to be this too). -/
+def unknownSize : UInt64 := 0xFFFFFFFFFFFFFFFF
+
 def Decoder.create : Decoder :=
-  ⟨ByteArray.empty, ByteArray.empty, 0, 0, false, false, 1, 4, 8, none, none, none, noHuffman, 0, false, "", 0, 0⟩
+  ⟨ByteArray.empty, ByteArray.empty, 0, 0, false, false, 1, 4, 8, none, none, none, noHuffman, 0, false, "", 0, 0,
+    131072, 0xFFFFFFFFFFFFFFFF⟩
 
 def Decoder.fail (d : Decoder) (why : String) : Decoder := { d with error := why }
 
@@ -540,11 +550,17 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
   let before := d.produced
   -- the literals no sequence has used yet
   let mut left := literals.size
+  -- (with no sequences, the section ends with its count)
+  if count == 0 && o != stop then
+    return (d.fail "bytes after a block's sequences", out)
   if count != 0 then
     if o >= stop then
       return (d.fail "truncated sequences", out)
     let modes := Wire.u8 b o
     o := o + 1
+    -- (its two lowest bits are reserved, and must be zero)
+    if modes &&& 3 != 0 then
+      return (d.fail "reserved bits set in the sequences' modes", out)
     let (ll, o1) := chooseTable (modes >>> 6) b o stop defaultLiteralLengths d.literalLengths 9 35
     if !(Wire.ok o1) then
       return (d.fail "invalid literal-length table", out)
@@ -737,10 +753,10 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
             d := d.fail "the stream needs a dictionary"
           else
             let mut windowSize := 0
+            let at_ := o + 5 + (if single then 0 else 1) + dictionaryBytes
+            let content := if sizeBytes == 0 then unknownSize else if sizeBytes == 1 then Wire.u8 b at_
+              else if sizeBytes == 2 then Wire.u16 b at_ + 256 else if sizeBytes == 4 then Wire.u32 b at_ else Wire.u64 b at_
             if single then
-              let at_ := o + 5 + dictionaryBytes
-              let content := if sizeBytes == 1 then Wire.u8 b at_ else if sizeBytes == 2 then Wire.u16 b at_ + 256
-                else if sizeBytes == 4 then Wire.u32 b at_ else Wire.u64 b at_
               windowSize := if content > 0x8000000 then 0x8000001 else content.toNat
             else
               let w := (b[o + 5]'(by omega)).toNat
@@ -760,6 +776,7 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
               d := { d with windowSize := reach, produced := 0, inFrame := true, checksum := checked }
               d := { d with rep1 := 1, rep2 := 4, rep3 := 8, atEnd := false }
               d := { d with literalLengths := none, offsets := none, matchLengths := none, huffman := noHuffman }
+              d := { d with blockMax := min windowSize 131072, content := content }
               o := o + headerSize
     else
       -- a block: three bytes of header, then its content
@@ -774,6 +791,8 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
         let trailer := if last && d.checksum then 4 else 0
         if size > 131072 || kind == 3 then
           d := d.fail "invalid block header"
+        else if stored.toNat > d.blockMax then
+          d := d.fail "a block is larger than its frame's window"
         else if o + 3 + stored.toNat + trailer > b.size then
           waiting := true
         else
@@ -789,6 +808,10 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
             out := grown
           -- the block's output goes into the ring (only as much of its end as the ring holds)
           let made := out.size - before
+          if d.error == "" && made > d.blockMax then
+            d := d.fail "a block makes more than its frame's window"
+          else if d.error == "" && last && d.content != unknownSize && d.produced + made.toUInt64 != d.content then
+            d := d.fail "the frame's output is not the size its header gives"
           let ring := window.size
           let kept := min made ring
           let from_ := out.size - kept
