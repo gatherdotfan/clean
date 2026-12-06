@@ -97,7 +97,7 @@ def synthetic : IO Unit := do
     if !(Fast.sameAt x 0 f 0 2048) || !(Fast.sameAt y 0 f 0 2048) || !(Fast.sameAt z 0 f 0 2048) || !(Fast.sameAt z2 0 f 0 2048) then
       bad := bad + 1
     prev := x ++ y.extract 0 4
-  let r := (Blake3.rootNodeBy prev 0).bytes 2048
+  let r := (Blake3.rootNodeBy prev false).bytes 2048
   IO.println s!"chain: 20000 steps, differ {bad}, end {Fast.le64 r 0}"
 
 def argAt (i : Nat) : IO String := do
