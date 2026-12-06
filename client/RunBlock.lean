@@ -29,7 +29,7 @@ def usage : String :=
   "                      (default 127.0.0.1:9184)\n" ++
   "  --peers N           how many validators to ask (default 24)\n" ++
   "  --save FILE         also write the block to FILE: its shreds, its leader, and what links it to its parent\n" ++
-  "  --file FILE         verify a block saved with --save instead of fetching one; needs no network\n" ++
+  "  --file FILE         verify a saved block offline; cannot be combined with SLOT, --node or --save\n" ++
   "\n" ++
   "Checks: each shred's Merkle path, the leader's signature on every set of shreds, that each\n" ++
   "set follows the one before, that the entries' hashes form an unbroken proof of history\n" ++
@@ -498,6 +498,7 @@ def main : IO Unit := do
   let mut slot : UInt64 := 0
   let mut save := ""
   let mut file : Option String := none
+  let mut fetchOption := ""
   let mut node := "127.0.0.1:9184"
   let mut want : UInt64 := 24
   let mut i := 2
@@ -512,11 +513,16 @@ def main : IO Unit := do
         return
       let v := RunProgram.part args (i + 1)
       if a == "--file" then
-        if file.isNone then file := some v
+        if file.isSome then
+          RunProgram.fail "--file may only be specified once"
+          return
+        file := some v
       else if a == "--node" then
         node := v
+        fetchOption := a
       else if a == "--save" then
         save := v
+        fetchOption := a
       else
         want := number v
       i := i + 2
@@ -528,6 +534,12 @@ def main : IO Unit := do
 
   match file with
   | some path =>
+    if slot != 0 then
+      RunProgram.fail "--file cannot be used with a slot"
+      return
+    if fetchOption != "" then
+      RunProgram.fail s!"--file cannot be used with {fetchOption}"
+      return
     fromFile path
     return
   | none => pure ()
