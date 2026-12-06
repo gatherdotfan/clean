@@ -1,0 +1,2 @@
+missing index: 1/2, complete false
+all present: 2/2, complete true

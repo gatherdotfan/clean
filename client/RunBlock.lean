@@ -47,6 +47,50 @@ structure Peer where
 /-- The most an answer to `httpGet` may hold: the list of every node is a few megabytes. -/
 def httpMaxAnswer : Nat := 67108864
 
+/-- Header names are ASCII and case-insensitive; the name here includes its colon. -/
+private def headerStarts (b : ByteArray) (start stop : Nat) (name : String) : Bool := Id.run do
+  let key := name.toUTF8
+  if start + key.size > stop then return false
+  for h : j in [0:key.size] do
+    if h2 : start + j < b.size then
+      let c := b[start + j]'h2
+      if (if 65 <= c && c <= 90 then c + 32 else c) != key[j]'h.upper then return false
+    else return false
+  return true
+
+/-- The node's whole successful HTTP/1.x response. A lengthless HTTP/1.0 body ends at EOF. -/
+def httpBody (b : ByteArray) : ByteArray := Id.run do
+  if h : 12 < b.size then
+    if !(Wire.eqAt b 0 "HTTP/1.0 200".toUTF8 0 12 || Wire.eqAt b 0 "HTTP/1.1 200".toUTF8 0 12) ||
+        (b[12]'h != 32 && b[12]'h != 13) then return ByteArray.empty
+  else return ByteArray.empty
+  let mut start := 0
+  let mut length := httpMaxAnswer + 1  -- no Content-Length yet
+  for h : i in [0:b.size] do
+    if h2 : i + 1 < b.size then
+      if b[i]'h.upper == 13 && b[i + 1]'h2 == 10 then
+        if start == i then
+          if length <= httpMaxAnswer && b.size - (i + 2) != length then return ByteArray.empty
+          return b.extract (i + 2) b.size
+        if headerStarts b start i "transfer-encoding:" then return ByteArray.empty
+        if headerStarts b start i "content-length:" then
+          let mut n := 0
+          let mut digits := false
+          let mut trailing := false
+          for c in b.extract (start + 15) i do
+            if c == 32 || c == 9 then
+              trailing := digits
+            else
+              if c < 48 || c > 57 || trailing then return ByteArray.empty
+              digits := true
+              n := n * 10 + (c - 48).toNat
+              if n > httpMaxAnswer then return ByteArray.empty
+          if !digits then return ByteArray.empty
+          if length <= httpMaxAnswer && length != n then return ByteArray.empty
+          length := n
+        start := i + 2
+  return ByteArray.empty
+
 /-- GET over plain HTTP. Returns the body, or empty. The callers poll on their own loops, so it never
 waits long: two seconds to connect (a connect waits by the send timeout) and between reads, and ten for
 the whole exchange; an answer that is not complete by then, or is larger than `httpMaxAnswer`, is
@@ -67,16 +111,16 @@ def httpGet (ip : UInt32) (port : UInt16) (path : String) : IO ByteArray := do
     if (← Sys.nowUs) >= deadline || all.size > httpMaxAnswer then
       Sys.close fd
       return ByteArray.empty
-    let chunk ← Sys.read fd 65536
-    if chunk.size == 0 then
-      break
-    all := all ++ chunk
+    let chunk := Sys.scratch 65536
+    let n ← Sys.syscall 0 fd (Unsafe.addr chunk + 24) 65536 0 0 0
+    if Sys.isErr n then
+      if Sys.errno n == 4 then continue
+      Sys.close fd
+      return ByteArray.empty
+    if n == 0 then break
+    all := all ++ (← Sys.setSize chunk n)
   Sys.close fd
-  for i in [0:all.size] do
-    if h : i + 3 < all.size then
-      if all[i]'(by omega) == 13 && all[i + 1]'(by omega) == 10 && all[i + 2]'(by omega) == 13 && all[i + 3]'h == 10 then
-        return all.extract (i + 4) all.size
-  return ByteArray.empty
+  return httpBody all
 
 /-- Where `needle` first occurs in `b` at or after `from_`, or `b.size`. -/
 def findAt (b needle : ByteArray) (from_ : Nat) : Nat := Id.run do
@@ -87,23 +131,39 @@ def findAt (b needle : ByteArray) (from_ : Nat) : Nat := Id.run do
         return i
   return b.size
 
-/-- The text after `"name": ` at or after `from_`, up to the next quote, comma or newline. -/
+private def jsonSpace (c : UInt8) : Bool :=
+  c == 32 || c == 9 || c == 10 || c == 13
+
+private def skipJsonSpace (b : ByteArray) (start : Nat) : Nat := Id.run do
+  for h : i in [start:b.size] do
+    if !jsonSpace (b[i]'h.upper) then return i
+  return b.size
+
+/-- The text of a scalar field at or after `from_`, without its surrounding quotes or whitespace. -/
 def jsonField (b : ByteArray) (name : String) (from_ : Nat) : String := Id.run do
-  let key := s!"\"{name}\": ".toUTF8
-  let at_ := findAt b key from_
-  if at_ == b.size then
-    return ""
-  let mut start := at_ + key.size
-  if h : start < b.size then
-    if b[start] == 34 then
-      start := start + 1
-  let mut stop := start
-  for h : k in [start:b.size] do
-    let c := b[k]'h.upper
-    if c == 34 || c == 44 || c == 10 || c == 125 then
-      break
-    stop := k + 1
-  return String.fromUTF8! (b.extract start stop)
+  let key := s!"\"{name}\"".toUTF8
+  let mut at_ := findAt b key from_
+  while at_ < b.size do
+    let sep := skipJsonSpace b (at_ + key.size)
+    if h : sep < b.size then
+      if b[sep] == 58 then
+        let value := skipJsonSpace b (sep + 1)
+        if hv : value < b.size then
+          let quoted := b[value] == 34
+          let start := if quoted then value + 1 else value
+          let mut stop := start
+          let mut escaped := false
+          for hk : k in [start:b.size] do
+            let c := b[k]'hk.upper
+            if quoted then
+              if !escaped && c == 34 then break
+              escaped := !escaped && c == 92
+            else if jsonSpace c || c == 44 || c == 125 || c == 93 then break
+            stop := k + 1
+          return String.fromUTF8! (b.extract start stop)
+        return ""
+    at_ := findAt b key (at_ + key.size)
+  return ""
 
 def number (s : String) : UInt64 :=
   match RunProgram.number s with
@@ -162,6 +222,15 @@ def ending (f : Fetch) : ByteArray × ByteArray := Id.run do
   else
     return (ByteArray.empty, ByteArray.empty)
 
+/-- Cached positions inside the range being fetched, including both endpoints. -/
+private def countRange (shreds : Vector ByteArray Shred.maxData) (first last : Nat) : UInt64 := Id.run do
+  let mut count : UInt64 := 0
+  for i in [first:last + 1] do
+    if h : i < Shred.maxData then
+      if (shreds[i]'h).size != 0 then
+        count := count + 1
+  return count
+
 /-- Fetches the data shreds of `slot` by repair: first asks everyone for the
 slot's highest shred, to learn where it ends, then asks for each shred it
 lacks, one validator per shred, and asks again only for those still missing
@@ -176,12 +245,14 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   let mut peers := peers0
   let mut shreds : Vector ByteArray Shred.maxData := Vector.replicate Shred.maxData ByteArray.empty
   let mut last := knownLast
+  let mut first := if knownLast < Shred.maxData && tail != 0 then knownLast + 1 - tail else 0
+  let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1 - first
   let mut have_ : UInt64 := 0
   -- shreds in hand before asking: only the others are requested
   for h : i in [0:already.size] do
     let p := already[i]'h.upper
     if h2 : i < Shred.maxData then
-      if p.size != 0 then
+      if p.size != 0 && first <= i && i <= knownLast then
         shreds := shreds.set i p h2
         have_ := have_ + 1
   let mut requests : UInt64 := 0
@@ -189,10 +260,8 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   -- the roots of sets found signed by the leader
   let mut signed : Array ByteArray := Array.emptyWithCapacity 16
   let mut nonce : UInt64 := 1
-  -- when each shred was last asked for
-  let mut asked : Vector UInt64 Shred.maxData := Vector.replicate Shred.maxData 0
-  let mut first := 0
-  let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1
+  -- when and from whom each shred was last requested
+  let mut asked : Vector (UInt64 × Nat) Shred.maxData := Vector.replicate Shred.maxData (0, 0)
   let started ← Sys.monoMs
   let deadline := started + budgetMs
   let mut round : UInt64 := 0
@@ -217,22 +286,27 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
       let mut sent := 0
       for h2 : i in [first:last + 1] do
         have hi : i < Shred.maxData := by have : i < last + 1 := h2.upper; omega
-        if shreds[i].size == 0 && sent < 400 && now - asked[i] >= 200 then
-          if (← Sys.monoMs) >= deadline then
+        let (askedAt, previousPeer) := asked[i]
+        if shreds[i].size == 0 && sent < 400 && now - askedAt >= 200 then
+          if peers.size == 0 || (← Sys.monoMs) >= deadline then
             break
-          asked := asked.set i now
-          -- prefer peers that have answered; fall back to the rest
           let mut chosen := peers.size
-          for _ in [0:peers.size] do
-            turn := (turn + 1) % peers.size.toUInt64
-            if h3 : chosen >= peers.size ∧ turn.toNat < peers.size then
-              if (peers[turn.toNat]'h3.right).state == 1 then
-                chosen := turn.toNat
-          if chosen >= peers.size then
-            turn := (turn + 1) % peers.size.toUInt64
-            chosen := turn.toNat
-          -- (with nobody to ask there is nothing to send)
+          if askedAt != 0 then
+            -- A retry for this position goes to the next candidate, even if it has yet to reply.
+            chosen := (previousPeer + 1) % peers.size
+          else
+            -- For a new position, rotate among peers that have replied, then fall back to the rest.
+            for _ in [0:peers.size] do
+              turn := (turn + 1) % peers.size.toUInt64
+              if h3 : turn.toNat < peers.size then
+                if (peers[turn.toNat]'h3).state == 1 then
+                  chosen := turn.toNat
+                  break
+            if chosen >= peers.size then
+              turn := (turn + 1) % peers.size.toUInt64
+              chosen := turn.toNat
           if h3 : chosen < peers.size then
+            asked := asked.set i (now, chosen)
             let p := peers[chosen]'h3
             port.send p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key wall nonce slot i.toUInt64)
             nonce := nonce + 1
@@ -274,9 +348,8 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
                 last := h.index.toNat
                 first := if tail != 0 && last + 1 > tail then last + 1 - tail else 0
                 wanted := last + 1 - first
-                if tail != 0 then
-                  have_ := 0
-              if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
+                have_ := countRange shreds first last
+              if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (first <= h.index.toNat && h.index.toNat <= last) then
                 shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
       if (← Sys.monoMs) >= listenUntil || (last < Shred.maxData && (have_ >= wanted.toUInt64 || !endKnown)) then
@@ -403,20 +476,25 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
       if ip != 0 && port != 0 && jsonField listing "shredVersion" at_ == shredVersion then
         known := known.push ⟨key, ip, port, 0⟩
     at_ := findAt listing "\"identity\": ".toUTF8 (at_ + 1)
-  let random ← IO.getRandomBytes 8
-  let mut peers : Array Peer := Array.emptyWithCapacity want
-  -- every `stride`-th of them, from a random one of the first
-  let stride := if known.size > want then known.size / want else 1
-  let offset := (Wire.u64 random 0).toNat % stride
-  for h : j in [0:known.size] do
-    if j % stride == offset && peers.size < want then
-      peers := peers.push (known[j]'h.upper)
+  let count := min want known.size
+  let mut peers : Array Peer := Array.emptyWithCapacity count
+  if count == known.size then
+    peers := known
+  else if count != 0 then
+    -- Space the sample around the whole list and rotate it by a random offset.
+    let random ← IO.getRandomBytes 8
+    let offset := (Wire.u64 random 0).toNat % known.size
+    for j in [0:count] do
+      let i := (offset + j * known.size / count) % known.size
+      if h : i < known.size then
+        peers := peers.push (known[i]'h)
   return (number (jsonField summary "tipSlot" 0), candidates, peers, known.size)
 
 def main : IO Unit := do
   let args ← RunProgram.args
   let mut slot : UInt64 := 0
   let mut save := ""
+  let mut file : Option String := none
   let mut node := "127.0.0.1:9184"
   let mut want : UInt64 := 24
   let mut i := 2
@@ -431,9 +509,8 @@ def main : IO Unit := do
         return
       let v := RunProgram.part args (i + 1)
       if a == "--file" then
-        fromFile v
-        return
-      if a == "--node" then
+        if file.isNone then file := some v
+      else if a == "--node" then
         node := v
       else if a == "--save" then
         save := v
@@ -446,10 +523,19 @@ def main : IO Unit := do
         RunProgram.fail s!"'{a}' is not a slot number"
       i := i + 1
 
+  match file with
+  | some path =>
+    fromFile path
+    return
+  | none => pure ()
+
   let (tip, candidates, peers, known) ← learn node want.toNat
   if peers.size == 0 then
     RunProgram.fail s!"no leansol node answers at {node}, or it knows no validator with a repair address yet (start one with --metrics and give it a minute, or name one with --node)"
   if slot == 0 then
+    if tip < 24 then
+      RunProgram.fail s!"cannot choose a block 24 slots behind tip {tip}: give an explicit slot or wait for the tip to advance"
+      return
     slot := tip - 24
   let seed ← IO.getRandomBytes 32
   let pubkey := Ed25519.publicKey seed
