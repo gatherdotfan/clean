@@ -1,6 +1,7 @@
 import Layout
 import Directory
 import RunBlock
+import Solana.LeaderSchedule
 
 /-!
 # The block tile
@@ -33,6 +34,9 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
   Tile.lock "block"
   -- keys that led recently, newest first: the next leader is usually one of them
   let mut leaders := ByteArray.emptyWithCapacity (32 * 64)
+  let mut schedule := cfg.schedule
+  let mut covered := (LeaderSchedule.covers schedule).2
+  let mut scheduleError := ""
   let mut lastSlot : UInt64 := 0
   let mut turn : UInt64 := 0
   repeat
@@ -48,6 +52,16 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
     if tip > 64 && lastSlot < tip && known.size >= 8 then
       -- a slot old enough that validators have all of it, and not one already done
       let slot := if tip - 24 > lastSlot then tip - 24 else lastSlot + 1
+      if cfg.stateDir != "" && slot >= covered then
+        let (more, wrong) ← LeaderSchedule.extend cfg.epochSchedule schedule s!"{cfg.stateDir}/live" 0
+        schedule := more
+        covered := (LeaderSchedule.covers schedule).2
+        if wrong != "" && wrong != scheduleError then
+          IO.eprintln s!"leansol: {cfg.stateDir}/live {wrong}: the leader schedule is not known past the epoch before it"
+        scheduleError := wrong
+      let leader := LeaderSchedule.leaderAt schedule slot
+      if cfg.stateDir != "" && leader.size != 32 then
+        continue
       lastSlot := slot
       let mut peers : Array RunBlock.Peer := Array.emptyWithCapacity 24
       -- every `stride`-th of them, from another of the first each time
@@ -69,7 +83,8 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
         m.add M.blockRequests tail.requests
         let (previous, previousRoot) := RunBlock.ending tail
         let t1 ← Sys.monoMs
-        let r := Block.verify shreds (leaders ++ snap.keys) 0 previous previousRoot
+        let candidates := if leader.size == 32 then leader else leaders ++ snap.keys
+        let r := Block.verify shreds candidates 0 previous previousRoot
         let t2 ← Sys.monoMs
         if r.error != "" then
           m.add M.blocksBad 1

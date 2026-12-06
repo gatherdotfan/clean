@@ -1,10 +1,11 @@
 import BlockTile
+import Solana.LeaderSchedule
 
 /-! Observe the slot requests of a real block sampler. All directory rows point to one loopback socket. -/
 
 def samplerLoopback : UInt32 := 0x7f000001
 
-def samplerFixture (port : UInt16) : IO (Shared × Config) := do
+def samplerFixture (port : UInt16) (listedLeader : ByteArray) : IO (Shared × Config) := do
   let waiter ← Ipc.Waiter.create
   let sh : Shared := {
     metrics := (← Ipc.Metrics.create), sock := noFd, toVerify := #[], toGossip := #[],
@@ -20,7 +21,8 @@ def samplerFixture (port : UInt16) : IO (Shared × Config) := do
     stateDir := "", net := "socket", spool := "", spoolMinFree := 0, tpuPort := 0, transactions := "" }
   let mut nodes := Nodes.create 8
   for i in [0:8] do
-    nodes := nodes.append (Sha256.hash (Wire.putU64 ByteArray.empty i.toUInt64)) 0
+    let key := if i == 0 && listedLeader.size == 32 then listedLeader else Sha256.hash (Wire.putU64 ByteArray.empty i.toUInt64)
+    nodes := nodes.append key 0
     nodes := (nodes.set i Nodes.fRepair (packAddr samplerLoopback port)).set i Nodes.fShred 1
   Directory.write sh.directory nodes
   return (sh, cfg)
@@ -40,11 +42,43 @@ def sawRequest (fd slot waitMs : UInt64) : IO Bool := do
       return true
   return false
 
+/-- Offer the bundled block exactly as saved. The sampler's published schedule names its signer. -/
+def scheduledSample (fd : UInt64) (file : ByteArray) (inDirectory : Bool) : IO Unit := do
+  let leader := file.extract 8 40
+  let slot := (Shred.parse (file.extract 104 (104 + Shred.dataPayload))).slot
+  let count := (file.size - 104) / Shred.dataPayload
+  let stakes : Snapshot.EpochStakes := ⟨0, 1, #[⟨leader, leader, 1, Fast.zeroed 48 48, leader, 0⟩]⟩
+  let schedule := LeaderSchedule.entry stakes slot 4 0
+  let (sh, cfg) ← samplerFixture (← Sys.localPort fd) (if inDirectory then leader else ByteArray.empty)
+  sh.metrics.set M.tipSlot (slot + 24)
+  let pid ← startSampler sh { cfg with stateDir := "build/tests", schedule := schedule }
+  if Sys.isErr pid then
+    IO.println "could not start scheduled sampler"
+    return
+  let start ← Sys.monoMs
+  while (← Sys.monoMs) - start < 25000 do
+    if (← sh.metrics.get M.blocksOk) + (← sh.metrics.get M.blocksBad) > 0 then
+      break
+    let d ← Sys.recvFrom fd 2048
+    if d.data.size == 160 && Wire.u64 d.data 144 == slot then
+      let kind := Wire.u32 d.data 0
+      if kind == Repair.highestWindowIndex || kind == Repair.windowIndex then
+        let index := if kind == Repair.highestWindowIndex then count - 1 else (Wire.u64 d.data 152).toNat
+        if index < count then
+          let at_ := 104 + index * Shred.dataPayload
+          let reply := file.extract at_ (at_ + Shred.dataPayload) ++ d.data.extract 140 144
+          let _ ← Sys.sendTo fd d.ip d.port reply
+  Sys.kill pid 9
+  let _ ← Sys.waitChild
+  let accepted ← sh.metrics.get M.blocksOk
+  let rejected ← sh.metrics.get M.blocksBad
+  IO.println s!"scheduled signer in directory {inDirectory}: blocks verified {accepted}, rejected {rejected}"
+
 def main : IO Unit := do
   let fd ← Sys.udpSocket
   let _ ← Sys.bind fd samplerLoopback 0
   Sys.setTimeout fd 20 50
-  let (sh, cfg) ← samplerFixture (← Sys.localPort fd)
+  let (sh, cfg) ← samplerFixture (← Sys.localPort fd) ByteArray.empty
   sh.metrics.set M.tipSlot 100
   let pid ← startSampler sh cfg
   if Sys.isErr pid then
@@ -70,5 +104,8 @@ def main : IO Unit := do
   let early ← sawRequest fd 176 4000
   Sys.kill delayed 9
   let _ ← Sys.waitChild
-  Sys.close fd
   IO.println s!"sampled within four seconds on a 4294968-second interval: {early}"
+  let file ← IO.FS.readBinFile "tests/blocks/mainnet-474319150.block"
+  scheduledSample fd file true
+  scheduledSample fd file false
+  Sys.close fd
