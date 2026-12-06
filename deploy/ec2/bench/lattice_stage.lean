@@ -13,7 +13,8 @@ that run transactions and the one that hashes aside). Then, ROUNDS times (timed 
          `copied`, as it did before: each account's input made, then the message (`Parallel.hashMessage`),
          then the message pushed
   moved  as `RunReplay.latticeMoved` does at the end of the block: every account's `LtHash.accountInput`, then
-         `Parallel.hashAll` across the nine rings, its answers taken back
+         `Parallel.hashAll` across the nine rings, its answers taken back; with `copied`, `hashAllCopied`:
+         `hashAll` as it was before, each share's message made (`Parallel.hashMessage`) and then pushed
 
 No worker runs: before each `hashAll` the answer of each worker (its share hashed, worked out once
 beforehand with `Parallel.hashes`, as `Parallel.worker` does it) is put in its ring, so that what is timed is
@@ -71,6 +72,32 @@ def boundsOf (inputs : Array ByteArray) (shares : Nat) : Array Nat := Id.run do
   while bounds.size <= shares do
     bounds := bounds.push inputs.size
   return bounds
+
+/-- `Parallel.hashAll` as it was before it wrote each share's message straight into the ring
+(`Parallel.sendHashMessage`): the message made, then pushed. (No worker here can end: no time limit.) -/
+def hashAllCopied (pool : Array Parallel.Worker) (inputs : Array ByteArray) : IO ByteArray := do
+  let shares := if pool.size != 0 && inputs.size >= 64 then pool.size else 1
+  let bounds := boundsOf inputs shares
+  let mut sentTo : Array Bool := Array.emptyWithCapacity shares
+  for hj : j in [0:shares] do
+    let mut sent := false
+    if hw : j < pool.size ∧ j + 1 < bounds.size then
+      let message := Parallel.hashMessage inputs bounds[j] bounds[j + 1]
+      if shares > 1 && message.size.toUInt64 + 64 < Parallel.messageMost then
+        sent ← pool[j].ask.push 0 message
+    sentTo := sentTo.push sent
+  let mut outs := ByteArray.emptyWithCapacity (2048 * inputs.size)
+  for hj : j in [0:sentTo.size] do
+    let mut got : Option Ipc.Msg := none
+    if hw : j < pool.size then
+      if sentTo[j] then
+        while got.isNone do
+          got ← Parallel.spinPop pool[j].hear 20000
+          if got.isNone then
+            got ← pool[j].hear.recv 1000
+    if hb : j + 1 < bounds.size then
+      outs := outs ++ (match got with | some m => m.data | none => Parallel.hashes inputs bounds[j] bounds[j + 1])
+  return outs
 
 def sumOf (outs : ByteArray) (n : Nat) : ByteArray := Id.run do
   let mut f := LtHash.toFile LtHash.zero
@@ -152,7 +179,7 @@ def main : IO Unit := do
     let mut inputs : Array ByteArray := Array.emptyWithCapacity accounts.size
     for x in accounts do
       inputs := inputs.push (LtHash.accountInput x.lamports x.data x.executable x.owner x.key)
-    let outs ← Parallel.hashAll pool inputs "" 0
+    let outs ← if copied then hashAllCopied pool inputs else Parallel.hashAll pool inputs "" 0
     let t5 ← Mem.rdtsc
     if shared then
       for hj : j in [0:pool.size] do
