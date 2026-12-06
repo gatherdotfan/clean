@@ -127,12 +127,19 @@ def Bank.addProgram (bank : Bank) (id : ByteArray) (program : Sbpf.Program) : Ba
 
 def hasProgram (bank : Bank) (id : ByteArray) : Bool := bank.machine.find id != Sbpf.notFound
 
+/-- Is `key` one of `keys`? -/
+def named (keys : Array ByteArray) (key : ByteArray) : Bool := Id.run do
+  for k in keys do
+    if k == key then
+      return true
+  return false
+
 /-- Programs live in accounts. For each of `keys` that is a program account
 of the loader, the code in its program data account is loaded and registered,
 callable from the slot after it was deployed. A program whose data account
 was closed stops being callable. With `all` unset, programs that are already
 registered are left alone; with it, they are read again where their data
-account is among the accounts. -/
+account is among the accounts, or is among `keys` and no longer stored. -/
 def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank := Id.run do
   -- (only an account a loader owns can be a program: each such account, by the first eight bytes of its owner,
   -- sets a bit for its address, so that a key whose bit is not set need not be looked for among them all)
@@ -154,8 +161,11 @@ def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank
         let program := (Sbpf.parse account.data).verified
         out := { out with machine := out.machine.add key { program with since := (if program.error != "" then 0xFFFFFFFFFFFFFFFF else 0), packed := account.owner == loaderV1 } }
       else if account.owner == Sbpf.loaderId && Sbpf.loaderKind account == 2
-          && (!(hasProgram out key) || (all && find out.accounts (account.data.extract 4 36) != Sbpf.notFound)) then
-        -- (a registered program is read again only if its code is at hand: whatever changed it had to name it)
+          && (!(hasProgram out key) || (all && (find out.accounts (account.data.extract 4 36) != Sbpf.notFound
+            || named keys (account.data.extract 4 36)))) then
+        -- (a registered program is read again only if its code is at hand: whatever changed it had to name it.
+        -- Closing it named its program data account and left it with nothing, so it is no longer stored: then
+        -- there is no code, and the program is closed.)
         let holder := find out.accounts (account.data.extract 4 36)
         let code := if h : holder < out.accounts.size then out.accounts[holder].data else ByteArray.empty
         let program := if code.size > 45 && Wire.u32 code 0 == 3 then (Sbpf.parse (code.extract 45 code.size)).verified
