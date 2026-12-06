@@ -96,6 +96,19 @@ structure Contact where
   votes : UInt64
   deriving Inhabited
 
+/-- A ContactInfo vector uses a canonical compact-u16 length. Each element
+occupies at least `minBytes` bytes in the remaining input. -/
+private def contactLength (b : ByteArray) (o minBytes : Nat) : UInt16 × Nat :=
+  let width := varintLen b o
+  if width == 0 || width > 3 then (0, bad)
+  else
+    let start := o + width
+    let last := u8 b (start - 1)
+    let count := (varint b o).toUInt16
+    if (width > 1 && last == 0) || (width == 3 && last > 3) ||
+        count.toNat > (b.size - start) / minBytes then (0, bad)
+    else (count, start)
+
 /-- Decodes the `ContactInfo` whose public key starts at `p`. `stop` is
 `Wire.bad` when the record is malformed. -/
 def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
@@ -116,12 +129,10 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
   let client := varint b o
   let o := skipVarint b o
   -- addresses
-  let naddrs := varint b o
-  let mut q := skipVarint b o
-  if naddrs > 16 then
-    q := bad
-  let mut ips : Array UInt32 := Array.emptyWithCapacity 4
-  for _ in [0:(min naddrs 16).toNat] do
+  let (naddrs, start) := contactLength b o 8
+  let mut q := start
+  let mut ips : Array UInt32 := Array.emptyWithCapacity naddrs.toNat
+  for _ in [0:naddrs.toNat] do
     let tag := u32 b q
     if q >= b.size then
       q := bad
@@ -134,10 +145,8 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
     else
       q := bad
   -- sockets: (key, address index, port offset from the previous entry)
-  let nsock := varint b q
-  q := skipVarint b q
-  if nsock > 32 then
-    q := bad
+  let (nsock, socketsStart) := contactLength b q 3
+  q := socketsStart
   let mut port : UInt64 := 0
   let mut gossipIp : UInt32 := 0
   let mut gossipPort : UInt16 := 0
@@ -145,7 +154,7 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
   let mut tvu : UInt64 := 0
   let mut rpc : UInt64 := 0
   let mut votes : UInt64 := 0
-  for _ in [0:(min nsock 32).toNat] do
+  for _ in [0:nsock.toNat] do
     -- two bytes: the key, then the address index
     let key := u8 b q
     let idx := (u16 b q >>> 8).toNat
@@ -169,15 +178,11 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
       if key == 13 && ok q then
         votes := addr
   -- extensions: (type, length, bytes)
-  let next := varint b q
-  q := skipVarint b q
-  if next > 32 then
-    q := bad
-  for _ in [0:(min next 32).toNat] do
-    q := adv b q 1
-    let len := varint b q
-    q := skipVarint b q
-    q := skipN b q len 1
+  let (extensions, extensionsStart) := contactLength b q 2
+  q := extensionsStart
+  for _ in [0:extensions.toNat] do
+    let (length, valueStart) := contactLength b (adv b q 1) 1
+    q := adv b valueStart length.toNat
   return ⟨q, wallclock, shred, major, minor, patch, client, gossipIp, gossipPort, repair, tvu, rpc, votes⟩
 
 /-- Offset one past the record of the given kind whose body starts at `p`. -/
@@ -270,7 +275,7 @@ structure Info where
 def scan (b : ByteArray) (o : Nat) : Info :=
   let kind := (u32 b o).toNat
   let p := adv b o 4
-  if p > b.size || kind >= 14 then ⟨kind, 0, 0, bad⟩
+  if p > b.size || kind >= kindCount then ⟨kind, 0, 0, bad⟩
   else
     let stop := stopOf b kind p
     -- Vote, LowestSlot and EpochSlots put a one-byte index before the key,

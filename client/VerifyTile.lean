@@ -18,6 +18,15 @@ def forward (ring : Ipc.Ring) (tag : UInt64) (data : ByteArray) : IO Unit := do
       return
     IO.sleep 1
 
+/-- Classifies a failed record scan. Only a complete CRDS discriminant identifies an unknown tag. -/
+def noteUnscannableRecord (m : Ipc.Metrics) (b : ByteArray) (tagAt : Nat) : IO Unit := do
+  if Wire.adv b tagAt 4 <= b.size then
+    let tag := Wire.u32 b tagAt
+    if tag.toNat >= Crds.kindCount then
+      M.noteUnknownTag m tag.toUInt32
+      return
+  M.noteMalformed m M.recordCutShort
+
 def verifyPacket (m : Ipc.Metrics) (out : Ipc.Ring) (tile : Nat) (msg : Ipc.Msg) : IO Unit := do
   let b := msg.data
   let kind := Wire.u32 b 0
@@ -31,16 +40,21 @@ def verifyPacket (m : Ipc.Metrics) (out : Ipc.Ring) (tile : Nat) (msg : Ipc.Msg)
   else if kind == 1 || kind == 2 then
     -- PullResponse / PushMessage: sender key, then a vector of CrdsValues
     m.add (if kind == 1 then M.pullRespRx else M.pushRx) 1
+    if b.size < 44 then
+      -- Only a complete message discriminant identifies the truncated vector header.
+      if b.size >= 4 then M.noteMalformed m M.recordCutShort
+      return
     let count := Wire.u64 b 36
     if count > 64 then
-      m.add M.malformed 1
+      M.noteMalformed m M.tooManyRecords
       return
     let mut o := 44
     for _ in [0:count.toNat] do
-      let info := Crds.scan b (Wire.adv b o 64)
+      let tagAt := Wire.adv b o 64
+      let info := Crds.scan b tagAt
       -- (a record cut short stops at `Wire.bad`; all of a whole one lies within the packet)
       if o > b.size || info.origin > b.size || info.stop > b.size then
-        m.add M.malformed 1
+        noteUnscannableRecord m b tagAt
         break
       let t0 ← IO.monoNanosNow
       let good := Ed25519.verify (b.extract info.origin (info.origin + 32)) (b.extract o (o + 64))
