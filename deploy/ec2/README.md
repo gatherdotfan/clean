@@ -26,6 +26,15 @@ Step 1 measures them on real hardware.
 - **Instance store is ephemeral.** Stopping the instance erases it. A reboot does not. Copy the
   results off before stopping.
 
+## Dev-box disk usage
+
+Run `deploy/ec2/dev-box-hygiene.sh` on the dev box for a tab-separated inventory of the directories
+under `~/w` and `~/scratch`. Each row shows allocated bytes and the newest modification time in the
+tree (UTC), including hidden files. Symlinks are not followed. Git rows include the branch, HEAD commit
+and its ancestry in the displayed local ref. The report uses the last recorded `origin/main`, falling
+back to the checkout's `main`. An `unknown` result means the available refs or history could not settle
+the question. The report runs offline and writes its table to standard output.
+
 ## Step 0: setup
 
 ```sh

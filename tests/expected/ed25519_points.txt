@@ -1,0 +1,8 @@
+the processor has BMI2: true
+edges (569 numbers), points of four in a row, with one in eight of the others: 202355 of 202355 the same
+random limbs reduced, 20000 points, five operations four ways: 400000 of 400000 the same
+random limbs under 2^51 + 2^13, 20000 points, five operations four ways: 400000 of 400000 the same
+random limbs under 2^62, 20000 points, five operations four ways: 400000 of 400000 the same
+random limbs any 64 bits, 20000 points, five operations four ways: 400000 of 400000 the same
+a chain of 100000 doublings, additions and subtractions: the same
+where it ends: dff409251b1e5efc091eecaffa4df9ef64d3f9022f45e346d25bffaa4a0e5e49

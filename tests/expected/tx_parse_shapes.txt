@@ -1,0 +1,5 @@
+legacy round trip and every truncation: true
+multi-byte zero length: true
+two address tables: true
+v1 settings masks passing all truncations: 16
+unknown version: unknown message version, bad offset: true

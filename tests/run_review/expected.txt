@@ -24,6 +24,14 @@ Footer misses by reason (whole log)
   1  not begun: of the block's N waits for an answer, N found one there at once, N had a transaction to run here first
   1  reason not logged
 
+Snapshot and replay measurements (whole run)
+  Zstandard frames per archive: n=3 min=1 median=32 max=1024
+  Largest unpacked frame per archive: n=3 min=8192 bytes median=32.5 MiB max=10.1 GiB
+  Block-file discovery latency (ms): n=4 min=0 median=11.5 max=113
+  Lattice hash per block (ms): n=7 min=0 median=1 max=2
+  Lattice per reporting interval (ms): n=2 min=11 median=22 max=33
+  Checkpoint save stall (ms): n=2 min=10 median=25.5 max=41
+
 Own memory: time_UTC role own_MB growth_MB_per_10min
   2026-12-06T08:00:00Z main 1000 n/a
   2026-12-06T08:00:00Z workers(9) 9000 n/a
@@ -43,6 +51,9 @@ Per-process own memory (rss_own_MB)
   w0 22 n/a n/a 2026-12-06T08:00:00Z=300
 
 Node: bad=1 malformed=2 invalid=3 unavailable=4 dropped=5 kerneldropped=6 rejected=7 forked=8 incomplete=9 repaired=10
+Malformed gossip messages by cause (last metrics scrape, a message can have several causes)
+  retired_tag_8 2
+  noncanonical_version 1
 Egress (MB): 351
 
 Replay line kinds outside baseline:
