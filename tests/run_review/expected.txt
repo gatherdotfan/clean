@@ -1,0 +1,31 @@
+Main-thread timing (ms, last 6 timed blocks, nearest-rank percentiles)
+  total: p50=46 p90=230 p99=230 max=230
+  accounts read: p50=15 p90=40 p99=40 max=40
+  totals estimated from phases (elapsed time unavailable): 2
+Slowest blocks: slot total_ms transactions compute_units accounts_changed
+  102 230 9 1234567 48
+  101 99 4 1000 12
+  105 51 8 555 21
+  103 46 7 11222 18
+  104 20 n/a n/a n/a
+Maximum slots behind: 899
+Maximum slots behind since the oldest retained timing: 899
+Footer worked out ahead no: 3 of 7 reported
+
+Own memory: time_UTC role own_MB growth_MB_per_10min
+  2026-12-06T08:00:00Z main 1000 n/a
+  2026-12-06T08:00:00Z workers(9) 9000 n/a
+  2026-12-06T08:00:00Z fetchers(96) 9600 n/a
+  2026-12-06T08:10:00Z main 1120 +120.0
+  2026-12-06T08:10:00Z workers(9) 9300 +300.0
+  2026-12-06T08:20:00Z main 1090 -30.0
+  2026-12-06T08:20:00Z fetchers(96) 10000 +200.0
+  2026-12-06T08:31:00Z main 1101 +10.0
+  2026-12-06T08:31:00Z workers(9) 9363 +30.0
+
+Node: bad=1 malformed=2 invalid=3 unavailable=4 dropped=5 kerneldropped=6 rejected=7 forked=8 incomplete=9 repaired=10
+Egress (MB): 351
+
+Replay line kinds outside baseline:
+diagnostic N: abcdefghijklmnopqrstuvwxyz ABCD
+epoch N: N accounts paid
