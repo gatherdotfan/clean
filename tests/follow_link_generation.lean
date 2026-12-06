@@ -6,7 +6,8 @@ A compare-and-swap with the first block's pending word must detect the new occup
 def main : IO Unit := do
   let base ← Sys.mmapShared 65536
   let hash := Sha256.hash "link generation".toUTF8
-  let first := { Block.failed "" with slot := 23, parentSlot := 22, blockhash := hash,
+  let first := { Block.failed "" with
+    slot := 23, parentSlot := 22, blockhash := hash,
     firstChained := hash, firstCount := 1, firstHash := Entry.expectedWith hash 1 ByteArray.empty }
   let word := base + (first.slot % 256) * 256 + 8
   Follow.remember base first hash

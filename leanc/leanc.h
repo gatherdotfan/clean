@@ -167,6 +167,9 @@ typedef struct {
 } Module;
 
 Module parse_module(const char *file, const char *src, u64 len);
+// Prints a warning for each variable of the parsed definitions that nothing refers to, as official Lean's
+// linter does; returns how many.
+int lint_report(void);
 
 // ------------------------------------------------------------------- types
 enum {

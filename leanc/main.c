@@ -97,6 +97,7 @@ static int real_main(int argc, char **argv) {
 
   load_module(intern("Rt"), "leanc");
   load_file(input);
+  lint_report();
 
   static const char *needed[] = {"Rt.alloc", "Rt.free", "Rt.panic", "Rt.panicMsg", "Rt.arrUnique", "Rt.baUnique",
                                  "Rt.objUnique", "Rt.arrNew", "Rt.arrPush", "Rt.baPush", "Rt.arrReplicate", NULL};

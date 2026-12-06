@@ -179,8 +179,8 @@ here() { sed -nE 's/.*; ([0-9]+) transactions run here, .*/\1/p' "$1" | awk '{s 
 on() { sed -nE 's/.* ([0-9]+) on the workers, who took .*/\1/p' "$1" | awk '{s += $1} END {print s + 0}'; }
 failed=$(sed -nE 's/^slot [0-9]+: [0-9]+ transactions \(([0-9]+) failed\).*/\1/p' $W/w0.out | awk '{s += $1} END {print s + 0}')
 executed() { grep -oE '^slot [0-9]+: [0-9]+ transactions \([0-9]+ failed\)' "$1"; }
-check "the blocks are executed without workers ($(executed $W/w0.out | wc -l) of $BLOCKS), some transactions failing ($failed)" \
-  [ "$(cat $W/w0.exit)" = 0 -a "$(executed $W/w0.out | wc -l)" = $BLOCKS -a "$failed" -gt 0 ]
+check "the blocks are executed without workers ($(executed $W/w0.out | grep -c .) of $BLOCKS), some transactions failing ($failed)" \
+  [ "$(cat $W/w0.exit)" = 0 -a "$(executed $W/w0.out | grep -c .)" = $BLOCKS -a "$failed" -gt 0 ]
 check "the blocks cross the epoch's turn, its rewards paid after" \
   [ "$(grep -c '^slot 480: epoch 4 begins' $W/w0.out)" = 1 -a "$(grep -c '^slot 4[89][0-9]: stake rewards of epoch 3' $W/w0.out)" -gt 0 ]
 for t in w3 w3d w3c w1c w3c1 w3cm; do
