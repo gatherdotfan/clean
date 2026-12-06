@@ -64,9 +64,9 @@ def answer (spool : String) (p : ByteArray) : IO (Array ByteArray × ByteArray) 
     if s.size != 0 then
       out := out.push (s ++ nonce)
   else if kind == 9 then
-    -- a saved block is whole: its last shred, which says it is the last, answers whatever index was asked
+    -- The last shred of a complete block answers only at or above the requested minimum.
     let count ← savedCount spool slot
-    if count != 0 then
+    if Wire.u64 p 152 < count then
       out := out.push ((← savedShred spool slot (count - 1)) ++ nonce)
   else if kind == 10 then
     -- the slot's last shred, then its parent's, and so on: eleven at most
@@ -125,7 +125,9 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
   -- the id of each block lately asked for by its id (slot, then id): a wrong one costs no reading
   let mut ids := Repair.Seen.empty
   -- bytes that may still go out this second: 12 MB a second
-  let mut allowance : UInt64 := 12000000
+  let bytesPerMs : UInt64 := 12000
+  let burst := 1000 * bytesPerMs
+  let mut allowance := burst
   let mut refilled ← Sys.monoMs
   let mut pings : UInt64 := 0
   repeat
@@ -135,7 +137,7 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
       let p := msg.data
       let now ← Sys.monoMs
       if now > refilled then
-        allowance := min 12000000 (allowance + 12000 * (now - refilled))
+        allowance := min burst (allowance + bytesPerMs * (now - refilled))
         refilled := now
       let kind := Wire.u32 p 0
       if !Repair.global (addrIp msg.tag) || addrPort msg.tag == 0 then
@@ -159,13 +161,14 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
         asked := asked.since now
         askedHash := askedHash.since now
         if asked.time key <= now && asked.keys.size < 4096 then
-          pings := pings + 1
-          let token := (Sha256.hash (cfg.seed ++ Wire.putU64 (Wire.putU64 ByteArray.empty pings) now)).extract 0 8
+          let nextPing := pings + 1
+          let token := (Sha256.hash (cfg.seed ++ Wire.putU64 (Wire.putU64 ByteArray.empty nextPing) now)).extract 0 8
             ++ Sbpf.zeros ByteArray.empty 24
-          let _ ← sh.toNet.repair.push msg.tag (Repair.ping kind cfg.seed cfg.pubkey token)
-          sh.metrics.add M.repairPings 1
-          asked := asked.note key (now + 1500) now 4096
-          askedHash := askedHash.note (key ++ Repair.pongHash token) (now + 5000) now 4096
+          if ← sh.toNet.repair.push msg.tag (Repair.ping kind cfg.seed cfg.pubkey token) then
+            pings := nextPing
+            sh.metrics.add M.repairPings 1
+            asked := asked.note key (now + 1500) now 4096
+            askedHash := askedHash.note (key ++ Repair.pongHash token) (now + 5000) now 4096
       if !fresh || allowance < (if kind == 10 then 11 else 1) * 1232 then
         continue
       -- A block asked for by its id is read whole, and the request costs its sender nothing whether or not
@@ -178,15 +181,25 @@ def repairTile (sh : Shared) (cfg : Config) : IO Unit := do
         ids := ids.since (now - 60000)
         if ids.time slotKey != 0 && ids.time (slotKey ++ wanted) == 0 then
           continue
-        let cost := (← savedCount cfg.spool (Wire.u64 p 144)) * Shred.dataPayload.toUInt64
-        if cost > allowance then
+        let count ← savedCount cfg.spool (Wire.u64 p 144)
+        if count > Shred.maxData.toUInt64 then
           continue
-        allowance := allowance - cost
+        let cost := count * Shred.dataPayload.toUInt64
+        -- Keep room for the reply. A whole block can cost more than a full bucket:
+        -- pay the excess from future refills, only when starting with full credit.
+        let available := allowance - 1232
+        if cost > available then
+          if allowance < burst then
+            continue
+          refilled := now + (cost - available + bytesPerMs - 1) / bytesPerMs
+          allowance := 1232
+        else
+          allowance := allowance - cost
       let (replies, held) ← answer cfg.spool p
       if byId && held.size == 32 then
         ids := (ids.note slotKey now (now - 60000) 1024).note (slotKey ++ held) now (now - 60000) 1024
       for r in replies do
         if r.size <= 1232 && r.size.toUInt64 <= allowance then
-          let _ ← sh.toNet.repair.push msg.tag r
-          sh.metrics.add M.repairsServed 1
-          allowance := allowance - r.size.toUInt64
+          if ← sh.toNet.repair.push msg.tag r then
+            sh.metrics.add M.repairsServed 1
+            allowance := allowance - r.size.toUInt64
