@@ -3364,7 +3364,15 @@ def main : IO Unit := do
       else if a == "--worker-spin-us" then
         workerSpinUs := min (RunBlock.number v) 60000000
       else if a == "--dispatch" then
-        dispatch := (RunBlock.number v).toNat &&& 7
+        match RunProgram.number v with
+        | some n =>
+          if n > 7 then
+            fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
+            return
+          dispatch := n.toNat
+        | none =>
+          fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
+          return
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
