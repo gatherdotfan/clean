@@ -144,20 +144,41 @@ structure EpochStakes where
   voters : Array Voter
   deriving Inhabited
 
+/-- `x` if it is `n` bytes long, else `n` zeros (`EpochStakes.toBytes`). -/
+def fixedWidth (x : ByteArray) (n : Nat) : ByteArray := Id.run do
+  if x.size == n then
+    return x
+  let mut b := ByteArray.emptyWithCapacity n
+  for _ in [0:n] do
+    b := b.push 0
+  return b
+
 /-- An epoch's stakes as a file (the executor leaves one at each epoch's turn): the epoch, the total, and for
-each validator its vote account, identity, stake, commission, BLS key and fee collector (160 bytes). -/
+each validator 160 bytes: its vote account, identity, stake, commission, BLS key (48) and fee collector (32).
+
+A validator may lack a BLS key (its vote account has none) or a collector (an older layout): zeros stand there,
+and the top bits of its commission's word say so (bit 63: no BLS key; bit 62: no collector; a commission is at
+most 10,000), so that every record is 160 bytes whatever its validator lacks. A file written before these bits,
+whose validators all had both (a turn writes only the validators it admits, each with both), reads as it did.
+A key or a collector of another length is one no reader uses (`Alpenglow.ranks` passes over a key that is not
+48 bytes, the leader schedule a collector that is not 32) and is written as none. -/
 def EpochStakes.toBytes (e : EpochStakes) : ByteArray := Id.run do
   let mut b := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity (16 + 160 * e.voters.size)) e.epoch) e.total
   for v in e.voters do
-    b := Wire.putU64 (Wire.putU64 (b ++ v.vote ++ v.node) v.stake) v.commission ++ v.bls ++ v.collector
+    let lacks : UInt64 := (if v.bls.size == 48 then 0 else 0x8000000000000000) ||| (if v.collector.size == 32 then 0 else 0x4000000000000000)
+    b := Wire.putU64 (Wire.putU64 ((b ++ fixedWidth v.vote 32) ++ fixedWidth v.node 32) v.stake) ((v.commission &&& 0x3FFFFFFFFFFFFFFF) ||| lacks)
+    b := (b ++ fixedWidth v.bls 48) ++ fixedWidth v.collector 32
   return b
 
 def EpochStakes.ofBytes (b : ByteArray) : EpochStakes := Id.run do
   let mut voters : Array Voter := Array.emptyWithCapacity (b.size / 160)
   for k in [0:(b.size - 16) / 160] do
     let o := 16 + 160 * k
-    voters := voters.push ⟨b.extract o (o + 32), b.extract (o + 32) (o + 64), Wire.u64 b (o + 64), b.extract (o + 80) (o + 128),
-      b.extract (o + 128) (o + 160), Wire.u64 b (o + 72)⟩
+    let word := Wire.u64 b (o + 72)
+    let bls := if word &&& 0x8000000000000000 != 0 then ByteArray.empty else b.extract (o + 80) (o + 128)
+    let collector := if word &&& 0x4000000000000000 != 0 then ByteArray.empty else b.extract (o + 128) (o + 160)
+    voters := voters.push ⟨b.extract o (o + 32), b.extract (o + 32) (o + 64), Wire.u64 b (o + 64), bls, collector,
+      word &&& 0x3FFFFFFFFFFFFFFF⟩
   return ⟨Wire.u64 b 0, Wire.u64 b 8, voters⟩
 
 structure Manifest where
