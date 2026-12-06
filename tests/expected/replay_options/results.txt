@@ -16,6 +16,12 @@ stderr
 leansol replay: --program-cache needs a number of MB (0: no bound), not "invalid"
 @usage@
 
+blake3 exit 1
+stdout
+stderr
+leansol replay: --blake3 takes native or lean, not "invalid"
+@usage@
+
 unknown exit 1
 stdout
 stderr

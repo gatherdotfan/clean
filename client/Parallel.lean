@@ -1,6 +1,7 @@
 import Ipc
 import Encoding.Json
 import Solana.Bank
+import Crypto.Blake3Native
 
 /-!
 # Executing a block's transactions on several cores
@@ -565,8 +566,11 @@ def forgetPrograms (m0 : Sbpf.Machine) : Sbpf.Machine :=
     features := m.features, interpret := m.interpret, heap := m.heap, cap := m.cap }
 
 /-- The lattice hashes (2048 bytes each, `LtHash`) of `inputs` from `start` to `stop` (each an account as
-`LtHash.accountInput` gives it), one after another. -/
-def hashes (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run do
+`LtHash.accountInput` gives it), one after another: by BLAKE3's own code at `native` if that is not 0
+(`--blake3 native`: `Blake3.latticeNative`), else by the Lean code. The same bytes either way. -/
+def hashes (inputs : Array ByteArray) (start stop : Nat) (native : UInt64) : ByteArray := Id.run do
+  if native != 0 then
+    return Blake3.latticeNative native inputs start stop
   let mut part : Array ByteArray := Array.emptyWithCapacity (stop - start)
   for hk : k in [0:inputs.size] do
     if start <= k && k < stop then
@@ -716,7 +720,8 @@ def timedOut (pool : Array Worker) (since : UInt64) (stopFile : String) (slot : 
 /-- The `hashes` of all of `inputs`, the workers of `pool` (if any, and there are enough) each working out a
 share of them, of about as many bytes. A worker that has ended stops the executor (`timedOut`), in the block
 of `slot`. -/
-def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String) (slot : UInt64) : IO ByteArray := do
+def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String) (slot : UInt64) (native : UInt64) :
+    IO ByteArray := do
   let shares := if pool.size != 0 && inputs.size >= 64 then pool.size else 1
   let mut total : UInt64 := 1
   for x in inputs do
@@ -750,7 +755,7 @@ def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String)
             if got.isNone then
               since ← timedOut pool since stopFile slot
     if hb : j + 1 < bounds.size then
-      let part := match got with | some m => m.data | none => hashes inputs bounds[j] bounds[j + 1]
+      let part := match got with | some m => m.data | none => hashes inputs bounds[j] bounds[j + 1] native
       -- (the first part is taken as it is, not copied: with no workers, or few inputs, it is all of them)
       outs := if outs.size == 0 then part else outs ++ part
   return outs
@@ -1118,7 +1123,7 @@ where its time went (`Usage`) to `usageFile`. Between messages it waits as `spin
 looks `spinTries` times and then sleeps; else it looks for that many microseconds, then sleeps
 (`Ipc.Ring.waitPop`: a worker that sleeps leaves its core to others, and is woken by the executor's next
 message to it). -/
-def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) : IO Unit := do
+def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
   let mut machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
@@ -1151,7 +1156,7 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) : IO Uni
           let (x, next) := bytesAt b o
           o := next
           inputs := inputs.push x
-        send hear (hashes inputs 0 inputs.size)
+        send hear (hashes inputs 0 inputs.size native)
       else if kind == 3 then
         if Wire.u8 b 1 == 1 then
           machine := forgetPrograms machine

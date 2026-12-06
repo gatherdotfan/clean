@@ -21,6 +21,7 @@ capture() {
   capture dispatch --dispatch 8
   capture spin --worker-spin-us invalid
   capture cache --program-cache invalid
+  capture blake3 --blake3 invalid
   capture unknown --unknown value
   printf 'end\n'
 } >"$work/actual"

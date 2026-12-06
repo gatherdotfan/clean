@@ -482,6 +482,108 @@ def verifySecp256k1 (datas : Array ByteArray) (current : Nat) : UInt64 := Id.run
       return 3
   return 0
 
+-- ------------------------------------------------- checked beside execution
+
+/-! The three signature-checking programs depend on nothing but the bytes of their transaction's
+instructions, so what they find can be worked out before the transaction runs, by another process (the
+signature checkers of `leansol replay`): `precompileCodes` is what they work out, `codesAnswer` how they send
+it, `takeCodes` how the executor takes it in, and `Bank.processGiven` runs a transaction with it. -/
+
+/-- No code given for an instruction: it is worked out as it runs. -/
+def noCode : UInt64 := 0xFFFFFFFFFFFFFFFF
+
+/-- What the signature-checking program instruction `i` of a transaction would return (0 if all its
+signatures are valid, otherwise 1 + its error code), or `noCode` for any other instruction. `keys` are the
+message's own keys: an instruction's program is always one of them, or the transaction is refused before
+any instruction runs. -/
+def precompileCode (keys : Array ByteArray) (instructions : Array Tx.Compiled) (datas : Array ByteArray) (i : Nat) : UInt64 :=
+  if h : i < instructions.size then
+    let program := keyAt keys instructions[i].program
+    if program == ed25519Program then verifyEd25519 datas i
+    else if program == secp256k1Program then verifySecp256k1 datas i
+    else if program == secp256r1Program then verifySecp256r1 datas i
+    else noCode
+  else noCode
+
+/-- Does any instruction of `tx` run one of the signature-checking programs? -/
+def hasPrecompile (tx : Tx.Transaction) : Bool := Id.run do
+  for ix in tx.message.instructions do
+    let program := keyAt tx.message.keys ix.program
+    if program == ed25519Program || program == secp256k1Program || program == secp256r1Program then
+      return true
+  return false
+
+/-- Does any of `txs` (`hasPrecompile`)? -/
+def anyPrecompile (txs : Array Tx.Transaction) : Bool := Id.run do
+  for tx in txs do
+    if hasPrecompile tx then
+      return true
+  return false
+
+/-- The codes of every instruction of `tx` (`precompileCode`), or nothing if none of them is one of the
+signature-checking programs'. -/
+def precompileCodes (tx : Tx.Transaction) : Array UInt64 := Id.run do
+  let msg := tx.message
+  if !hasPrecompile tx then
+    return Array.emptyWithCapacity 0
+  let mut datas : Array ByteArray := Array.emptyWithCapacity msg.instructions.size
+  for ix in msg.instructions do
+    datas := datas.push ix.data
+  let mut codes : Array UInt64 := Array.emptyWithCapacity msg.instructions.size
+  for i in [0:msg.instructions.size] do
+    codes := codes.push (precompileCode msg.keys msg.instructions datas i)
+  return codes
+
+/-- What a transaction is known by in an answer: the first 8 bytes of its first signature. -/
+def codesTag (tx : Tx.Transaction) : UInt64 :=
+  if h : 0 < tx.signatures.size then
+    (if tx.signatures[0].size >= 8 then Wire.u64 tx.signatures[0] 0 else 0)
+  else 0
+
+/-- The codes of the `share`th of every `workers` transactions of `txs` that have any: for each, its
+position, its tag (`codesTag`), how many codes, and the codes, each 8 bytes. -/
+def codesAnswer (txs : Array Tx.Transaction) (share workers : Nat) : ByteArray := Id.run do
+  let mut out := ByteArray.emptyWithCapacity 256
+  let mut t := share
+  while t < txs.size do
+    if h : t < txs.size then
+      let codes := precompileCodes txs[t]
+      if codes.size != 0 then
+        out := Wire.putU64 (Wire.putU64 (Wire.putU64 out t.toUInt64) (codesTag txs[t])) codes.size.toUInt64
+        for c in codes do
+          out := Wire.putU64 out c
+    t := t + max workers 1
+  return out
+
+/-- `table` (one entry for each transaction of `txs`) with the codes `answer` gives (`codesAnswer`). A
+transaction is given its codes only if the answer names it by its tag and has a code for each of its
+instructions; the answer is read up to where it stops making sense (a short or garbled one), and any
+transaction without codes has them worked out as it runs. -/
+def takeCodes (table : Array (Array UInt64)) (txs : Array Tx.Transaction) (answer : ByteArray) : Array (Array UInt64) := Id.run do
+  let mut out := table
+  -- (counted in 64 bits: an answer is far smaller)
+  let size := answer.size.toUInt64
+  let mut o : UInt64 := 0
+  while o + 24 <= size do
+    let t := (Wire.u64 answer o.toNat).toNat
+    let tag := Wire.u64 answer (o + 8).toNat
+    let n := Wire.u64 answer (o + 16).toNat
+    if n > 256 || o + 24 + 8 * n > size then
+      return out
+    if h : t < txs.size then
+      if h2 : t < out.size then
+        if codesTag txs[t] == tag && n.toNat == txs[t].message.instructions.size then
+          let mut codes : Array UInt64 := Array.emptyWithCapacity n.toNat
+          for k in [0:n.toNat] do
+            codes := codes.push (Wire.u64 answer (o + 24 + 8 * k.toUInt64).toNat)
+          out := out.set t codes h2
+    o := o + 24 + 8 * n
+  return out
+
+/-- Instruction `i`'s code from `codes`, if it is there. -/
+@[inline] def givenCode (codes : Array UInt64) (i : Nat) : UInt64 :=
+  if h : i < codes.size then codes[i] else noCode
+
 -- ---------------------------------------------------------------- processing
 
 def refuse (bank : Bank) (why : String) : Receipt :=
@@ -595,8 +697,10 @@ def budget (msg : Tx.Message) (keys : Array ByteArray) : Budget := Id.run do
   let priority := if msg.v1 then feeGiven else priorityFee price limit
   return ⟨"", limit, heap, loadedLimit, priority, signatures⟩
 
-/-- Applies a transaction to the bank. With `verify`, the signatures are checked first. -/
-def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt := Id.run do
+/-- Applies a transaction to the bank, with the codes of its signature-checking program instructions
+`precomputed` (`precompileCodes`), where they are not `noCode`: the others are worked out as they run. With
+`verify`, the signatures are checked first. -/
+def Bank.processGiven (bank : Bank) (tx : Tx.Transaction) (verify : Bool) (precomputed : Array UInt64) : Receipt := Id.run do
   let msg := tx.message
   -- 1. is it well formed?
   if tx.error != "" || msg.signers == 0 || tx.signatures.size != msg.signers || msg.signers > msg.keys.size
@@ -806,17 +910,17 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
         st := { st with accounts := st.accounts.set sysvarAt { account with data := data } }
       if program == ed25519Program then
         st := { st with trace := st.trace.push ⟨1, program, metas, ix.data, 0⟩ }
-        let result := verifyEd25519 datas i
+        let result := let g := givenCode precomputed i; if g != noCode then g else verifyEd25519 datas i
         if result != 0 then
           error := s!"InstructionError({i}, Custom({result - 1}))"
       else if program == secp256k1Program then
         st := { st with trace := st.trace.push ⟨1, program, metas, ix.data, 0⟩ }
-        let result := verifySecp256k1 datas i
+        let result := let g := givenCode precomputed i; if g != noCode then g else verifySecp256k1 datas i
         if result != 0 then
           error := s!"InstructionError({i}, Custom({result - 1}))"
       else if program == secp256r1Program then
         st := { st with trace := st.trace.push ⟨1, program, metas, ix.data, 0⟩ }
-        let result := verifySecp256r1 datas i
+        let result := let g := givenCode precomputed i; if g != noCode then g else verifySecp256r1 datas i
         if result != 0 then
           error := s!"InstructionError({i}, Custom({result - 1}))"
       else
@@ -874,5 +978,10 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   -- for whoever is looking into a failure: how the machine stopped, in its own words
   let why := if error == "" then "" else s!"status {st.status}, r0 {st.r0}: {st.detail}"
   return ⟨error, true, fee, st.units, limit, min loaded loadedLimit, st.logs, st.returnData, after, why, st.trace, keys⟩
+
+/-- Applies a transaction to the bank (`processGiven`, nothing given). With `verify`, the signatures are
+checked first. -/
+def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :=
+  bank.processGiven tx verify (Array.emptyWithCapacity 0)
 
 end Bank

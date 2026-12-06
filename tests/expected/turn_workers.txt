@@ -1,0 +1,43 @@
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+3,000 stake accounts, 12 validators: 3003 addresses; here: 2250 rewards over 1 blocks, 16 accounts written, 11 validators next; 0cf131e250e7854c899b3cd42f14d6d760891b5e27bfbb781674da7d1c8dcf80
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+3,000 stake accounts, 12 validators: in 1 processes: the same
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+3,000 stake accounts, 12 validators: in 2 processes: the same
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+3,000 stake accounts, 12 validators: in 3 processes: the same
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+3,000 stake accounts, 12 validators: in 7 processes: the same
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+3,000 stake accounts, 12 validators: in 64 processes: the same
+epoch 5: 20 stake accounts, 5 validators admitted; 158,694 lamports of commission and 1,075,247 of stake rewards, the latter to 15 accounts over 1 blocks; the epoch's budget is 0
+20 stake accounts, 6 validators: 23 addresses; here: 15 rewards over 1 blocks, 10 accounts written, 5 validators next; 9921c789ad453697879d368df62b1f51b74313a43f3464b815382a328c8f3287
+epoch 5: 20 stake accounts, 5 validators admitted; 158,694 lamports of commission and 1,075,247 of stake rewards, the latter to 15 accounts over 1 blocks; the epoch's budget is 0
+20 stake accounts, 6 validators: in 1 processes: the same
+epoch 5: 20 stake accounts, 5 validators admitted; 158,694 lamports of commission and 1,075,247 of stake rewards, the latter to 15 accounts over 1 blocks; the epoch's budget is 0
+20 stake accounts, 6 validators: in 2 processes: the same
+epoch 5: 20 stake accounts, 5 validators admitted; 158,694 lamports of commission and 1,075,247 of stake rewards, the latter to 15 accounts over 1 blocks; the epoch's budget is 0
+20 stake accounts, 6 validators: in 3 processes: the same
+epoch 5: 20 stake accounts, 5 validators admitted; 158,694 lamports of commission and 1,075,247 of stake rewards, the latter to 15 accounts over 1 blocks; the epoch's budget is 0
+20 stake accounts, 6 validators: in 7 processes: the same
+epoch 5: 20 stake accounts, 5 validators admitted; 158,694 lamports of commission and 1,075,247 of stake rewards, the latter to 15 accounts over 1 blocks; the epoch's budget is 0
+20 stake accounts, 6 validators: in 64 processes: the same
+epoch 5: 45 stake accounts, 1 validators admitted; 14,261 lamports of commission and 270,792 of stake rewards, the latter to 35 accounts over 1 blocks; the epoch's budget is 0
+45 stake accounts, one validator: 48 addresses; here: 35 rewards over 1 blocks, 6 accounts written, 1 validators next; fec75684126d23977b8dedef90560efa7e2813e20c6bd77ceb2ee7739f32f431
+epoch 5: 45 stake accounts, 1 validators admitted; 14,261 lamports of commission and 270,792 of stake rewards, the latter to 35 accounts over 1 blocks; the epoch's budget is 0
+45 stake accounts, one validator: in 1 processes: the same
+epoch 5: 45 stake accounts, 1 validators admitted; 14,261 lamports of commission and 270,792 of stake rewards, the latter to 35 accounts over 1 blocks; the epoch's budget is 0
+45 stake accounts, one validator: in 3 processes: the same
+epoch 5: 45 stake accounts, 1 validators admitted; 14,261 lamports of commission and 270,792 of stake rewards, the latter to 35 accounts over 1 blocks; the epoch's budget is 0
+45 stake accounts, one validator: in 64 processes: the same
+epoch 5: 0 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+no stake accounts: 0 addresses; here: 0 rewards over 1 blocks, 5 accounts written, 0 validators next; 2abed0eba2d791bafa3bd8636231bcb1108551fa7c17e56bb473c6cdc5c5a22d
+epoch 5: 0 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+no stake accounts: in 1 processes: the same
+epoch 5: 0 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+no stake accounts: in 3 processes: the same
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+slot 0: epoch 5: its stake rewards could not be worked out in 3 processes (no process: error 11): worked out here instead
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,126,082 lamports of commission and 1,351,221 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+no process allowed: in 3 processes: the same
+processes left after the turns: none

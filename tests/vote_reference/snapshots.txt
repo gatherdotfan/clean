@@ -1,0 +1,8 @@
+tests/snapshots/incremental/incremental-snapshot-1056-1110-5za666tWH8jjpz3e6s8EmmdgH7N4NuPTbnDWc4fn8f2m.tar.zst: 1 stored, 1 bank manifest, 6 bank/epoch rows
+tests/snapshots/incremental/incremental-snapshot-520-736-CbgZFJQGyeq8FpEcARXCN6Fh4aRi7s57jKdobkUUZt3B.tar.zst: 1 stored, 1 bank manifest, 6 bank/epoch rows
+tests/snapshots/incremental/incremental-snapshot-520-956-suncZf88F2irzKwHEfphuJELrre4xw6qHZbyDdsJbpe.tar.zst: 1 stored, 1 bank manifest, 6 bank/epoch rows
+tests/snapshots/incremental/snapshot-520-85ZeUv724kuiJ2fWVh3fJD7a6i9W558f31EMNLXsZTX4.tar.zst: 2 stored, 1 bank manifest, 6 bank/epoch rows
+tests/snapshots/no-version/snapshot-444-CFJEVKJdfZAFvBh57ZeCE3KD8LvuWbL753ScyFwGvvio.tar.zst: 2 stored, 1 bank manifest, 12 bank/epoch rows
+tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst: 2 stored, 1 bank manifest, 6 bank/epoch rows
+tests/snapshots/snapshot-444-CFJEVKJdfZAFvBh57ZeCE3KD8LvuWbL753ScyFwGvvio.tar.zst: 2 stored, 1 bank manifest, 12 bank/epoch rows
+tests/snapshots/snapshot-4632-of6khBic5GiFpTy8eZbpnUncZF4CQGfYsR9B7GUFVxA.tar.zst: 2 stored, 1 bank manifest, 12 bank/epoch rows

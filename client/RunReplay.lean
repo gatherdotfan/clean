@@ -86,6 +86,11 @@ def usage : String :=
   "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
   "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
   "                 registered is about 1.2 to 4 times that\n" ++
+  "  --reward-workers N  at an epoch's first block, work out the stake rewards in N processes, each a share of\n" ++
+  "                 the stake accounts (default 0: in this one, with 32 more reading the accounts ahead; at\n" ++
+  "                 most 64). The same rewards either way\n" ++
+  "  --blake3 native  the lattice hash's BLAKE3 by BLAKE3 1.8.9's own AVX-512 code (leanc/code/blake3), the same\n" ++
+  "                 bytes in far fewer instructions; on a processor without AVX-512, the Lean code (default: lean)\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -96,8 +101,12 @@ def usage : String :=
   "                 Without --live they are always checked so, ahead of the blocks being executed\n" ++
   "  --check-certs  check here too each certificate that process checks, and stop at the first difference\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
-  "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
-  "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
+  "                 certificate (default 3; 0 = not at all). With --live, whose blocks were verified by\n" ++
+  "                 whoever saved them and whose certificates are checked as they are relied on, the N\n" ++
+  "                 processes only work out what the signature-checking programs' instructions find\n" ++
+  "                 (`Bank.precompileCodes`), which they do in either case without --workers, a block ahead\n" ++
+  "  --check-precompiles  work out what the signature checkers send for those instructions here too, and\n" ++
+  "                 stop at the first difference\n" ++
   "  --trace N      print the log of transaction N of the first block\n" ++
   "  --account-cache GB  keep accounts read from the store decoded in memory, up to GB GiB (0: not at all;\n" ++
   "                 default: a third of the memory available at the start less 8, at most 64; at most half\n" ++
@@ -136,9 +145,11 @@ structure Held where
   /-- how many of them were held, unchanged, when they were last written to a log (`World.save` keeps them,
   so that the blocks after a save do not read them all again) -/
   kept : Nat
+  /-- Present address bits for a completed block in `World.below`. Absent on an unfiltered table. -/
+  present : Option (Array UInt64) := none
 
 def Held.empty (size : Nat) : Held :=
-  ⟨Array.replicate size 0, Array.emptyWithCapacity 1024, 0, Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, ByteArray.empty, 0⟩
+  ⟨Array.replicate size 0, Array.emptyWithCapacity 1024, 0, Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, ByteArray.empty, 0, none⟩
 
 /-- A held table is `Sbpf.accountAt`'s, but each slot holds 32 bits of its address (its last four bytes:
 `slotOf` reads others) above the position + 1, which stays below 2^32 as `Sbpf.notFound` does. A slot of
@@ -175,6 +186,33 @@ def heldLink (slots : Array UInt64) (accounts : Array Sbpf.Account) (key : ByteA
 /-- Where the account at `key` is among those held, or `Sbpf.notFound`. -/
 def Held.find (l : Held) (key : ByteArray) : Nat := heldAt l.slots l.accounts key
 
+/-- Use a word from the middle of the address: chosen addresses often share their first or last bytes.
+A collision only requires the usual full table lookup. -/
+@[inline] def layerWord (key : ByteArray) : UInt64 := Wire.u64 key 16
+
+/-- Build the filter once when a block becomes a layer. About eight bits per account, rounded up to
+a power of two, so each query uses one word. Forks that share the layer share these bits as well. -/
+def Held.seal (l : Held) : Held := Id.run do
+  let mut words : UInt64 := 1
+  let need := l.accounts.size.toUInt64 / 8 + (if l.accounts.size % 8 == 0 then 0 else 1)
+  while words < need do
+    words := words * 2
+  let mut present : Array UInt64 := Array.replicate words.toNat 0
+  for a in l.accounts do
+    let word := layerWord a.key
+    let i := ((word >>> 6) &&& (words - 1)).toNat
+    if h : i < present.size then
+      present := present.set i (present[i] ||| ((1 : UInt64) <<< (word &&& 63))) h
+  return { l with present := some present }
+
+/-- A clear bit rules out the key; an unsealed table must be searched. -/
+@[inline] def Held.mayHave (l : Held) (word : UInt64) : Bool :=
+  match l.present with
+  | none => true
+  | some bits =>
+    let i := ((word >>> 6) &&& (bits.size.toUInt64 - 1)).toNat
+    if h : i < bits.size then bits[i] &&& ((1 : UInt64) <<< (word &&& 63)) != 0 else true
+
 def Held.hashAt (l : Held) (at_ : Nat) : ByteArray := if h : at_ < l.hashes.size then l.hashes[at_] else ByteArray.empty
 
 /-- A table for `accounts` twice the size of `slots`. -/
@@ -187,27 +225,27 @@ def relinked (slots : Array UInt64) (accounts : Array Sbpf.Account) : Array UInt
 /-- Holds an account as it is now, with what it adds to the lattice hash (empty if not known); `changed`
 says it differs from what the logs and the snapshot have. -/
 def Held.keep (l : Held) (a : Sbpf.Account) (changed : Bool) (hash : ByteArray) : Held :=
-  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
+  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩ := l
   let at_ := heldAt slots accounts a.key
   -- (what is held of each account lies side by side: an account held has all of it)
   if h : at_ < accounts.size ∧ at_ < hashes.size ∧ at_ < unsaved.size then
     let before := (accounts[at_]'h.left).data.size.toUInt64
     ⟨slots, accounts.set at_ a h.left, bytes + a.data.size.toUInt64 - before, hashes.set at_ hash h.right.left,
-      (if changed then unsaved.set at_ 1 h.right.right else unsaved), stakes, kept⟩
+      (if changed then unsaved.set at_ 1 h.right.right else unsaved), stakes, kept, present⟩
   else
     -- (the table is kept at most half full)
     let room := if accounts.size >= slots.size / 2 then relinked slots accounts else slots
     ⟨heldLink room accounts a.key accounts.size, accounts.push a, bytes + a.data.size.toUInt64, hashes.push hash,
-      unsaved.push (if changed then 1 else 0), stakes, kept⟩
+      unsaved.push (if changed then 1 else 0), stakes, kept, none⟩
 
 def Held.noteHash (l : Held) (key c : ByteArray) : Held :=
-  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
+  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩ := l
   let at_ := heldAt slots accounts key
-  ⟨slots, accounts, bytes, (if h : at_ < hashes.size then hashes.set at_ c h else hashes), unsaved, stakes, kept⟩
+  ⟨slots, accounts, bytes, (if h : at_ < hashes.size then hashes.set at_ c h else hashes), unsaved, stakes, kept, present⟩
 
 def Held.staked (l : Held) (key : ByteArray) : Held :=
-  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
-  ⟨slots, accounts, bytes, hashes, unsaved, stakes ++ key, kept⟩
+  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩ := l
+  ⟨slots, accounts, bytes, hashes, unsaved, stakes ++ key, kept, present⟩
 
 /-- The store a snapshot left, and what has changed since. Changes stay in memory until `save` writes
 them to a log: an account rewritten by every block is then written once. What a block changes is held
@@ -239,12 +277,15 @@ def World.recent (w : World) (key : ByteArray) : Option Sbpf.Account := Id.run d
   let at_ := w.top.find key
   if h : at_ < w.top.accounts.size then
     return some w.top.accounts[at_]
-  for hk : k in [0:w.below.size] do
-    have : k < w.below.size := hk.upper
-    let l := w.below[w.below.size - 1 - k]'(by omega)
-    let at_ := l.find key
-    if h : at_ < l.accounts.size then
-      return some l.accounts[at_]
+  if w.below.size != 0 then
+    let word := layerWord key
+    for hk : k in [0:w.below.size] do
+      have : k < w.below.size := hk.upper
+      let l := w.below[w.below.size - 1 - k]'(by omega)
+      if l.mayHave word then
+        let at_ := l.find key
+        if h : at_ < l.accounts.size then
+          return some l.accounts[at_]
   let at_ := w.held.find key
   if h : at_ < w.held.accounts.size then
     return some w.held.accounts[at_]
@@ -969,21 +1010,87 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
     if !(← Sys.writeFully done (Asking.report slot me outcome)) then
       break
 
-/-- A process that checks signatures. For every slot number it is sent it reads that block and checks the
-signatures of its share of the transactions (every `workers`-th), and answers with how many did not
-verify. Executing a block does not depend on its signatures, so this is done beside it, on other cores. -/
-def signatureWorker (blocksDir : String) (share workers : Nat) (requests answers : UInt64) : IO Unit := do
+/-- An answer of a signature checker: the slot it is for, which part (`codesPart` or `badPart`), its length,
+and what it says. -/
+def checkerAnswer (slot part : UInt64) (body : ByteArray) : ByteArray :=
+  u64 slot ++ u64 part ++ u64 body.size.toUInt64 ++ body
+
+/-- The part of a checker's answer with the codes of the signature-checking programs' instructions
+(`Bank.codesAnswer`), sent first, as they are needed before the block runs. -/
+def codesPart : UInt64 := 1
+/-- The part with how many of the transactions' signatures did not verify, 8 bytes. -/
+def badPart : UInt64 := 2
+
+/-- A process that checks signatures. For every slot number it is sent it reads that block and works out
+what the signature-checking programs' instructions of its share of the transactions (every `workers`-th)
+find (`Bank.codesAnswer`), and answers with that (nothing without `codes`: with workers, the transactions
+run on them, which work those out as they go); then, with `signatures`, it checks the signatures of the
+same share, and answers with how many did not verify (0 without). Executing a block does not depend on its
+signatures, and those instructions depend on nothing but their own bytes, so this is done beside it, on
+other cores. -/
+def signatureWorker (blocksDir : String) (share workers : Nat) (codes signatures : Bool) (requests answers : UInt64) : IO Unit := do
   repeat
     let request ← Sys.read requests 8
     if request.size != 8 then
       break
-    let block := (← savedBlock blocksDir (Wire.u64 request 0)).block
-    let mut bad : UInt64 := if block.error != "" then 0xFFFFFFFF else 0
-    for h : t in [0:block.transactions.size] do
-      if t % workers == share && !(block.transactions[t].verify) then
-        bad := bad + 1
-    if !(← Sys.writeFully answers (u64 bad)) then
+    let slot := Wire.u64 request 0
+    let block := (← savedBlock blocksDir slot).block
+    let found := if codes then Bank.codesAnswer block.transactions share workers else ByteArray.empty
+    if !(← Sys.writeFully answers (checkerAnswer slot codesPart found)) then
       break
+    let mut bad : UInt64 := if block.error != "" && signatures then 0xFFFFFFFF else 0
+    if signatures then
+      for h : t in [0:block.transactions.size] do
+        if t % workers == share && !(block.transactions[t].verify) then
+          bad := bad + 1
+    if !(← Sys.writeFully answers (checkerAnswer slot badPart (u64 bad))) then
+      break
+
+/-- Reads exactly `n` bytes from `fd`, or fewer at its end or on an error. -/
+def readExactly (fd : UInt64) (n : Nat) : IO ByteArray := do
+  let mut out := ByteArray.emptyWithCapacity n
+  while out.size < n do
+    let more ← Sys.read fd (n - out.size)
+    if more.size == 0 then
+      return out
+    out := out ++ more
+  return out
+
+/-- Part `part` of a signature checker's answer for `slot`, read from `fd`: the answers before it, for
+blocks asked of it and not executed (or executed without reading them), are passed over. `none` if the
+checker stopped answering. Only asked for a slot that was asked of the checker, and not yet read. -/
+def hearPart (fd slot part : UInt64) : IO (Option ByteArray) := do
+  repeat
+    let head ← readExactly fd 24
+    if head.size != 24 then
+      return none
+    let n := (Wire.u64 head 16).toNat
+    if n > 0x10000000 then
+      return none
+    let body ← readExactly fd n
+    if body.size != n then
+      return none
+    if Wire.u64 head 0 == slot && Wire.u64 head 8 == part then
+      return some body
+  return none
+
+/-- Asks the signature checkers for block `w` (unless `asked`, the slot already asked of them ahead, is
+its), and ahead for `next`, the block expected after it, if any: they work on it while `w` runs. Returns
+the slot asked ahead (0 for none). -/
+def askChecks (askChecker : Array UInt64) (asked : UInt64) (w : Waiting) (next : Option Waiting) : IO UInt64 := do
+  if askChecker.size == 0 then
+    return 0
+  if asked != w.slot then
+    for fd in askChecker do
+      let _ ← Sys.writeFully fd (u64 w.slot)
+  match next with
+  | some x =>
+    if x.slot != w.slot then
+      for fd in askChecker do
+        let _ ← Sys.writeFully fd (u64 x.slot)
+      return x.slot
+    return 0
+  | none => return 0
 
 def delegatedStakesAccount : ByteArray := (Sbpf.findProgramAddress #["reward_epoch_delegated_stakes".toUTF8] alpenglowFeature).1
 
@@ -1093,61 +1200,23 @@ def stopReading (pids : Array UInt64) : IO Unit := do
     while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
       pure ()
 
-/-- What the first block of `epoch` does before its transactions (`Solana.Epoch` has the arithmetic).
-`keys` are the addresses of all stake accounts that may be delegated, `supply` and `height` the lamports
-in existence and the number of blocks before this one, `blockhash` the parent block's. Returns the
-accounts as it leaves them; the supply; the stake rewards that the following blocks pay (56 bytes each:
-the stake account, its reward, and the stake and credits it then has), grouped by block, and where each
-block's begin; and the stakes of the epoch after this one. -/
-def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
-    (blockhash : ByteArray) (perBlock : UInt64) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
-  let ended := epoch - 1
-  let oldHistory ← world.get Sbpf.stakeHistorySysvar
-  -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
-  let count := keys.size / 32
-  let mut stakes : Array Staked := Array.emptyWithCapacity count
-  let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
-  let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
-  let mut effective : UInt64 := 0
-  let mut activating : UInt64 := 0
-  let mut deactivating : UInt64 := 0
-  let reading ← readAhead world keys
-  for k in [0:count] do
-    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
-    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
-      let d := Epoch.delegation a.data
-      let (e, warming, cooling) := Epoch.status d ended oldHistory.data
-      effective := Alpenglow.saturating effective e
-      activating := Alpenglow.saturating activating warming
-      deactivating := Alpenglow.saturating deactivating cooling
-      let mut v := Sbpf.accountAt validatorSlots validators d.voter
-      if v == Sbpf.notFound then
-        v := validators.size
-        validatorSlots := Sbpf.accountLink validatorSlots validators d.voter v
-        validators := validators.push (← world.get d.voter)
-      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
-  stopReading reading
-  -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
-  -- the stake delegated to each validator in the epoch that ended, and in the new one
-  let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
-  let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
-  let mut after : Vector UInt64 validators.size := Vector.replicate validators.size 0
-  for s in stakes do
-    let v := s.validator
-    if h : v < validators.size then
-      let (e, _, _) := Epoch.status s.delegation epoch history
-      before := before.set v (before[v] + s.effective)
-      after := after.set v (after[v] + e)
-  -- ---- the validators admitted to the epoch after this one: a vote account in today's layout with a BLS
-  -- key, stake, and enough lamports to pay its admission and still hold its account
-  let admission : UInt64 := 800000000
+/-- What a validator admitted to the next epoch pays for it, which is burned: 0.8 SOL. -/
+def admissionLamports : UInt64 := 800000000
+
+/-- Of `validators`, whose stake in the new epoch is `after`, those admitted to the epoch after `ended`'s
+next one (`turn`): a vote account in today's layout with a BLS key, stake, and enough lamports to pay its
+admission and still hold its account; in order of address. With them, whether each validator is admitted,
+and its terms, four words a validator (zeros for one not admitted): its commission as it stood an epoch or
+two ago, and its last entry of credits. -/
+def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epoch : UInt64) (validators : Array Sbpf.Account)
+    (after : Vector UInt64 validators.size) : Array Nat × (Vector Bool validators.size) × (Vector UInt64 (4 * validators.size)) := Id.run do
   let mut admitted : Array Nat := Array.emptyWithCapacity 1024
   let mut isAdmitted : Vector Bool validators.size := Vector.replicate validators.size false
   for h : v in [0:validators.size] do
     have hv : v < validators.size := h.upper
     let a := validators[v]
     if a.owner == Bank.voteProgram && a.data.size == 3762 && Wire.u32 a.data 0 == 3 && Wire.u8 a.data 144 == 1 && after[v] != 0
-        && a.lamports >= machine.rentMinimum 3762 + admission then
+        && a.lamports >= machine.rentMinimum 3762 + admissionLamports then
       -- (kept in order of address, as one of the accounts below lists them: moved down past those after it)
       let mut at_ := admitted.size
       admitted := admitted.push v
@@ -1161,10 +1230,6 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
               continue
         break
       isAdmitted := isAdmitted.set v true
-  -- ---- every stake account's reward, and what its validator keeps of it
-  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
-  let mut stakeRewards : UInt64 := 0
-  let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
   -- (each admitted validator's commission, as it stood an epoch or two ago, and its last entry of credits)
   let mut terms : Vector UInt64 (4 * validators.size) := Vector.replicate (4 * validators.size) 0
   for v in admitted do
@@ -1178,16 +1243,19 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
         for h3 : i in [0:3] do
           have : i < 3 := h3.upper
           terms := terms.set (4 * v + 1 + i) (Wire.u64 credits (credits.size - 24 + 8 * i)) (by omega)
-  for s in stakes do
-    let v := s.validator
-    if h : v < validators.size then
-      let r := Epoch.reward s.delegation ended s.effective s.active s.balance s.minimum isAdmitted[v]
-        (terms[4 * v + 1]'(by omega)) (terms[4 * v + 2]'(by omega)) (terms[4 * v + 3]'(by omega)) before[v] (terms[4 * v]'(by omega))
-        (Features.has machine.features Features.inertStakes)
-      if r.due then
-        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (s.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
-        stakeRewards := stakeRewards + r.staker
-        kept := kept.set v (kept[v] + r.commission)
+  return (admitted, isAdmitted, terms)
+
+/-- The rest of `turn` once every stake account's reward is known: `rows` (56 bytes each, in the order of the
+stake accounts), their sum `stakeRewards`, and what each validator keeps of them (`kept`). Writes the accounts,
+works out the supply, groups the rewards by the block that pays each, and gives the next epoch's stakes.
+`hashes` holds each row's `Epoch.partitionHash` (8 bytes a row) where that was worked out already (`turnSplit`);
+empty, it is worked out here. `staked` is how many stake accounts were delegated (for the line printed). -/
+def turnClose (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (epoch supply height : UInt64)
+    (blockhash : ByteArray) (perBlock : UInt64) (oldHistory : Sbpf.Account) (history : ByteArray) (validators : Array Sbpf.Account)
+    (before after kept : Vector UInt64 validators.size) (admitted : Array Nat) (rows hashes : ByteArray) (stakeRewards : UInt64)
+    (staked : Nat) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  let ended := epoch - 1
+  let admission := admissionLamports
   -- ---- the accounts written: the admitted validators' stakes of the epoch that ended, on record
   let mut listing := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity (16 + 40 * admitted.size)) ended) admitted.size.toUInt64
   for v in admitted do
@@ -1242,11 +1310,10 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   -- budget of the epoch that ended has gone out
   -- (`perBlock` rewards to a block, as many as the slot time of the epoch's first block allows (`Epoch.rewardsPerBlock`),
   -- in one block at least and in no more than a tenth of a normal epoch's; in one block in a warm-up epoch:
-  -- `Epoch.rewardBlocks`. That is never more than the rewards need, plus one: the `min` changes nothing, and
-  -- only tells the prover how few blocks it is)
-  let each := max perBlock.toNat 1
+  -- `Epoch.rewardBlocks`. That is never more than the rewards, plus one: the `min` changes nothing, and only
+  -- tells the prover how few blocks it is)
   let blocks := (Epoch.rewardBlocks (scheduleOf manifest) epoch (rows.size / 56).toUInt64 perBlock).toNat
-  let partitions := min blocks ((rows.size / 56 + each - 1) / each + 1)
+  let partitions := min blocks (rows.size / 56 + 1)
   let oldRewards ← world.get Sbpf.epochRewardsSysvar
   let oldBudget ← world.get voteRewardAccount
   let mut record := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 81) (height + 1)) partitions.toUInt64 ++ blockhash
@@ -1265,7 +1332,9 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   let mut which : Array Nat := Array.emptyWithCapacity (rows.size / 56)
   let mut starts : Vector UInt64 (partitions + 1) := Vector.replicate (partitions + 1) 0
   for k in [0:rows.size / 56] do
-    let p := (Epoch.partitionAt blockhash rows (56 * k) partitions.toUInt64).toNat
+    -- (`Epoch.partition`, its hash worked out already or here)
+    let p := (if hashes.size == 0 then Epoch.partitionAt blockhash rows (56 * k) partitions.toUInt64
+      else Fast.mulHi partitions.toUInt64 (Wire.u64 hashes (8 * k))).toNat
     which := which.push p
     if h : p < partitions then
       starts := starts.set (p + 1) (starts[p + 1]'(by omega) + 1) (by omega)
@@ -1287,18 +1356,509 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
       let a := validators[v]
       voters := voters.push ⟨a.key, a.data.extract 4 36, after[v], a.data.extract 145 193, a.data.extract 100 132, Wire.u16 a.data 132⟩
       total := total + after[v]
-  IO.println s!"epoch {epoch}: {stakes.size} stake accounts, {admitted.size} validators admitted; {Fmt.thousands (paid + incinerated + burned)} lamports of commission and {Fmt.thousands stakeRewards} of stake rewards, the latter to {rows.size / 56} accounts over {partitions} blocks; the epoch's budget is {Fmt.thousands budget}"
+  IO.println s!"epoch {epoch}: {staked} stake accounts, {admitted.size} validators admitted; {Fmt.thousands (paid + incinerated + burned)} lamports of commission and {Fmt.thousands stakeRewards} of stake rewards, the latter to {rows.size / 56} accounts over {partitions} blocks; the epoch's budget is {Fmt.thousands budget}"
   return (writes, supplyNow, grouped, starts.toArray, ⟨epoch + 1, total, voters⟩)
+
+/-! ### The turn's stake rewards in processes of their own (`--reward-workers`)
+
+`turnSplit` works out what `turn` does with the stake accounts cut in `workers` shares, each a run of them in
+order, each worked through by a process of its own, forked from this one so that it sees the accounts as they
+are now; this process puts together what they find, in the order of the shares, between three phases:
+
+- A: each reads its stake accounts and the delegations, and the stake of each in the epoch that ended; it sends
+  back the cluster's effective, activating and deactivating stake in it, as far as its share goes, and the
+  validators it met, in the order it met them, with the stake delegated to each. Here they are put together:
+  the validators in the order the shares met them (the order `turn` meets them in, one after another), and the
+  stake history with the epoch that ended (`Epoch.historyWith`), from the three sums;
+- B: each works out the stake of each delegation in the new epoch, by that history, and sends back the stake
+  delegated to each of its validators in it. Here: the validators admitted, and their terms (`admission`);
+- C: each works out the reward of each of its stake accounts (`Epoch.reward`) with the validators' terms and
+  stake in the epoch that ended, and sends back the rows of those due (as `turn` makes them), what
+  `Epoch.partition` hashes for each (`Epoch.partitionHash`), their sum, and what each validator keeps.
+
+Sums of stake saturate (`Alpenglow.saturating`), the others wrap: either way they come out the same whatever
+order they are added in, so the totals are those `turn` adds up one stake account after another; the rows,
+put one share after another, are `turn`'s, in its order; `turnClose` does the rest. Every output is the same,
+byte for byte.
+
+What goes back and forth is in memory the processes share (mapped before the first fork; a page is made only
+once it is written): per process 64 bytes of sums (`Split.ctl`); what this process sends them (`Split.glob`): the
+three sums of phase A, then 48 bytes a validator (admitted, its terms, the stake delegated to it in the epoch
+that ended); 64 bytes for each validator a process met (`Split.voter`: its address, the stake delegated to it in
+the epoch that ended and in the new one, what it keeps, and where it is among all the validators); and the rows
+(`Split.rowAt`) and their hashes (`Split.hashAt`), each process's from where its share's first stake account
+would be. A process says it is through a phase by writing a byte down a pipe of its own; this process says to go
+on by a byte down another (and to stop by closing it). A process that ends before it is through closes its pipe
+with it, and this one then reads its end: the turn is then worked out here, as `turn` does, and the same. -/
+
+/-- The memory `turnSplit`'s processes share, and how it is laid out (see above). -/
+structure Split where
+  base : UInt64
+  size : UInt64
+  workers : UInt64
+  /-- how many stake accounts there are -/
+  count : UInt64
+
+/-- The most processes `turnSplit` starts (it keeps two pipes a process open). -/
+def splitMost : Nat := 64
+
+/-- Where share `i`'s stake accounts begin among them all. -/
+def Split.lo (s : Split) (i : UInt64) : UInt64 := if s.workers == 0 then 0 else i * s.count / s.workers
+
+/-- Process `i`'s sums: [0] the cluster's effective, [8] activating, [16] deactivating stake in the epoch that
+ended as far as its share goes; [24] how many validators it met, [32] the sum of its stake rewards, [40] how many
+rows, [48] how many of its stake accounts are delegated. -/
+def Split.ctl (s : Split) (i : UInt64) : UInt64 := s.base + 64 * i
+
+/-- What this process sends: [0], [8], [16] the three sums; from [64], 48 bytes a validator. -/
+def Split.glob (s : Split) : UInt64 := s.base + 64 * s.workers
+
+/-- Validator `g` among them all, as this process sends it: [0] 1 if admitted, [8] its commission, [16] [24]
+[32] its last entry of credits, [40] the stake delegated to it in the epoch that ended. -/
+def Split.validator (s : Split) (g : UInt64) : UInt64 := s.glob + 64 + 48 * g
+
+/-- Validator `j` that process `i` met: [0] its address, [32] the stake delegated to it in the epoch that ended
+and [40] in the new one, as far as the share goes, [48] what it keeps of the share's rewards, [56] where it is
+among all the validators (`Split.validator`). -/
+def Split.voter (s : Split) (i j : UInt64) : UInt64 := s.glob + 64 + 48 * s.count + 64 * (s.lo i + j)
+
+/-- Where process `i`'s rows and their hashes go. -/
+def Split.rowAt (s : Split) (i : UInt64) : UInt64 := s.glob + 64 + 112 * s.count + 56 * s.lo i
+def Split.hashAt (s : Split) (i : UInt64) : UInt64 := s.glob + 64 + 168 * s.count + 8 * s.lo i
+
+/-- How many bytes the memory of `workers` processes and `count` stake accounts needs, in whole pages. -/
+def Split.bytesFor (workers count : Nat) : UInt64 :=
+  ((64 * workers.toUInt64 + 64 + 176 * count.toUInt64) + 4095) / 4096 * 4096
+
+/-- Writes one byte down a pipe; false if it cannot. -/
+def pipeSay (fd : UInt64) : IO Bool := do
+  let b := Sys.scratch 8
+  let p := Unsafe.addr b + 24
+  Mem.store8 p 1
+  for _ in [0:1000] do
+    let r ← Sys.syscall 1 fd p 1 0 0 0
+    if r == 1 then
+      return true
+    if !(Sys.isErr r && Sys.errno r == 4) then
+      return false
+  return false
+
+/-- Reads one byte from a pipe, waiting for it; false at its end (no process left that may write to it). -/
+def pipeHear (fd : UInt64) : IO Bool := do
+  let b := Sys.scratch 8
+  let p := Unsafe.addr b + 24
+  repeat
+    let r ← Sys.syscall 0 fd p 1 0 0 0
+    if r == 1 then
+      return true
+    if !(Sys.isErr r && Sys.errno r == 4) then
+      return false
+  return false
+
+/-- `n` bytes of the shared memory at `at_`, as an array. -/
+def bytesOf (at_ : UInt64) (n : Nat) : IO ByteArray := do
+  let buf := Sys.scratch n
+  Mem.copy (Unsafe.addr buf + 24) at_ n.toUInt64
+  Sys.setSize buf n.toUInt64
+
+/-- Copies `b` into the shared memory at `at_`. -/
+def bytesTo (at_ : UInt64) (b : ByteArray) : IO Unit :=
+  Mem.copy at_ (Unsafe.addr b + 24) b.size.toUInt64
+
+/-- What process `me` of `turnSplit`'s does with its share of the stake accounts `keys` (see above): `go` is the
+pipe it is told to go on by, `done` the one it says it is through a phase by. It ends when told to stop, or when
+this process is gone. -/
+def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (machine : Sbpf.Machine) (keys : ByteArray)
+    (epoch : UInt64) (oldHistory blockhash : ByteArray) : IO Unit := do
+  let ended := epoch - 1
+  -- (no further than the stake accounts go: the `min` changes nothing, and tells the prover so)
+  let lo := min (s.lo me).toNat (keys.size / 32)
+  let hi := min (s.lo (me + 1)).toNat (keys.size / 32)
+  -- ---- A: the stake accounts, their delegations and their stake in the epoch that ended (as `turn`)
+  let mut stakes : Array Staked := Array.emptyWithCapacity (hi - lo)
+  let mut voters : Array Sbpf.Account := Array.emptyWithCapacity 1024
+  let mut voterSlots : Array UInt64 := Array.replicate 65536 0
+  let mut before : Array UInt64 := Array.emptyWithCapacity 1024
+  let mut effective : UInt64 := 0
+  let mut activating : UInt64 := 0
+  let mut deactivating : UInt64 := 0
+  for k in [lo:hi] do
+    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
+    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
+      let d := Epoch.delegation a.data
+      let (e, warming, cooling) := Epoch.status d ended oldHistory
+      effective := Alpenglow.saturating effective e
+      activating := Alpenglow.saturating activating warming
+      deactivating := Alpenglow.saturating deactivating cooling
+      let mut v := Sbpf.accountAt voterSlots voters d.voter
+      if v == Sbpf.notFound then
+        v := voters.size
+        voterSlots := Sbpf.accountLinkGrowing voterSlots voters d.voter
+        voters := voters.push (absent d.voter)
+        before := before.push 0
+      if h : v < before.size then
+        before := before.set v (before[v] + e)
+      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+  let ctl := s.ctl me
+  Mem.store64 ctl effective
+  Mem.store64 (ctl + 8) activating
+  Mem.store64 (ctl + 16) deactivating
+  Mem.store64 (ctl + 24) voters.size.toUInt64
+  Mem.store64 (ctl + 48) stakes.size.toUInt64
+  for h : j in [0:voters.size] do
+    bytesTo (s.voter me j.toUInt64) (voters[j]'h.upper).key
+    Mem.store64 (s.voter me j.toUInt64 + 32) (if h2 : j < before.size then before[j] else 0)
+  if !(← pipeSay done) || !(← pipeHear go) then
+    return
+  -- ---- B: the stake of each in the new epoch, by the history with the epoch that ended
+  let history := Epoch.historyWith oldHistory ended (← Mem.load64 s.glob) (← Mem.load64 (s.glob + 8)) (← Mem.load64 (s.glob + 16))
+  let mut after : Array UInt64 := Array.replicate voters.size 0
+  for st in stakes do
+    let v := st.validator
+    if h : v < after.size then
+      let (e, _, _) := Epoch.status st.delegation epoch history
+      after := after.set v (after[v] + e)
+  for h : j in [0:after.size] do
+    Mem.store64 (s.voter me j.toUInt64 + 40) (after[j]'h.upper)
+  if !(← pipeSay done) || !(← pipeHear go) then
+    return
+  -- ---- C: each reward, with its validator's terms and stake (where it is among all, as this process says)
+  let mut terms : Array UInt64 := Array.emptyWithCapacity (6 * voters.size)
+  for j in [0:voters.size] do
+    let at_ := s.validator (← Mem.load64 (s.voter me j.toUInt64 + 56))
+    for i in [0:6] do
+      terms := terms.push (← Mem.load64 (at_ + 8 * i.toUInt64))
+  let inert := Features.has machine.features Features.inertStakes
+  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
+  let mut hashes := ByteArray.emptyWithCapacity (8 * stakes.size)
+  let mut stakeRewards : UInt64 := 0
+  let mut kept : Array UInt64 := Array.replicate voters.size 0
+  for st in stakes do
+    let v := st.validator
+    if h : 6 * v + 5 < terms.size ∧ v < kept.size then
+      let r := Epoch.reward st.delegation ended st.effective st.active st.balance st.minimum (terms[6 * v]'(by omega) != 0)
+        (terms[6 * v + 2]'(by omega)) (terms[6 * v + 3]'(by omega)) (terms[6 * v + 4]'(by omega)) (terms[6 * v + 5]'(by omega))
+        (terms[6 * v + 1]'(by omega)) inert
+      if r.due then
+        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (st.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
+        hashes := Wire.putU64 hashes (Epoch.partitionHash blockhash st.key)
+        stakeRewards := stakeRewards + r.staker
+        kept := kept.set v (kept[v]'h.2 + r.commission) h.2
+  bytesTo (s.rowAt me) rows
+  bytesTo (s.hashAt me) hashes
+  Mem.store64 (ctl + 32) stakeRewards
+  Mem.store64 (ctl + 40) (rows.size / 56).toUInt64
+  for h : j in [0:kept.size] do
+    Mem.store64 (s.voter me j.toUInt64 + 48) (kept[j]'h.upper)
+  if !(← pipeSay done) then
+    return
+  -- (and waits to be told to stop, so that it never ends before the others are through: one whose parent
+  -- ended would end with it)
+  let _ ← pipeHear go
+
+/-- What `turnSplit` returns when it cannot work out the turn (the reason is beside it). -/
+def turnNone : Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes :=
+  (Array.emptyWithCapacity 0, 0, ByteArray.empty, Array.emptyWithCapacity 0, ⟨0, 0, Array.emptyWithCapacity 0⟩)
+
+/-- Closes every descriptor of `fds`. -/
+def closeAll (fds : Array UInt64) : IO Unit := do
+  for fd in fds do
+    Sys.close fd
+
+/-- Descriptor `i` of `fds` (`turnSplit`'s pipes: [4j] and [4j+1] process j's go, read and write ends, [4j+2] and
+[4j+3] its done). -/
+def fdOf (fds : Array UInt64) (i : Nat) : UInt64 := if h : i < fds.size then fds[i] else 0xFFFFFFFF
+
+/-- Whether each of `k` processes has said it is through the phase (in order); false if one ended first. -/
+def splitThrough (fds : Array UInt64) (k : Nat) : IO Bool := do
+  for j in [0:k] do
+    if !(← pipeHear (fdOf fds (4 * j + 2))) then
+      return false
+  return true
+
+/-- Tells each of `k` processes to go on. -/
+def splitGoOn (fds : Array UInt64) (k : Nat) : IO Unit := do
+  for j in [0:k] do
+    let _ ← pipeSay (fdOf fds (4 * j + 1))
+
+/-- `turnSplit` gives up, saying `why`: the first process (`pid`) killed and waited for (the others end with it),
+the descriptors this process kept (`mine`) closed, the memory let go. -/
+def splitGiveUp (pid : UInt64) (mine : Array UInt64) (base size : UInt64) (why : String)
+    : IO (String × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  if !(Sys.isErr pid) then
+    Sys.kill pid 9
+    while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
+      pure ()
+  closeAll mine
+  Sys.unmap base size
+  return (why, turnNone)
+
+/-- `turn`, worked out by `workers` processes (see above). Returns "" and what `turn` returns; or why it could not
+(nothing is left of it then: `turn` works it out instead). -/
+def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock : UInt64)
+    : IO (String × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  let started ← Sys.monoMs
+  let ended := epoch - 1
+  let count := keys.size / 32
+  let k := min workers splitMost
+  let oldHistory ← world.get Sbpf.stakeHistorySysvar
+  -- ---- the memory, and two pipes a process: [4i] and [4i+1] go (read, write), [4i+2] and [4i+3] done
+  let size := Split.bytesFor k count
+  -- (mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0): pages made as they are written)
+  let base ← Sys.syscall 9 0 size 3 0x21 0xFFFFFFFFFFFFFFFF 0
+  if Sys.isErr base then
+    return (s!"no shared memory ({size} bytes): error {Sys.errno base}", turnNone)
+  let s : Split := ⟨base, size, k.toUInt64, count.toUInt64⟩
+  let mut fds : Array UInt64 := Array.emptyWithCapacity (4 * k)
+  for _ in [0:2 * k] do
+    let two := Sys.scratch 8
+    let r ← Sys.syscall 22 (Unsafe.addr two + 24) 0 0 0 0 0
+    if Sys.isErr r then
+      closeAll fds
+      Sys.unmap base size
+      return (s!"no pipe: error {Sys.errno r}", turnNone)
+    fds := fds.push (← Mem.load32 (Unsafe.addr two + 24))
+    fds := fds.push (← Mem.load32 (Unsafe.addr two + 28))
+  -- ---- the processes: this one starts the first, and each started starts others, i + 2^j for each 2^j > i,
+  -- so that they are all started after as many forks one after another as it takes to double to `k`: a fork
+  -- copies the page tables of all the memory this process holds
+  let me ← Sys.getpid
+  let pid ← Sys.fork
+  if pid == 0 then
+    Sys.dieWithParent
+    if !(← parentIs me) then
+      Sys.exit 0
+    let mut i : UInt64 := 0
+    let mut step : UInt64 := 1
+    while i + step < k.toUInt64 do
+      let parent ← Sys.getpid
+      let child ← Sys.fork
+      if child == 0 then
+        Sys.dieWithParent
+        if !(← parentIs parent) then
+          Sys.exit 0
+        i := i + step
+      step := 2 * step
+    -- (each keeps only its own ends: its go to read, its done to write; so that one that ends closes its done)
+    let me := min i.toNat k
+    for j in [0:k] do
+      Sys.close (fdOf fds (4 * j + 1))
+      Sys.close (fdOf fds (4 * j + 2))
+      if j != me then
+        Sys.close (fdOf fds (4 * j))
+        Sys.close (fdOf fds (4 * j + 3))
+    splitWork s i (fdOf fds (4 * me)) (fdOf fds (4 * me + 3)) world machine keys epoch oldHistory.data blockhash
+    Sys.exit 0
+  -- (this process keeps the write ends of go, and their read ends too: then a write to one whose process has
+  -- ended is no error; and the read ends of done)
+  for j in [0:k] do
+    Sys.close (fdOf fds (4 * j + 3))
+  let mut mine : Array UInt64 := Array.emptyWithCapacity (3 * k)
+  for j in [0:k] do
+    mine := mine.push (fdOf fds (4 * j))
+    mine := mine.push (fdOf fds (4 * j + 1))
+    mine := mine.push (fdOf fds (4 * j + 2))
+  if Sys.isErr pid then
+    return ← splitGiveUp pid mine base size s!"no process: error {Sys.errno pid}"
+  let forked ← Sys.monoMs
+  -- ---- A, then the validators in the order met, and the sums
+  if !(← splitThrough fds k) then
+    return ← splitGiveUp pid mine base size "a process ended in phase A"
+  let doneA ← Sys.monoMs
+  let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
+  let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
+  let mut effective : UInt64 := 0
+  let mut activating : UInt64 := 0
+  let mut deactivating : UInt64 := 0
+  let mut staked : UInt64 := 0
+  for i in [0:k] do
+    let ctl := s.ctl i.toUInt64
+    effective := Alpenglow.saturating effective (← Mem.load64 ctl)
+    activating := Alpenglow.saturating activating (← Mem.load64 (ctl + 8))
+    deactivating := Alpenglow.saturating deactivating (← Mem.load64 (ctl + 16))
+    staked := staked + (← Mem.load64 (ctl + 48))
+    -- (how many validators a process met: no more than the stake accounts, the `min` tells the prover)
+    let met := min (← Mem.load64 (ctl + 24)).toNat count
+    for j in [0:met] do
+      let key ← bytesOf (s.voter i.toUInt64 j.toUInt64) 32
+      let mut g := Sbpf.accountAt validatorSlots validators key
+      if g == Sbpf.notFound then
+        g := validators.size
+        validatorSlots := Sbpf.accountLinkGrowing validatorSlots validators key
+        validators := validators.push (← world.get key)
+      Mem.store64 (s.voter i.toUInt64 j.toUInt64 + 56) g.toUInt64
+  let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
+  let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for i in [0:k] do
+    let met := min (← Mem.load64 (s.ctl i.toUInt64 + 24)).toNat count
+    for j in [0:met] do
+      let g := (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 56)).toNat
+      if h : g < validators.size then
+        before := before.set g (before[g] + (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 32)))
+  Mem.store64 s.glob effective
+  Mem.store64 (s.glob + 8) activating
+  Mem.store64 (s.glob + 16) deactivating
+  splitGoOn fds k
+  -- ---- B, then the validators admitted
+  if !(← splitThrough fds k) then
+    return ← splitGiveUp pid mine base size "a process ended in phase B"
+  let doneB ← Sys.monoMs
+  let mut after : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for i in [0:k] do
+    let met := min (← Mem.load64 (s.ctl i.toUInt64 + 24)).toNat count
+    for j in [0:met] do
+      let g := (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 56)).toNat
+      if h : g < validators.size then
+        after := after.set g (after[g] + (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 40)))
+  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch validators after
+  for h : g in [0:validators.size] do
+    have : g < validators.size := h.upper
+    let at_ := s.validator g.toUInt64
+    Mem.store64 at_ (if isAdmitted[g] then 1 else 0)
+    for h2 : i in [0:4] do
+      have : i < 4 := h2.upper
+      Mem.store64 (at_ + 8 + 8 * i.toUInt64) (terms[4 * g + i]'(by omega))
+    Mem.store64 (at_ + 40) before[g]
+  splitGoOn fds k
+  -- ---- C, then the rows, one share after another, and what each validator keeps
+  if !(← splitThrough fds k) then
+    return ← splitGiveUp pid mine base size "a process ended in phase C"
+  let doneC ← Sys.monoMs
+  -- (each process's rows: no more than its stake accounts; all of them, no more than all the stake accounts)
+  let mut sum : UInt64 := 0
+  for i in [0:k] do
+    sum := sum + (← Mem.load64 (s.ctl i.toUInt64 + 40))
+  if sum > count.toUInt64 then
+    return ← splitGiveUp pid mine base size s!"{sum} rows from {count} stake accounts"
+  let total := min sum.toNat count
+  let rowsBuf := Sys.scratch (56 * total)
+  let hashesBuf := Sys.scratch (8 * total)
+  let mut at_ : UInt64 := 0
+  let mut stakeRewards : UInt64 := 0
+  let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for i in [0:k] do
+    let n ← Mem.load64 (s.ctl i.toUInt64 + 40)
+    Mem.copy (Unsafe.addr rowsBuf + 24 + 56 * at_) (s.rowAt i.toUInt64) (56 * n)
+    Mem.copy (Unsafe.addr hashesBuf + 24 + 8 * at_) (s.hashAt i.toUInt64) (8 * n)
+    at_ := at_ + n
+    stakeRewards := stakeRewards + (← Mem.load64 (s.ctl i.toUInt64 + 32))
+    let met := min (← Mem.load64 (s.ctl i.toUInt64 + 24)).toNat count
+    for j in [0:met] do
+      let g := (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 56)).toNat
+      if h : g < validators.size then
+        kept := kept.set g (kept[g] + (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 48)))
+  let rows ← Sys.setSize rowsBuf (56 * total).toUInt64
+  let hashes ← Sys.setSize hashesBuf (8 * total).toUInt64
+  -- (the processes told to stop; the first waited for: the others end with it, or on their own)
+  closeAll mine
+  while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
+    pure ()
+  Sys.unmap base size
+  let back ← Sys.monoMs
+  let out ← turnClose world machine manifest epoch supply height blockhash perBlock oldHistory history validators before after kept
+    admitted rows hashes stakeRewards staked.toNat
+  if timing then
+    IO.println s!"timing: slot {slot}: epoch turn in {k} processes: started in {forked - started} ms; stake accounts read, their delegations and stake {doneA - forked} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; rows back, processes ended {back - doneC} ms; grouped by block and the rest {(← Sys.monoMs) - back} ms"
+  return ("", out)
+
+/-- What the first block of `epoch` does before its transactions (`Solana.Epoch` has the arithmetic).
+`keys` are the addresses of all stake accounts that may be delegated, `supply` and `height` the lamports
+in existence and the number of blocks before this one, `blockhash` the parent block's. Returns the
+accounts as it leaves them; the supply; the stake rewards that the following blocks pay (56 bytes each:
+the stake account, its reward, and the stake and credits it then has), grouped by block, and where each
+block's begin; and the stakes of the epoch after this one.
+
+With `workers` (`--reward-workers`), that many processes work it out (`turnSplit`), to the same result; else, or
+if they cannot, this one does, one stake account after another. With `timing`, it says where the time went. -/
+def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock : UInt64)
+    : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  if workers != 0 then
+    let (why, out) ← turnSplit workers timing slot world machine manifest keys epoch supply height blockhash perBlock
+    if why == "" then
+      return out
+    IO.println s!"slot {slot}: epoch {epoch}: its stake rewards could not be worked out in {workers} processes ({why}): worked out here instead"
+  -- (the clock is read only with `timing`: `Sys.nowUs` exists as machine code only, not to the official interpreter)
+  let started ← if timing then Sys.monoMs else pure 0
+  let ended := epoch - 1
+  let oldHistory ← world.get Sbpf.stakeHistorySysvar
+  -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
+  let count := keys.size / 32
+  let mut stakes : Array Staked := Array.emptyWithCapacity count
+  let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
+  let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
+  let mut effective : UInt64 := 0
+  let mut activating : UInt64 := 0
+  let mut deactivating : UInt64 := 0
+  let reading ← readAhead world keys
+  for k in [0:count] do
+    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
+    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
+      let d := Epoch.delegation a.data
+      let (e, warming, cooling) := Epoch.status d ended oldHistory.data
+      effective := Alpenglow.saturating effective e
+      activating := Alpenglow.saturating activating warming
+      deactivating := Alpenglow.saturating deactivating cooling
+      let mut v := Sbpf.accountAt validatorSlots validators d.voter
+      if v == Sbpf.notFound then
+        v := validators.size
+        validatorSlots := Sbpf.accountLink validatorSlots validators d.voter v
+        validators := validators.push (← world.get d.voter)
+      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+  stopReading reading
+  let doneA ← if timing then Sys.monoMs else pure 0
+  -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
+  -- the stake delegated to each validator in the epoch that ended, and in the new one
+  let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
+  let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  let mut after : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for s in stakes do
+    let v := s.validator
+    if h : v < validators.size then
+      let (e, _, _) := Epoch.status s.delegation epoch history
+      before := before.set v (before[v] + s.effective)
+      after := after.set v (after[v] + e)
+  let doneB ← if timing then Sys.monoMs else pure 0
+  -- ---- the validators admitted to the epoch after this one, and every stake account's reward, and what its
+  -- validator keeps of it
+  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch validators after
+  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
+  let mut stakeRewards : UInt64 := 0
+  let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for s in stakes do
+    let v := s.validator
+    if h : v < validators.size then
+      let r := Epoch.reward s.delegation ended s.effective s.active s.balance s.minimum isAdmitted[v]
+        (terms[4 * v + 1]'(by omega)) (terms[4 * v + 2]'(by omega)) (terms[4 * v + 3]'(by omega)) before[v] (terms[4 * v]'(by omega))
+        (Features.has machine.features Features.inertStakes)
+      if r.due then
+        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (s.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
+        stakeRewards := stakeRewards + r.staker
+        kept := kept.set v (kept[v] + r.commission)
+  let doneC ← if timing then Sys.monoMs else pure 0
+  let out ← turnClose world machine manifest epoch supply height blockhash perBlock oldHistory history validators before after kept
+    admitted rows ByteArray.empty stakeRewards stakes.size
+  if timing then
+    IO.println s!"timing: slot {slot}: epoch turn here: stake accounts read, their delegations and stake {doneA - started} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; grouped by block and the rest {(← Sys.monoMs) - doneC} ms"
+  return out
+
+/-- `turnWith`, worked out here (no processes of its own but `readAhead`'s), saying nothing of its time. -/
+def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
+    (blockhash : ByteArray) (perBlock : UInt64) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) :=
+  turnWith 0 false 0 world machine manifest keys epoch supply height blockhash perBlock
 
 /-- Pays the stake rewards `rows[from_, to)` of the epoch `ended` (see `turn`): each stake account gains
 its reward and takes on the stake and credits worked out for it, the stake no more than its balance can
 back. Returns the accounts as it leaves them, among them the record of what has been paid, which `last`
-closes; and the lamports created. -/
+closes; each of them as it found it, in the same order (so that the block need not read them again); and the
+lamports created. -/
 def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : Nat) (ended : UInt64) (last : Bool)
-    : IO (Array Sbpf.Account × UInt64) := do
+    : IO (Array Sbpf.Account × Array Sbpf.Account × UInt64) := do
   -- (no further than the rows there are)
   let stop := min to (rows.size / 56)
   let mut writes : Array Sbpf.Account := Array.emptyWithCapacity (stop - from_ + 1)
+  let mut found : Array Sbpf.Account := Array.emptyWithCapacity (stop - from_ + 1)
   let mut created : UInt64 := 0
   let mut owed : UInt64 := 0
   for k in [from_:stop] do
@@ -1314,30 +1874,32 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
       if stake == 0 && Wire.u64 rows (56 * k + 40) != 0 then
         data := Sbpf.storeAt data 172 8 ended
       writes := writes.push { a with lamports := a.lamports + reward, data := data }
+      found := found.push a
       created := created + reward
   -- (the record: what has been paid at 72, and whether payments go on at 80)
   let record ← world.get Sbpf.epochRewardsSysvar
   let mut data := if record.data.size >= 80 then Sbpf.storeAt record.data 72 8 (Wire.u64 record.data 72 + owed) else record.data
   if h : last ∧ data.size > 80 then
     data := data.set 80 0 h.right
-  return (writes.push { record with data := data }, created)
+  return (writes.push { record with data := data }, found.push record, created)
 
 /-- What the block at `height` of `epoch` (not its first) pays of the stake rewards being paid (`owing`, grouped
 by block as `owingFrom` says; see `turn`): its share (`pay`), from the height the EpochRewards sysvar records
 on. Returns the accounts as it leaves them, the lamports created, and what is owed after it. A payout goes on
 while `owingFrom` says it does, whether or not there are rewards: an epoch with none still pays over one block,
-which ends it (and sets the sysvar inactive), as Agave's `distribute_partitioned_epoch_rewards` does. -/
+which ends it (and sets the sysvar inactive), as Agave's `distribute_partitioned_epoch_rewards` does. With the
+accounts, each as it was found (`pay`). -/
 def payShare (world : World) (machine : Sbpf.Machine) (owing : ByteArray) (owingFrom : Array UInt64) (height epoch : UInt64)
-    : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64) := do
+    : IO (Array Sbpf.Account × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64) := do
   if owingFrom.size == 0 then
-    return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+    return (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, owing, owingFrom)
   let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
   let share := (height - first).toNat
   if hs : height >= first ∧ share < owingFrom.size ∧ share + 1 < owingFrom.size then
     let last := share + 2 == owingFrom.size
-    let (writes, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) last
-    return (writes, created, (if last then ByteArray.empty else owing), (if last then Array.emptyWithCapacity 0 else owingFrom))
-  return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+    let (writes, found, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) last
+    return (writes, found, created, (if last then ByteArray.empty else owing), (if last then Array.emptyWithCapacity 0 else owingFrom))
+  return (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, owing, owingFrom)
 
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
@@ -1454,6 +2016,14 @@ structure Options where
   dispatch : Nat
   /-- the most bytes of programs' code each worker holds (`Parallel.Worker.request`; `--program-cache`, 0: no bound) -/
   programCache : UInt64
+  /-- how many processes work out an epoch's stake rewards at its first block (`turnWith`; `--reward-workers`, 0: this one) -/
+  rewardWorkers : Nat
+  /-- work out here too what the signature checkers send for the signature-checking programs' instructions,
+  and stop at the first difference (`--check-precompiles`) -/
+  checkCodes : Bool
+  /-- where BLAKE3's own code was put to be run (`--blake3 native`: `Blake3.nativeEntry`), for the lattice hash;
+  0: the Lean code -/
+  blake3 : UInt64
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -2347,7 +2917,8 @@ hash before if that is on record): each account's present state hashed (by the w
 is still exactly as it was hashed while the block went (`aside`); each account's new hash noted in the world.
 (And how many were hashed here, at the end.) -/
 def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array UInt64) (touched : Array Sbpf.Account)
-    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) : IO (World × Array UInt64 × Nat) := do
+    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) (native : UInt64) :
+    IO (World × Array UInt64 × Nat) := do
   let doneIdx := aside.doneIdx
   let doneAcc := aside.doneAcc
   let doneHash := aside.doneHash
@@ -2391,7 +2962,7 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     let was := touched[k]'(by omega)
     if (touchedHashes[k]'(by omega)).size != 2048 && was.lamports != 0 then
       inputs := inputs.push (LtHash.accountInput was.lamports was.data was.executable was.owner was.key)
-  let outs ← Parallel.hashAll pool inputs stopFile slot
+  let outs ← Parallel.hashAll pool inputs stopFile slot native
   let mut beforeAt : UInt64 := afters.toUInt64
   let mut hashed : UInt64 := 0
   let mut sumFile := LtHash.toFile sum0
@@ -2884,14 +3455,16 @@ def drainMissed (pool : Array Parallel.Worker) (missed : Nat) (onWorker : Array 
 
 set_option maxHeartbeats 400000 in
 /-- Executes block `w` on its parent's chain `c`, over the final world, which it only reads. The chain it
-leaves has one layer more: what the block changed. The signature checkers, if any, check the block's
-signatures meanwhile. As a leader (`Options.choose`, and `stream0`), the block's transactions are those of
-`stream0.offered` that may go in, and more as they come until the stream's deadline; they go out in batches
-as they are chosen, and the block's blockhash and time are the stream's. With workers (`pool0`), the
-transactions run on them (`Parallel`); what was worked out ahead for this block is `ahead0` (`Ahead`), and
-while they run, what can be for the block expected next, `following` (returned in `Executed.ahead`). -/
+leaves has one layer more: what the block changed. The signature checkers, if any, asked of the block by
+the caller (`askChecks`), check the block's signatures meanwhile, after what its signature-checking
+programs' instructions find, which is read before its transactions run. As a leader (`Options.choose`, and
+`stream0`), the block's transactions are those of `stream0.offered` that may go in, and more as they come
+until the stream's deadline; they go out in batches as they are chosen, and the block's blockhash and time
+are the stream's. With workers (`pool0`), the transactions run on them (`Parallel`); what was worked out ahead for this block is `ahead0` (`Ahead`), and
+while they run, what can be for the block expected next, `following` (returned in `Executed.ahead`).
+`keepLayer` builds the lookup filter when descendants may use this layer. -/
 def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bool) (askChecker hearChecker : Array UInt64)
-    (stream0 : Stream) (pool0 : Array Parallel.Worker) (ahead0 : Ahead) (following : Option Waiting) : IO Executed := do
+    (stream0 : Stream) (pool0 : Array Parallel.Worker) (ahead0 : Ahead) (following : Option Waiting) (keepLayer : Bool) : IO Executed := do
   let slot := w.slot
   let parent := c.slot
   let block := w.block
@@ -2934,11 +3507,33 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         if StatusCache.has o.snapshot tx.message.blockhash (StatusCache.messageHash tx.signed) then
           return ⟨c, s!"transaction {t} was processed already, before the snapshot (AlreadyProcessed)", 0, 0,
             Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
-  -- (the signature checkers start on the block at once, each reading it for itself)
-  for fd in askChecker do
-    let _ ← Sys.writeFully fd (u64 slot)
-  let started ← Sys.monoMs
   us ← Phase.lap us Phase.cache
+  -- what the signature-checking programs' instructions find, as the signature checkers worked it out (asked
+  -- by the caller, `askChecks`, usually while the block before ran): what they did not send, or sent for
+  -- transactions other than this block's, is worked out as each runs (`Bank.takeCodes`)
+  -- (a block without such instructions does not wait for them, nor one run on workers, which work them out:
+  -- what the checkers send is passed over later)
+  let mut precompiled : Array (Array UInt64) := Array.emptyWithCapacity 0
+  if !o.choose && askChecker.size != 0 && pool0.size == 0 && Bank.anyPrecompile block.transactions then
+    precompiled := Array.replicate block.transactions.size (Array.emptyWithCapacity 0)
+    for fd in hearChecker do
+      match ← hearPart fd slot codesPart with
+      | some answer => precompiled := Bank.takeCodes precompiled block.transactions answer
+      | none => pure ()
+    if o.checkCodes then
+      for h : t in [0:block.transactions.size] do
+        let mine := Bank.precompileCodes block.transactions[t]
+        let theirs := if hc : t < precompiled.size then precompiled[t] else Array.emptyWithCapacity 0
+        let mut same := theirs.size == mine.size
+        for k in [0:min theirs.size mine.size] do
+          if hk : k < theirs.size ∧ k < mine.size then
+            if theirs[k]'hk.1 != mine[k]'hk.2 then
+              same := false
+        if theirs.size != 0 && !same then
+          stopAt o.stopFile slot s!"slot {slot}: the signature checkers' codes for transaction {t} differ from those worked out here"
+          return ⟨c, s!"the signature checkers' codes for transaction {t} differ", 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
+  us ← Phase.lap us Phase.checks
+  let started ← Sys.monoMs
   -- every account this block changes, as it was before the block (its table grows as it fills: a block
   -- may change more accounts than it first has room for)
   let mut touched : Array Sbpf.Account := Array.emptyWithCapacity 4096
@@ -3004,6 +3599,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
   let mut opening : Array Sbpf.Account := Array.emptyWithCapacity 2
+  -- (the accounts of `opening` as a payout found them, where it did)
+  let mut openingFound : Array Sbpf.Account := Array.emptyWithCapacity 0
   if turning then
     -- (the stake rewards a block pays: by the slot params of this, the epoch's first block, the slot-time
     -- features just turned on included, as Agave sets them before it counts the blocks)
@@ -3011,7 +3608,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let turnFrom ← Sys.monoMs
     let stakeKeys := Epoch.distinct (world.allStakeKeys manifest)
     let keysAt ← Sys.monoMs
-    let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest stakeKeys epoch supply height latest perBlock
+    let (writes, supplyNow, rows, starts, nextStakes) ← turnWith o.rewardWorkers o.timing slot world machine manifest stakeKeys epoch supply height latest perBlock
     if o.timing then
       IO.println s!"slot {slot}: epoch {epoch} begins at block height {height}: its stake rewards worked out in {(← Sys.monoMs) - turnFrom} ms ({stakeKeys.size / 32} stake accounts listed in {keysAt - turnFrom} ms)"
     opening := writes
@@ -3024,18 +3621,24 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   else
     -- the blocks after it each pay a share of the stake rewards
     let payFrom ← Sys.monoMs
-    let (writes, created, owingNow, owingFromNow) ← payShare world machine owing owingFrom height epoch
+    let (writes, found, created, owingNow, owingFromNow) ← payShare world machine owing owingFrom height epoch
     if o.timing && owingFrom.size >= 2 then
       let took := (← Sys.monoMs) - payFrom
       let share := (height - Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0).toNat
       if h : share < owingFrom.size ∧ share + 1 < owingFrom.size then
         IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'h.2 - owingFrom[share]'h.1} accounts paid in {took} ms"
     opening := writes
+    openingFound := found
     supply := supply + created
     owing := owingNow
     owingFrom := owingFromNow
-  for a in (opening.push newHashes).push newClock do
-    let was ← world.get a.key
+  let openingAll := (opening.push newHashes).push newClock
+  for h : i in [0:openingAll.size] do
+    let a := openingAll[i]'h.upper
+    -- (a stake account a payout found is as it found it still, unless one before it here changed it)
+    let was ← if h2 : i < openingFound.size then
+        if Sbpf.accountAt touchedSlots touched a.key == Sbpf.notFound then pure (openingFound[i]'h2) else world.get a.key
+      else world.get a.key
     touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
     touched := touched.push was
     touchedHashes := touchedHashes.push (world.hashOf was.key)
@@ -3377,7 +3980,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       let drained ← drainMissed pool t onWorker registeredWith arrived answers o.stopFile slot
       return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us, Ahead.none⟩
     -- (the machine as it is now: programs were registered while others were sent out)
-    let receipt := if answered.size != 0 then Parallel.receiptOf answered { bank with machine := machine } else bank.process tx false
+    let receipt := if answered.size != 0 then Parallel.receiptOf answered { bank with machine := machine }
+      else bank.processGiven tx false (if hc : t < precompiled.size then precompiled[t] else Array.emptyWithCapacity 0)
     -- (as a leader: only what is charged, and fits in what is left of the block's limits; its estimated cost
     -- counts until it has run, its actual cost after)
     if o.choose then
@@ -3711,7 +4315,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   processed := processed.push cached
   us ← Phase.lap us Phase.footer
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
-  let (moved, sum, hashedAtEnd) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot
+  let (moved, sum, hashedAtEnd) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot o.blake3
   world := moved
   if o.lines then
     for was in touched do
@@ -3730,8 +4334,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   us ← Phase.lap us Phase.close
   let mut bad : UInt64 := 0
   for fd in hearChecker do
-    let answer ← Sys.read fd 8
-    bad := bad + (if answer.size == 8 then Wire.u64 answer 0 else 0xFFFFFFFF)
+    let answer ← hearPart fd slot badPart
+    bad := bad + (match answer with | some b => (if b.size == 8 then Wire.u64 b 0 else 0xFFFFFFFF) | none => 0xFFFFFFFF)
   us ← Phase.lap us Phase.checks
   if o.timing then
     IO.println s!"timing: slot {slot}: {← world.cache.line}"
@@ -3746,7 +4350,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     if o.lines then
       IO.println s!"footer: final slot {certs.finalSlot} ({certs.finalBits.size} bitmaps), reward slot {certs.rewardSlot} ({certs.rewardBits.size} bitmaps), leader reward {leaderReward} to {leaderCredited}, migration epoch {migrationEpoch}"
     IO.println s!"  bank hash  {Base58.encode bankHash}"
-    IO.println s!"  the block's {Base58.encode block.bankHash}  {if bankHash == block.bankHash then "MATCH" else "(differs)"}{if hearChecker.size == 0 then "" else if bad == 0 then " · signatures valid" else s!" · {bad} SIGNATURES DO NOT VERIFY"}"
+    IO.println s!"  the block's {Base58.encode block.bankHash}  {if bankHash == block.bankHash then "MATCH" else "(differs)"}{if hearChecker.size == 0 || o.live then "" else if bad == 0 then " · signatures valid" else s!" · {bad} SIGNATURES DO NOT VERIFY"}"
     -- (following the chain, a block shows up here only if its bank hash differs: then what went into it, as
     -- Agave logs a bank it freezes, and every account the block changed, as `--lines` shows them, to compare)
     if o.live then
@@ -3758,8 +4362,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   -- the programs' machine code, kept within its budget (`Sbpf.Machine.trim`)
   machine := machine.trim codeBudget slot
+  let layer := if keepLayer then world.top.seal else world.top
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
-    leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push world.top, processed,
+    leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push layer, processed,
     lamportsPerSignature, signatures⟩
   -- (what was worked out for the next block, less what read an address table this block changed)
   return ⟨next, "", signatures, bad, kept, stream, pool, us, ahead.check touchedSlots touched⟩
@@ -3839,7 +4444,7 @@ def lead (world : World) (c : Chain) (o0 : Options) (stream0 : Stream) (chained 
   let block : Block.Contents := ⟨"", offered, Sha256.hash c.latest, ByteArray.empty, (if at_ != 0 then max s0.low (min at_ s0.high) else 0),
     certs, c.id⟩
   let w0 : Waiting := ⟨stream0.slot, c.slot, ByteArray.empty, stream0.version, Alpenglow.parse certs, true, block, true⟩
-  let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0) Ahead.none none
+  let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0) Ahead.none none true
   -- then the footer, with the bank hash, and the tick that ends the slot
   let s2 ← r.stream.cut (Block.footer r.chain.bankHash r.stream.time producer r.stream.certs) 64 false
   let (tick, _) := Block.entries s2.hash #[#[]]
@@ -4014,6 +4619,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   -- say where each block's time went
   let mut timing := false
   let mut interpret := false
+  let mut checkCodes := false
   let mut checkers := 3
   -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
   let mut certsAside := false
@@ -4022,6 +4628,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut workerSpinUs := Parallel.spinDefault
   let mut dispatch := 0
   let mut programCache := Parallel.programCacheDefault
+  let mut rewardWorkers := 0
+  let mut blake3Native := false
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
@@ -4049,6 +4657,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--interpret" then
       interpret := true
+      i := i + 1
+    else if a == "--check-precompiles" then
+      checkCodes := true
       i := i + 1
     else if a == "--live" then
       live := true
@@ -4103,6 +4714,14 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
         | none =>
           fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
           return none
+      else if a == "--blake3" then
+        if v == "native" then
+          blake3Native := true
+        else if v == "lean" then
+          blake3Native := false
+        else
+          fail s!"--blake3 takes native or lean, not \"{v}\"\n{usage}"
+          return none
       else if a == "--program-cache" then
         -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
         match RunProgram.number v with
@@ -4113,6 +4732,16 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
           programCache := 1048576 * mb
         | none =>
           fail s!"--program-cache needs a number of MB (0: no bound), not \"{v}\"\n{usage}"
+          return none
+      else if a == "--reward-workers" then
+        match RunProgram.number v with
+        | some n =>
+          if n > splitMost.toUInt64 then
+            fail s!"--reward-workers takes 0 to {splitMost}, not {v}\n{usage}"
+            return none
+          rewardWorkers := n.toNat
+        | none =>
+          fail s!"--reward-workers needs a number of processes (0: none), not \"{v}\"\n{usage}"
           return none
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
@@ -4149,12 +4778,18 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     return none
   if stateDir == "" || blocksDir == "" then
     fail usage
+  -- (BLAKE3's own code, put where it can run now: before the workers are started, which take it as it is)
+  let blake3 := if blake3Native then Blake3.nativeEntry else 0
+  if blake3Native then
+    IO.println (if blake3 != 0 then "blake3       BLAKE3 1.8.9's AVX-512 code (--blake3 native)"
+      else "blake3       --blake3 native, but this processor has no AVX-512 (or no code can be run here): the Lean code")
   let block : Options := {
     live := live, lines := lines, timing := timing, follow := follow,
     trace := trace, traceSlot := traceSlot, cap := cap, choose := false,
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
-    dispatch := dispatch, programCache := programCache }
+    dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers, checkCodes := checkCodes,
+    blake3 := blake3 }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
@@ -4197,9 +4832,10 @@ def run (opts : ReplayOptions) : IO Unit := do
       return
     genesisTicks := ticks
     genesis := r
-  if live then
-    checkers := 0
-  else if count == 0 then
+  -- (with --live the blocks' signatures were checked by whoever saved them: the checkers only work out what
+  -- the signature-checking programs' instructions find)
+  let checkSignatures := !live && checkers != 0
+  if !live && count == 0 then
     count := 1
   -- (with --live, a stop is said where the node finds the executor's status, with its reason)
   let stopFile := opts.block.stopFile
@@ -4211,6 +4847,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- ---- the processes that check signatures, started before there is much to copy
   let mut askChecker : Array UInt64 := Array.emptyWithCapacity checkers
   let mut hearChecker : Array UInt64 := Array.emptyWithCapacity checkers
+  -- (the slot the checkers were last asked of ahead, `askChecks`: 0 for none)
+  let mut checksAsked : UInt64 := 0
   if checkers > 16 then
     checkers := 16
   if checkers != 0 then
@@ -4225,7 +4863,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         Sys.close hear
         for fd in askChecker do
           Sys.close fd
-        signatureWorker blocksDir w checkers requests answers
+        signatureWorker blocksDir w checkers (workerCount == 0) checkSignatures requests answers
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to check signatures"
@@ -4253,7 +4891,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           Sys.close fd
         for fd in hearChecker do
           Sys.close fd
-        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs
+        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs opts.block.blake3
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"
@@ -4263,7 +4901,7 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- ---- with --live --certs-aside, and without --live when certificates are checked (`--signatures`): the
   -- process that checks finality certificates (`Prover`)
   let mut prover := Prover.none_
-  if (live && opts.certsAside) || (!live && checkers != 0) then
+  if (live && opts.certsAside) || checkSignatures then
     prover ← Prover.start 16777216
     if !prover.on then
       fail "cannot start a process to check certificates"
@@ -4862,7 +5500,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       phases ← Phase.lap phases Phase.blocks
       -- (the certificates of the blocks saved asked about ahead, those of the lowest slots first; the answers about
       -- blocks of slots made final, passed over, dropped)
-      if checkers != 0 then
+      if checkSignatures then
         prover := prover.prune final.slot
         prover ← askCertsAhead prover waiting final.manifest
       if hw : waiting.size = 0 then
@@ -4881,7 +5519,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         if hc : chosen < waiting.size then
           -- (a block whose certificate does not hold is no block; checked with the signatures)
           let w := waiting[chosen]'hc
-          if checkers != 0 && w.final.finalSlot != 0 then
+          if checkSignatures && w.final.finalSlot != 0 then
             -- (by the process that checks certificates, asked ahead, or here: `offlineCert`)
             let (p, s, holds, byProcess, differs) ← offlineCert prover signers final.manifest w opts.checkCerts
             prover := p
@@ -4942,10 +5580,11 @@ def run (opts : ReplayOptions) : IO Unit := do
             if earlier.contains (Leader.key tx) then
               again_ := again_ + 1
           let replayed ← step world final { lw with block := { lw.block with bankHash := ByteArray.empty } } { o with live := true }
-            false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0) Ahead.none none
+            false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0) Ahead.none none false
           pure (some (lr, (Block.verify lr.stream.data leadKey 0 final.latest (Sbpf.zeros ByteArray.empty 32)).error, replayed, again_))
         phases ← Phase.lap phases Phase.lead
-        let r ← step world final w o (n == 0) askChecker hearChecker noStream workers ahead (nextOn waiting w)
+        checksAsked ← askChecks askChecker checksAsked w (nextOn waiting w)
+        let r ← step world final w o (n == 0) askChecker hearChecker noStream workers ahead (nextOn waiting w) false
         phases ← Phase.ofStep phases r.phases
         workers := r.workers
         ahead := r.ahead
@@ -4959,7 +5598,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           let same := lr.chain.bankHash == replayed.chain.bankHash && replayed.kept.size == lr.kept.size
           IO.println s!"slot {w.slot}: led again from its {w.block.transactions.size} transactions and the previous block's, most fee first: {lr.kept.size.toUInt64 - again_} of its own went in, {again_} of the others{if again_ == 0 then "" else " (ALREADY PROCESSED)"}, in {lr.stream.count} shreds; executed as made, {if same then "the bank hash it states" else "A DIFFERENT BANK HASH"}; {if lr.error != "" then lr.error else if lc.2.1 != "" then lc.2.1 else "the block is valid"}{rewarded}"
         signaturesBad := signaturesBad + r.bad
-        if checkers != 0 then
+        if checkSignatures then
           signaturesChecked := signaturesChecked + r.signatures
         if r.error != "" then
           stopAt stopFile w.slot s!"slot {w.slot}: {r.error}"
@@ -5057,8 +5696,9 @@ def run (opts : ReplayOptions) : IO Unit := do
       waiting := waiting.set best { x with executed := true } hb
       let p := chainAt tree x.parent x.block.parentId
       phases ← Phase.lap phases Phase.certs
+      checksAsked ← askChecks askChecker checksAsked x (nextOn waiting x)
       let r ← step world (if hp : p < tree.size then tree[p]'hp else final) x o false askChecker hearChecker noStream workers ahead
-        (nextOn waiting x)
+        (nextOn waiting x) true
       phases ← Phase.ofStep phases r.phases
       workers := r.workers
       ahead := r.ahead
@@ -5134,7 +5774,7 @@ def run (opts : ReplayOptions) : IO Unit := do
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"
   for fd in askChecker do
     Sys.close fd
-  if checkers != 0 then
+  if checkSignatures then
     IO.println s!"signatures   {Fmt.thousands signaturesChecked} checked in {checkers} processes, {signaturesBad} did not verify"
   if certsByProcess + certsHere != 0 then
     IO.println s!"certificates {Fmt.thousands certsByProcess} checked by the process that checks them{if opts.checkCerts then " (and here too, the same)" else ""}, {Fmt.thousands certsHere} here"
