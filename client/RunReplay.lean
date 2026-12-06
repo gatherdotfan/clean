@@ -92,7 +92,9 @@ def usage : String :=
   "  --timing       say where each block's time went\n" ++
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
   "  --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and\n" ++
-  "                 go on executing blocks meanwhile (by default the loop checks each before it goes on)\n" ++
+  "                 go on executing blocks meanwhile (by default the loop checks each before it goes on).\n" ++
+  "                 Without --live they are always checked so, ahead of the blocks being executed\n" ++
+  "  --check-certs  check here too each certificate that process checks, and stop at the first difference\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
@@ -765,6 +767,143 @@ def next (waiting : Array Waiting) (slot : UInt64) (id : ByteArray) (proven : Bo
 def signersFor (m : Snapshot.Manifest) (known : Alpenglow.Signers) (slot : UInt64) : Alpenglow.Signers :=
   let epoch := (scheduleOf m).epochOf slot
   if known.epoch == epoch && known.keys.size != 0 then known else Alpenglow.signers epoch (stakesOf m epoch).voters
+
+/-- The validators who can certify `slot`, as the process that checks certificates is sent them (`Prover`): their
+epoch, them, and their digest (`Prover.digest`). -/
+def certValidators (m : Snapshot.Manifest) (slot : UInt64) : UInt64 × Array Snapshot.Voter × UInt64 :=
+  let epoch := (scheduleOf m).epochOf slot
+  let voters := (stakesOf m epoch).voters
+  (epoch, voters, Prover.digest voters)
+
+/-- Asks the process that checks certificates (`Prover`) about those of the blocks waiting, ahead of their being
+needed, the lowest slot first: each block whose footer says a block is final, not proven yet, and not asked about
+or answered already; while fewer than `Prover.most` requests are out. -/
+def askCertsAhead (p0 : Prover.State) (waiting : Array Waiting) (m : Snapshot.Manifest) : IO Prover.State := do
+  let mut p := p0
+  for _ in [0:Prover.most] do
+    if !p.on || p.outSlots.size >= Prover.most then
+      return p
+    let mut best := Sbpf.notFound
+    for hk : k in [0:waiting.size] do
+      let x := waiting[k]
+      if x.final.finalSlot != 0 && !x.proven && !p.asked x.slot x.id && !p.answered x.slot x.id
+          && (if hb : best < waiting.size then x.slot < waiting[best].slot else true) then
+        best := k
+    if hb : best < waiting.size then
+      let x := waiting[best]
+      let (epoch, voters, d) := certValidators m x.final.finalSlot
+      let (q, sent) ← p.check x.slot x.id x.version epoch d voters x.block.certificates
+      p := q
+      if !sent then
+        return p
+    else
+      return p
+  return p
+
+/-- With --live and --certs-aside: the answers come from the process that checks certificates (`Prover`), each
+used for the block waiting it is about, whether or not that block's is the one checked now; taken only if checked
+with the version and validators it would be checked with here (else that block is asked about again). As when
+checked here, a certificate that holds proves its block, and one that does not is ignored (said). With
+`checkCerts` each is checked here too (the validators known here are `signers0`), and the run stops at the first
+difference (`stopFile`). With the state of the process, the blocks waiting, the validators known here, how many
+blocks were proven so, and how many answers were taken. -/
+def takeCertAnswers (p0 : Prover.State) (waiting0 : Array Waiting) (signers0 : Alpenglow.Signers) (m : Snapshot.Manifest)
+    (checkCerts : Bool) (stopFile : String) : IO (Prover.State × Array Waiting × Alpenglow.Signers × UInt64 × UInt64) := do
+  let mut prover ← p0.poll
+  let mut waiting := waiting0
+  let mut signers := signers0
+  let mut proven : UInt64 := 0
+  let mut taken : UInt64 := 0
+  if prover.answers.size != 0 then
+    let mut slots : Array UInt64 := Array.emptyWithCapacity waiting.size
+    let mut ids : Array ByteArray := Array.emptyWithCapacity waiting.size
+    for x in waiting do
+      slots := slots.push x.slot
+      ids := ids.push x.id
+    let (rest, answers) := prover.answersFor slots ids
+    prover := rest
+    for hk : k in [0:answers.size] do
+      if hw : k < waiting.size then
+        let x := waiting[k]
+        -- (taken only if checked with the version and validators it would be checked with here; else it is
+        -- asked about again)
+        let verdict : Option Bool := match answers[k] with
+          | none => none
+          | some a =>
+            let (epoch, _, d) := certValidators m x.final.finalSlot
+            if a.fits x.version epoch d then some a.holds else none
+        match verdict with
+        | none => pure ()
+        | some holds =>
+          if checkCerts && x.final.finalSlot != 0 then
+            signers := signersFor m signers x.final.finalSlot
+            let here := Alpenglow.finalProven x.final signers x.version
+            if here != holds then
+              stopAt stopFile x.slot s!"slot {x.slot}: the process that checks certificates found its certificate that slot {x.final.finalSlot} is final {if holds then "holds" else "does not hold"}, and here it {if here then "holds" else "does not"}"
+          if !x.proven && x.final.finalSlot != 0 then
+            taken := taken + 1
+            if holds then
+              waiting := waiting.set k { x with proven := true } hw
+              proven := proven + 1
+            else
+              IO.println s!"slot {x.slot}: its certificate that slot {x.final.finalSlot} is final does not hold, and is ignored"
+              waiting := waiting.set k { x with final := Alpenglow.parse ByteArray.empty } hw
+  return (prover, waiting, signers, proven, taken)
+
+/-- Offline: whether the certificate of block `w` (that a block is final) holds. The answer of the process that
+checks certificates (`Prover`), asked ahead (`askCertsAhead`) and mostly come by now, is taken only if checked
+with the version and validators it would be checked with here (`Prover.Answer.fits`). It is checked here instead
+if it was not, if it cannot be sent, or if the process ended or is stuck (said, and the process given up); and
+here too with `checkCerts` (the validators known here are `signers0`). With the state of the process, the
+validators known here, whether it holds, whether the process's answer was taken, and how the two differ ("" if
+they do not). -/
+def offlineCert (p0 : Prover.State) (signers0 : Alpenglow.Signers) (m : Snapshot.Manifest) (w : Waiting)
+    (checkCerts : Bool) : IO (Prover.State × Alpenglow.Signers × Bool × Bool × String) := do
+  let (epoch, voters, d) := certValidators m w.final.finalSlot
+  let mut verdict : Option Bool := none
+  let mut prover := p0
+  if prover.on then
+    prover ← prover.poll
+    if !prover.asked w.slot w.id && !prover.answered w.slot w.id then
+      let (asked, why) ← prover.settle w.slot w.id w.version epoch d voters w.block.certificates Prover.patience
+      prover := asked
+      if why != "" then
+        IO.println s!"slot {w.slot}: {why}"
+    let mut waiting_ := true
+    while prover.on && waiting_ do
+      let (q, a) := prover.take w.slot w.id
+      prover := q
+      match a with
+      | some x =>
+        if x.fits w.version epoch d then
+          verdict := some x.holds
+        waiting_ := false
+      | none =>
+        if !prover.asked w.slot w.id then
+          waiting_ := false
+        else
+          prover ← prover.wait 50
+          let (q2, why) ← prover.health Prover.patience
+          prover := q2
+          if why != "" then
+            IO.println s!"slot {w.slot}: {why}"
+            waiting_ := false
+  let aside := verdict
+  let mut signers := signers0
+  let mut differs := ""
+  if aside.isNone || checkCerts then
+    signers := signersFor m signers w.final.finalSlot
+    let here := Alpenglow.finalProven w.final signers w.version
+    match aside with
+    | some holds =>
+      if holds != here then
+        differs := s!"slot {w.slot}: the process that checks certificates found its certificate that slot {w.final.finalSlot} is final {if holds then "holds" else "does not hold"}, and here it {if here then "holds" else "does not"}"
+    | none => pure ()
+    verdict := some here
+  let holds := match verdict with
+    | some true => true
+    | _ => false
+  return (prover, signers, holds, aside.isSome, differs)
 
 /-- A process that fetches the blocks of the slots it is sent (8 bytes each, down `requests`): for each it asks
 validators for that slot's block, verifies it (its leader's signature, its proof of history, every
@@ -3845,6 +3984,7 @@ structure ReplayOptions where
   interpret : Bool
   checkers : Nat
   certsAside : Bool
+  checkCerts : Bool
   workerCount : Nat
   workerSpinUs : UInt64
   identityFile : String
@@ -3877,6 +4017,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut checkers := 3
   -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
   let mut certsAside := false
+  let mut checkCerts := false
   let mut workerCount := 0
   let mut workerSpinUs := Parallel.spinDefault
   let mut dispatch := 0
@@ -3920,6 +4061,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
+      i := i + 1
+    else if a == "--check-certs" then
+      checkCerts := true
       i := i + 1
     else if a == "--help" then
       IO.print usage
@@ -4014,7 +4158,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
-    interpret := interpret, checkers := checkers, certsAside := certsAside,
+    interpret := interpret, checkers := checkers, certsAside := certsAside, checkCerts := checkCerts,
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost }
@@ -4116,13 +4260,17 @@ def run (opts : ReplayOptions) : IO Unit := do
       workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
         Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
-  -- ---- with --live --certs-aside: the process that checks finality certificates (`Prover`)
+  -- ---- with --live --certs-aside, and without --live when certificates are checked (`--signatures`): the
+  -- process that checks finality certificates (`Prover`)
   let mut prover := Prover.none_
-  if live && opts.certsAside then
+  if (live && opts.certsAside) || (!live && checkers != 0) then
     prover ← Prover.start 16777216
     if !prover.on then
       fail "cannot start a process to check certificates"
   let mut signaturesChecked : UInt64 := 0
+  -- (the certificates whose check decided: the process's answers taken, and those checked here)
+  let mut certsByProcess : UInt64 := 0
+  let mut certsHere : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state
   let state ← Sys.readFile s!"{stateDir}/state.json" 65536
@@ -4626,32 +4774,17 @@ def run (opts : ReplayOptions) : IO Unit := do
             if wasAsked then
               askSlot := askSlot.set (sl.toNat % 4096) 0 (by omega)
       phases ← Phase.lap phases Phase.blocks
-      -- (with --certs-aside: the answers that came about certificates, each for the block it is about, whether or
-      -- not that block's is the one checked now; as below, a certificate that holds proves its block, and one that
-      -- does not is ignored)
+      -- (with --certs-aside: the certificates of the blocks held asked about ahead, those of the lowest slots first)
+      prover ← askCertsAhead prover waiting final.manifest
+      -- (with --certs-aside: the answers that came about certificates, each for the block it is about:
+      -- `takeCertAnswers`)
       if prover.on then
-        prover ← prover.poll
-        if prover.slots.size != 0 then
-          let mut slots : Array UInt64 := Array.emptyWithCapacity waiting.size
-          let mut ids : Array ByteArray := Array.emptyWithCapacity waiting.size
-          for x in waiting do
-            slots := slots.push x.slot
-            ids := ids.push x.id
-          let (rest, verdicts) := prover.answersFor slots ids
-          prover := rest
-          for hk : k in [0:verdicts.size] do
-            if hw : k < waiting.size then
-              let x := waiting[k]
-              match verdicts[k] with
-              | none => pure ()
-              | some holds =>
-                if !x.proven && x.final.finalSlot != 0 then
-                  if holds then
-                    waiting := waiting.set k { x with proven := true } hw
-                    certified := certified + 1
-                  else
-                    IO.println s!"slot {x.slot}: its certificate that slot {x.final.finalSlot} is final does not hold, and is ignored"
-                    waiting := waiting.set k { x with final := Alpenglow.parse ByteArray.empty } hw
+        let (p, ws, s, proven, taken) ← takeCertAnswers prover waiting signers final.manifest opts.checkCerts stopFile
+        prover := p
+        waiting := ws
+        signers := s
+        certified := certified + proven
+        certsByProcess := certsByProcess + taken
       let (found, _, _, known) := next waiting final.slot final.id true
       if found == Sbpf.notFound && waitingAt waiting known != Sbpf.notFound then
         -- (the block held for that slot is not the one the chain made final: it goes, to be fetched again)
@@ -4680,9 +4813,8 @@ def run (opts : ReplayOptions) : IO Unit := do
           let mut verdict : Option Bool := none
           let mut here := !prover.on
           if prover.on then
-            let epoch := (scheduleOf final.manifest).epochOf w.final.finalSlot
-            let (asked, why) ← prover.settle w.slot w.id w.version epoch (stakesOf final.manifest epoch).voters
-              w.block.certificates Prover.patience
+            let (epoch, voters, d) := certValidators final.manifest w.final.finalSlot
+            let (asked, why) ← prover.settle w.slot w.id w.version epoch d voters w.block.certificates Prover.patience
             prover := asked
             if why != "" then
               IO.println s!"slot {w.slot}: {why}"
@@ -4690,6 +4822,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           if here then
             signers := signersFor final.manifest signers w.final.finalSlot
             verdict := some (Alpenglow.finalProven w.final signers w.version)
+            certsHere := certsHere + 1
           match verdict with
           | none => pure ()
           | some holds =>
@@ -4727,6 +4860,11 @@ def run (opts : ReplayOptions) : IO Unit := do
           if w.block.error == "" then
             waiting := waiting.push w
       phases ← Phase.lap phases Phase.blocks
+      -- (the certificates of the blocks saved asked about ahead, those of the lowest slots first; the answers about
+      -- blocks of slots made final, passed over, dropped)
+      if checkers != 0 then
+        prover := prover.prune final.slot
+        prover ← askCertsAhead prover waiting final.manifest
       if hw : waiting.size = 0 then
         fail s!"no block is saved for the slots after {final.slot}"
         return
@@ -4744,8 +4882,17 @@ def run (opts : ReplayOptions) : IO Unit := do
           -- (a block whose certificate does not hold is no block; checked with the signatures)
           let w := waiting[chosen]'hc
           if checkers != 0 && w.final.finalSlot != 0 then
-            signers := signersFor final.manifest signers w.final.finalSlot
-            if !(Alpenglow.finalProven w.final signers w.version) then
+            -- (by the process that checks certificates, asked ahead, or here: `offlineCert`)
+            let (p, s, holds, byProcess, differs) ← offlineCert prover signers final.manifest w opts.checkCerts
+            prover := p
+            signers := s
+            if byProcess then
+              certsByProcess := certsByProcess + 1
+            else
+              certsHere := certsHere + 1
+            if differs != "" then
+              stopAt stopFile w.slot differs
+            if !holds then
               stopAt stopFile w.slot s!"slot {w.slot}: its certificate that slot {w.final.finalSlot} is final does not hold"
         else
           fail s!"the block saved for slot {first.slot} is built on slot {first.parent}, and the state is that of slot {final.slot}"
@@ -4989,6 +5136,8 @@ def run (opts : ReplayOptions) : IO Unit := do
     Sys.close fd
   if checkers != 0 then
     IO.println s!"signatures   {Fmt.thousands signaturesChecked} checked in {checkers} processes, {signaturesBad} did not verify"
+  if certsByProcess + certsHere != 0 then
+    IO.println s!"certificates {Fmt.thousands certsByProcess} checked by the process that checks them{if opts.checkCerts then " (and here too, the same)" else ""}, {Fmt.thousands certsHere} here"
 
 /-- The replay command. -/
 def main : IO Unit := do
