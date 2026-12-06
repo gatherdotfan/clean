@@ -895,6 +895,96 @@ def deltaAdded (hear : Ipc.Ring) (moved : ByteArray) : IO Unit := do
   Mem.copy (area + 128) (Unsafe.addr f + 24) 2048
   Mem.store64 (area + 64) ((← Mem.load64 (area + 64)) + 1)
 
+/-- The size of an account's `LtHash.accountInput`. -/
+def inputSize (a : Sbpf.Account) : UInt64 := 9 + a.data.size.toUInt64 + a.owner.size.toUInt64 + a.key.size.toUInt64
+
+/-- Writes `a`'s `LtHash.accountInput` at `p`, after its size (as `putBytes`): where it ends. -/
+def putInput (p : UInt64) (a : Sbpf.Account) : IO UInt64 := do
+  Mem.store32 p (inputSize a)
+  Mem.store64 (p + 4) a.lamports
+  let q ← putAt (p + 12) a.data
+  Mem.store8 q (if a.executable then 1 else 0)
+  let r ← putAt (q + 1) a.owner
+  putAt r a.key
+
+/-- With `--lattice-deltas`: changes the executor made itself (a payout's, at a block's start), changes
+`[start, stop)` of `wases` and `nows` (each account as it was just before the change, and as the change left
+it; `wasHashes`, what it added before where that is on record), sent on ring `r` (tag 0) for a worker to work out
+what they move the lattice hash by and add it in as it does a transaction's (message 5; `deltaArea`). For each
+change: 0, 1 and the input of the account as it was, or 2 and what it added (2048 bytes); then 0, or 1 and the
+input of the account as it is now. (An account with no lamports adds nothing.) False as `sendHashMessage` says. -/
+def sendChanges (r : Ipc.Ring) (wases nows : Array Sbpf.Account) (wasHashes : Array ByteArray) (start stop : Nat) : IO Bool := do
+  let n := min stop (min wases.size (min nows.size wasHashes.size))
+  let mut size : UInt64 := 5
+  for hk : k in [start:n] do
+    have : k < n := hk.upper
+    let was := wases[k]'(by omega)
+    let now := nows[k]'(by omega)
+    let known := wasHashes[k]'(by omega)
+    size := size + 2 + (if was.lamports == 0 then 0 else if known.size == 2048 then 2048 else 4 + inputSize was)
+      + (if now.lamports == 0 then 0 else 4 + inputSize now)
+  if size + 64 >= messageMost then
+    return false
+  let at_ ← r.claim size
+  if at_ == 0 then
+    return false
+  Mem.store8 at_ 5
+  Mem.store32 (at_ + 1) (n - min start n).toUInt64
+  let mut p := at_ + 5
+  for hk : k in [start:n] do
+    have : k < n := hk.upper
+    let was := wases[k]'(by omega)
+    let now := nows[k]'(by omega)
+    let known := wasHashes[k]'(by omega)
+    if was.lamports == 0 then
+      Mem.store8 p 0
+      p := p + 1
+    else if known.size == 2048 then
+      Mem.store8 p 2
+      p ← putAt (p + 1) known
+    else
+      Mem.store8 p 1
+      p ← putInput (p + 1) was
+    if now.lamports == 0 then
+      Mem.store8 p 0
+      p := p + 1
+    else
+      Mem.store8 p 1
+      p ← putInput (p + 1) now
+  r.publish 0 size
+  return true
+
+/-- What the changes of a message 5 (`sendChanges`) move the lattice hash by: Σ H(now) − H(was), 2048 bytes. -/
+def changesMoved (b : ByteArray) : ByteArray := Id.run do
+  let count := (Wire.u32 b 1).toNat
+  let mut o : UInt64 := 5
+  let mut inputs : Array ByteArray := Array.emptyWithCapacity (2 * count)
+  let mut removed : Array Bool := Array.emptyWithCapacity (2 * count)
+  let mut f := zeroFile
+  for _ in [0:count] do
+    let w := Wire.u8 b o.toNat
+    if w == 1 then
+      let (x, next) := bytesAt b (o + 1)
+      inputs := inputs.push x
+      removed := removed.push true
+      o := next
+    else if w == 2 then
+      f := LtHash.addToFile f (b.extract (o + 1).toNat (o + 2049).toNat) true Fast.quick
+      o := o + 2049
+    else
+      o := o + 1
+    if Wire.u8 b o.toNat == 1 then
+      let (x, next) := bytesAt b (o + 1)
+      inputs := inputs.push x
+      removed := removed.push false
+      o := next
+    else
+      o := o + 1
+  let outs := hashes inputs 0 inputs.size
+  for hk : k in [0:inputs.size] do
+    f := LtHash.addToFile f (outs.extract (2048 * k) (2048 * k + 2048)) (if h : k < removed.size then removed[k] else false) Fast.quick
+  return f.extract 0 2048
+
 /-- The executor, at a block's end (`--lattice-deltas`): what the transactions the workers of `pool` ran moved
 the lattice hash by, waiting for each worker to have added in every one it answered (`deltaArea`), and each
 worker's sum then cleared for the next block. None if some worker has added in another number than `answers`
@@ -1284,6 +1374,10 @@ def workerWith (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (del
         holding := Array.emptyWithCapacity 4096
         if deltas then
           memo := Memo.empty
+      else if kind == 5 then
+        -- (changes the executor made itself: what they move the lattice hash by, added in as a transaction's is)
+        deltaAnswered hear
+        deltaAdded hear (changesMoved b)
       else if kind == 4 then
         let mut inputs : Array ByteArray := Array.emptyWithCapacity 256
         let mut o : UInt64 := 5
