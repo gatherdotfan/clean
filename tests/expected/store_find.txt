@@ -1,0 +1,2 @@
+find: 1200 addresses (600 there, 85600 bytes of them pending, 240 records longer than one read; 600 not there, each sharing its first eight bytes with three that are): each the same entry, place and record as locate and recordAt, 0 unreadable
+a log cut short: each the same both ways, those past the cut unreadable both ways

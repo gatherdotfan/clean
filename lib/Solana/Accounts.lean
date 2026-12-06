@@ -274,6 +274,43 @@ def locate (s : Shard) (pending : ByteArray) (b : ByteArray) (o : Nat) : IO (UIn
     i := (i + 1) &&& mask
   return (0, none_)
 
+/-- Bytes `find` reads at once where the index points: the address, the header and the data of most accounts
+(a token account's record is 253 bytes, a stake account's 288). -/
+def firstRead : Nat := 512
+
+/-- `locate` and then `recordAt`, for a read: where the index entry is, where the record is, and the record
+(empty if there is none, or it cannot be read). The same three answers as the two, from one read of the log
+(`firstRead` bytes) where they make three (the address, the header, the rest); a second only for a record
+longer than that. -/
+def find (s : Shard) (pending : ByteArray) (key : ByteArray) : IO (UInt64 × UInt64 × ByteArray) := do
+  let k := keyOf key 0
+  let mask := ((1 : UInt64) <<< s.bits.toUInt64) - 1
+  let mut i := home s.seed k s.bits
+  repeat
+    let entry := s.table + 16 * i
+    let e ← Mem.load64 entry
+    if e == 0 then
+      return (entry, none_, ByteArray.empty)
+    if e == k then
+      -- the same eight bytes: the log says whether it is the same address, and holds the record
+      let loc ← Mem.load64 (entry + 8)
+      let first ← s.bytesAt pending loc firstRead
+      if first.size < 32 then
+        return (0, loc, ByteArray.empty)
+      if Wire.eqAt first 0 key 0 32 then
+        if first.size < headerSize then
+          return (entry, loc, ByteArray.empty)
+        let rest := recRest first
+        if headerSize + rest <= first.size then
+          return (entry, loc, if headerSize + rest == first.size then first else first.extract 0 (headerSize + rest))
+        let more := headerSize + rest - first.size
+        let tail ← s.bytesAt pending (loc + first.size.toUInt64) more
+        if tail.size != more then
+          return (entry, loc, ByteArray.empty)
+        return (entry, loc, first ++ tail)
+    i := (i + 1) &&& mask
+  return (0, none_, ByteArray.empty)
+
 /-- Why the record at `loc`, where the index points, cannot be read (`locate` gave an entry of 0, or `recordAt`
 an empty record), for a message: the log's file, and where reading the record stops and how. Only for that:
 it reads the record again. -/

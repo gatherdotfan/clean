@@ -237,20 +237,18 @@ def unreadable (s : Accounts.Shard) (loc : UInt64) : IO Unit := do
 /-- The account at `key` as a log has it, or else as the snapshot does. -/
 def World.stored (w : World) (key : ByteArray) : IO Sbpf.Account := do
   for overlay in w.overlays do
-    -- (`locate` that cannot read the log gives an entry of 0, and where the record is)
-    let (entry, loc) ← overlay.locate ByteArray.empty key 0
+    -- (`find` that cannot read the log gives an entry of 0 or no record, and where the record is)
+    let (entry, loc, r) ← overlay.find ByteArray.empty key
     if loc != Accounts.none_ then
-      let r ← overlay.recordAt ByteArray.empty loc
       if entry == 0 || r.size == 0 then
         unreadable overlay loc
       return ofRecord r
   let id := Accounts.shardOf key 0 w.shards.size
   if h : id < w.shards.size then
     let shard := w.shards[id]
-    let (entry, found) ← shard.locate ByteArray.empty key 0
+    let (entry, found, r) ← shard.find ByteArray.empty key
     if found == Accounts.none_ then
       return absent key
-    let r ← shard.recordAt ByteArray.empty found
     if entry == 0 || r.size == 0 then
       unreadable shard found
     return ofRecord r
