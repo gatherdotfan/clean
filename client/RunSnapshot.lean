@@ -1289,11 +1289,12 @@ def main : IO Unit := do
           failed := true
       if failed then
         error := s!"a worker could not write to {dir} (is the disk full?)"
-      let seconds := (now - started) / 1000 + 1
+      -- (the rate over the milliseconds gone by: whole seconds rounded up made it a third low at two seconds)
+      let ms := now - started
       let received ← if oneProcess then pure src.received else Mem.load64 unpacking
       let unpacked ← if oneProcess then pure d.total.toUInt64 else Mem.load64 (unpacking + 8)
       let share := if src.total != 0 then s!" of {size src.total} ({received * 100 / src.total}%)" else ""
-      progress tty s!"read {size received}{share} · {size (received / seconds)}/s · unpacked {size unpacked} · {Fmt.thousands routed} accounts from {Fmt.thousands files} files"
+      progress tty s!"read {size received}{share} · {size (received * 1000 / max ms 1)}/s · unpacked {size unpacked} · {Fmt.thousands routed} accounts from {Fmt.thousands files} files"
   if tty then
     let _ ← Sys.write 2 "\r".toUTF8
   if !oneProcess then

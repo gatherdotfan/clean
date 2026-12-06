@@ -47,6 +47,8 @@ jobs:
         run: tests/deploy_units.sh
       - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
         run: tests/snapshot_clock.sh
+      - name: a load's progress gives the rate the archive is read at over the time gone by
+        run: tests/snapshot_progress.sh
       - name: a node that receives blocks refuses to start with no follow tiles, rather than count valid shreds as bad
         run: tests/follow_tiles.sh
       - name: timeouts run on a clock that only moves forward, with the wall clock set back
