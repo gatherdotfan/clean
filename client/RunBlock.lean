@@ -162,6 +162,15 @@ def ending (f : Fetch) : ByteArray × ByteArray := Id.run do
   else
     return (ByteArray.empty, ByteArray.empty)
 
+/-- Cached positions inside the range being fetched, including both endpoints. -/
+private def countRange (shreds : Vector ByteArray Shred.maxData) (first last : Nat) : UInt64 := Id.run do
+  let mut count : UInt64 := 0
+  for i in [first:last + 1] do
+    if h : i < Shred.maxData then
+      if (shreds[i]'h).size != 0 then
+        count := count + 1
+  return count
+
 /-- Fetches the data shreds of `slot` by repair: first asks everyone for the
 slot's highest shred, to learn where it ends, then asks for each shred it
 lacks, one validator per shred, and asks again only for those still missing
@@ -181,7 +190,7 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   for h : i in [0:already.size] do
     let p := already[i]'h.upper
     if h2 : i < Shred.maxData then
-      if p.size != 0 then
+      if p.size != 0 && i <= knownLast then
         shreds := shreds.set i p h2
         have_ := have_ + 1
   let mut requests : UInt64 := 0
@@ -274,9 +283,8 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
                 last := h.index.toNat
                 first := if tail != 0 && last + 1 > tail then last + 1 - tail else 0
                 wanted := last + 1 - first
-                if tail != 0 then
-                  have_ := 0
-              if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
+                have_ := if tail == 0 then countRange shreds first last else 0
+              if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (first <= h.index.toNat && h.index.toNat <= last) then
                 shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
       if (← Sys.monoMs) >= listenUntil || (last < Shred.maxData && (have_ >= wanted.toUInt64 || !endKnown)) then
