@@ -947,7 +947,9 @@ def main : IO Unit := do
         fail "--url must start with http://"
       let slash := RunBlock.findAt u "/".toUTF8 7
       hostPort := String.fromUTF8! (u.extract 7 slash)
-      path := if slash == u.size then generic else String.fromUTF8! (u.extract slash u.size)
+      -- (a fragment, #..., is the client's alone: it is not part of what is asked of the server)
+      let fragment := RunBlock.findAt u "#".toUTF8 slash
+      path := if slash == u.size then generic else String.fromUTF8! (u.extract slash fragment)
     let (ip, port) := RunBlock.parseAddr hostPort
     if ip == 0 || port == 0 then
       fail s!"'{hostPort}' is not an address and port (a numeric address is needed)"

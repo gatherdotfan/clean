@@ -1,7 +1,8 @@
 #!/bin/sh
 # `leansol snapshot --url URL` and `--incremental-url URL`: the archive's name is the last component of the URL's
 # path, not of what follows it. A query with a slash in it (?source=/beta) made the name of an incremental
-# snapshot "beta", which is not named as one is, and the archive was refused.
+# snapshot "beta", which is not named as one is, and the archive was refused. A fragment (#book) is not sent to
+# the server at all: it was sent as part of the archive's path, which the server does not serve.
 #
 #   tests/snapshot_url.sh      (needs build/leansol and python3)
 set -u
@@ -62,6 +63,10 @@ check "  named as its path names it" 0 "^snapshot     $INCR · " \
   --incremental-url "http://127.0.0.1:$P/$INCR?source=/beta" --peek
 check "a full snapshot with one: named as its path names it" 0 "^snapshot     $FULL · " \
   --url "http://127.0.0.1:$P/$FULL?source=/beta" --peek
+check "a fragment: not asked for" 0 "^result       manifest read" --url "http://127.0.0.1:$P/$FULL#book" --peek
+check "  and not in the name" 0 "^snapshot     $FULL · " --url "http://127.0.0.1:$P/$FULL#book" --peek
+check "a query and a fragment" 0 "^result       manifest read" \
+  --incremental-url "http://127.0.0.1:$P/$INCR?source=/beta#book" --peek
 check "  loaded, and held to the hash in that name" 0 "^             = the hash the snapshot is named after" \
   --url "http://127.0.0.1:$P/$FULL?source=/beta" --accounts $W/store --workers 2 --replace
 
