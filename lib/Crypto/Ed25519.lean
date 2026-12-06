@@ -715,16 +715,41 @@ structure Cached where
   z2 : Fe
   t2d : Fe
 
+/-! The point operations a signature check repeats, `Proj.dbl`, `Completed.toProj` and `.toPoint`, and
+`Point.addCached` and `.subCached`, are `Ref`'s, in plain Lean, as the official toolchain runs them. `leanc` puts
+machine code in the place of `Machine`'s (leanc/code/ed25519_points.py writes it): each is one routine that does
+the field operations of `Ref`'s, as `Fe.Machine`'s do them, with what is in between kept in its own frame instead
+of in new field elements. It needs BMI2, as `Fe.Machine`'s do, so the five take `Machine`'s when `Fast.bmi2`
+says the processor has it and `Ref`'s otherwise. -/
+
 namespace Completed
+
+namespace Ref
 
 def toProj (c : Completed) : Proj := ⟨Fe.mul c.e c.f, Fe.mul c.g c.h, Fe.mul c.f c.g⟩
 
 def toPoint (c : Completed) : Point := ⟨Fe.mul c.e c.f, Fe.mul c.g c.h, Fe.mul c.f c.g, Fe.mul c.e c.h⟩
 
+end Ref
+
+namespace Machine
+
+/-- `Ref.toProj`, in machine code under `leanc`. -/
+def toProj (c : Completed) : Proj := Ref.toProj c
+
+/-- `Ref.toPoint`, in machine code under `leanc`. -/
+def toPoint (c : Completed) : Point := Ref.toPoint c
+
+end Machine
+
+@[inline] def toProj (c : Completed) : Proj := if Fast.bmi2 then Machine.toProj c else Ref.toProj c
+
+@[inline] def toPoint (c : Completed) : Point := if Fast.bmi2 then Machine.toPoint c else Ref.toPoint c
+
 end Completed
 
 /-- Doubling (RFC 8032, section 5.1.4), the same formulas as `Point.dbl`, which reads no T either. -/
-def Proj.dbl (p : Proj) : Completed :=
+def Proj.Ref.dbl (p : Proj) : Completed :=
   let a := Fe.sq p.x
   let b := Fe.sq p.y
   let zz := Fe.sq p.z
@@ -736,10 +761,15 @@ def Proj.dbl (p : Proj) : Completed :=
   let f := Fe.add c g
   ⟨e, f, g, h⟩
 
+/-- `Proj.Ref.dbl`, in machine code under `leanc`. -/
+def Proj.Machine.dbl (p : Proj) : Completed := Proj.Ref.dbl p
+
+@[inline] def Proj.dbl (p : Proj) : Completed := if Fast.bmi2 then Proj.Machine.dbl p else Proj.Ref.dbl p
+
 def Point.toCached (p : Point) : Cached := ⟨Fe.add p.y p.x, Fe.sub p.y p.x, Fe.add p.z p.z, Fe.mul p.t d2⟩
 
 /-- `p + q`: the unified addition of `Point.add`, with q's part of it done beforehand. -/
-def Point.addCached (p : Point) (q : Cached) : Completed :=
+def Point.Ref.addCached (p : Point) (q : Cached) : Completed :=
   let a := Fe.mul (Fe.sub p.y p.x) q.yMinusX
   let b := Fe.mul (Fe.add p.y p.x) q.yPlusX
   let c := Fe.mul p.t q.t2d
@@ -748,12 +778,24 @@ def Point.addCached (p : Point) (q : Cached) : Completed :=
 
 /-- `p − q`: the same with −q = (−X, Y, Z, −T), whose Y + X and Y − X trade places and whose 2d·T
 changes sign. -/
-def Point.subCached (p : Point) (q : Cached) : Completed :=
+def Point.Ref.subCached (p : Point) (q : Cached) : Completed :=
   let a := Fe.mul (Fe.sub p.y p.x) q.yPlusX
   let b := Fe.mul (Fe.add p.y p.x) q.yMinusX
   let c := Fe.mul p.t q.t2d
   let dd := Fe.mul p.z q.z2
   ⟨Fe.sub b a, Fe.add dd c, Fe.sub dd c, Fe.add b a⟩
+
+/-- `Point.Ref.addCached`, in machine code under `leanc`. -/
+def Point.Machine.addCached (p : Point) (q : Cached) : Completed := Point.Ref.addCached p q
+
+/-- `Point.Ref.subCached`, in machine code under `leanc`. -/
+def Point.Machine.subCached (p : Point) (q : Cached) : Completed := Point.Ref.subCached p q
+
+@[inline] def Point.addCached (p : Point) (q : Cached) : Completed :=
+  if Fast.bmi2 then Point.Machine.addCached p q else Point.Ref.addCached p q
+
+@[inline] def Point.subCached (p : Point) (q : Cached) : Completed :=
+  if Fast.bmi2 then Point.Machine.subCached p q else Point.Ref.subCached p q
 
 /-- `P, 3P, 5P, ..., (2n − 1)P`, ready to be added. -/
 def Point.oddMultiples (p : Point) (n : Nat) : Array Cached := Id.run do
