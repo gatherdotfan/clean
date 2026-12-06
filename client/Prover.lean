@@ -1,4 +1,5 @@
 import Ipc
+import Parallel
 import Solana.Alpenglow
 
 /-!
@@ -8,10 +9,12 @@ Following the chain (`leansol replay --live`), the executor makes a block final 
 proves it is: a certificate whose BLS signatures carry enough of the stake (`Alpenglow.finalProven`). That check
 adds up the keys of hundreds of validators and pairs points; done in the executor's loop, it holds up the next
 block that came meanwhile. With `--certs-aside` it is done in a process of its own (`serve`): the executor asks
-(`State.check`), goes on executing blocks ahead of their being final, and takes the answer when it comes
-(`Prover.poll`). The answer is `Alpenglow.finalProven` of the same certificate, version and validators as the
-executor would have checked them with, so what is made final is the same; only when the executor learns it
-changes.
+(`State.settle`), goes on executing blocks ahead of their being final, and takes each answer when it comes
+(`State.poll`), for whichever block it is about (`State.answersFor`). The answer is `Alpenglow.finalProven` of the
+same certificate, version and validators as the executor would have checked them with, so what is made final is
+the same; only when the executor learns it changes. A request too large for the ring, a process that ended, or one
+that does not answer for `patience` (then stopped): the executor checks the certificate itself, as without
+`--certs-aside` (and every one after, but for a request too large).
 
 A request: the block whose footer carries the certificate (its slot and id), the shred version, the epoch of the
 validators, the validators (`votersBytes`; empty for those of the request before: they are sent only when they
@@ -164,6 +167,48 @@ def State.check (p : State) (slot : UInt64) (id : ByteArray) (version epoch : UI
   let now ← Sys.monoMs
   return { p with out := true, outSlot := slot, outId := id, outAt := now,
     sentEpoch := if fresh then epoch else p.sentEpoch, sentAny := if fresh then voters.size != 0 else p.sentAny }
+
+/-- How long a request may be out before the process is taken to be stuck (ms). -/
+def patience : UInt64 := 10000
+
+/-- With the process on, the certificate of block (`slot`, `id`) not answered yet: asks about it, if no request is
+out (`State.check`); and says why it must be checked here instead, if it must (else ""): the request too large to
+send; or the process ended, or a request out for `patienceMs` unanswered (the process is then stopped). In those
+two the state is off: every certificate is checked here from then on. -/
+def State.settle (p : State) (slot : UInt64) (id : ByteArray) (version epoch : UInt64) (voters : Array Snapshot.Voter)
+    (certs : ByteArray) (patienceMs : UInt64) : IO (State × String) := do
+  if !p.on then
+    return (p, "")
+  if !p.out then
+    let q ← p.check slot id version epoch voters certs
+    if !q.out then
+      return (q, "its certificate is too large to send to the process that checks them, and is checked here")
+    return (q, "")
+  let how ← Parallel.ended p.pid
+  let waited := (← Sys.monoMs) - p.outAt
+  if how == "" && waited < patienceMs then
+    return (p, "")
+  if how != "" then
+    return (none_, s!"the process that checks certificates (pid {p.pid}) {how}: they are checked here from now on")
+  Sys.kill p.pid 9
+  for _ in [0:200] do
+    if (← Parallel.ended p.pid) != "" then
+      break
+    IO.sleep 5
+  return (none_, s!"the process that checks certificates (pid {p.pid}) has not answered in {waited} ms, and is stopped: they are checked here from now on")
+
+/-- For each block waiting (`slots`, `ids`), the answer about its certificate, if one came; and the state without
+the answers (those about no block waiting are dropped: blocks made final, passed over, or held no more). -/
+def State.answersFor (p : State) (slots : Array UInt64) (ids : Array ByteArray) : State × Array (Option Bool) := Id.run do
+  let mut out : Array (Option Bool) := Array.replicate slots.size none
+  for hj : j in [0:p.slots.size] do
+    let id := if h : j < p.ids.size then p.ids[j] else ByteArray.empty
+    let holds := if h : j < p.holds.size then p.holds[j] else false
+    for hk : k in [0:slots.size] do
+      if slots[k] == p.slots[j] && (if h : k < ids.size then ids[k] else ByteArray.empty) == id then
+        if h : k < out.size then
+          out := out.set k (some holds) h
+  return ({ p with slots := Array.emptyWithCapacity 0, ids := Array.emptyWithCapacity 0, holds := Array.emptyWithCapacity 0 }, out)
 
 /-- Starts the process (`Sys.fork`; it dies with its parent), with rings for requests of up to `most` bytes. -/
 def start (most : UInt64) : IO State := do

@@ -3954,6 +3954,32 @@ def main : IO Unit := do
             if wasAsked then
               askSlot := askSlot.set (sl.toNat % 4096) 0 (by omega)
       phases ← Phase.lap phases Phase.blocks
+      -- (with --certs-aside: the answers that came about certificates, each for the block it is about, whether or
+      -- not that block's is the one checked now; as below, a certificate that holds proves its block, and one that
+      -- does not is ignored)
+      if prover.on then
+        prover ← prover.poll
+        if prover.slots.size != 0 then
+          let mut slots : Array UInt64 := Array.emptyWithCapacity waiting.size
+          let mut ids : Array ByteArray := Array.emptyWithCapacity waiting.size
+          for x in waiting do
+            slots := slots.push x.slot
+            ids := ids.push x.id
+          let (rest, verdicts) := prover.answersFor slots ids
+          prover := rest
+          for hk : k in [0:verdicts.size] do
+            if hw : k < waiting.size then
+              let x := waiting[k]
+              match verdicts[k] with
+              | none => pure ()
+              | some holds =>
+                if !x.proven && x.final.finalSlot != 0 then
+                  if holds then
+                    waiting := waiting.set k { x with proven := true } hw
+                    certified := certified + 1
+                  else
+                    IO.println s!"slot {x.slot}: its certificate that slot {x.final.finalSlot} is final does not hold, and is ignored"
+                    waiting := waiting.set k { x with final := Alpenglow.parse ByteArray.empty } hw
       let (found, _, _, known) := next waiting final.slot final.id true
       if found == Sbpf.notFound && waitingAt waiting known != Sbpf.notFound then
         -- (the block held for that slot is not the one the chain made final: it goes, to be fetched again)
@@ -3977,22 +4003,19 @@ def main : IO Unit := do
         if hv : via < waiting.size then
           let w := waiting[via]'hv
           -- (checked here, or with --certs-aside by the process that checks them: asked, and blocks are executed
-          -- ahead meanwhile; the same check, `Alpenglow.finalProven` with the same validators, either way)
+          -- ahead meanwhile, its answer taken above when it comes; the same check, `Alpenglow.finalProven` with the
+          -- same validators, either way. Here after all if it cannot be sent, or the process ended or is stuck)
           let mut verdict : Option Bool := none
+          let mut here := !prover.on
           if prover.on then
-            prover := (← prover.poll).prune final.slot
-            let (taken, found) := prover.verdict w.slot w.id
-            prover := taken
-            verdict := found
-            if found.isNone then
-              let epoch := (scheduleOf final.manifest).epochOf w.final.finalSlot
-              prover ← prover.check w.slot w.id w.version epoch (stakesOf final.manifest epoch).voters w.block.certificates
-              -- (one that does not answer: has it ended?)
-              if prover.out && (← Sys.monoMs) - prover.outAt >= 10000 then
-                let how ← Parallel.ended prover.pid
-                if how != "" then
-                  stopAt stopFile w.slot s!"the process that checks certificates (pid {prover.pid}) {how}"
-          else
+            let epoch := (scheduleOf final.manifest).epochOf w.final.finalSlot
+            let (asked, why) ← prover.settle w.slot w.id w.version epoch (stakesOf final.manifest epoch).voters
+              w.block.certificates Prover.patience
+            prover := asked
+            if why != "" then
+              IO.println s!"slot {w.slot}: {why}"
+              here := true
+          if here then
             signers := signersFor final.manifest signers w.final.finalSlot
             verdict := some (Alpenglow.finalProven w.final signers w.version)
           match verdict with

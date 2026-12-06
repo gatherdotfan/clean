@@ -7,7 +7,9 @@ from secrets of their own, as tests/bls_certs.lean makes them; two with no BLS k
 collector, which `Prover.votersBytes` must carry as they are), with the validators sent once for an epoch and
 then not again, then another epoch's; each answer is set beside the check made here. Also: one request at a
 time (a second is not sent while one is out), an answer taken only for its own block, and those of blocks made
-final dropped. -/
+final dropped; an answer used for the block it is about after the executor moved on to another
+(`State.answersFor`); and the certificate checked here instead (`State.settle`) when the request is too large for
+the ring, when the process died, and when it is stuck (stopped with SIGSTOP: it is then killed, and gone). -/
 
 open Bls12381
 
@@ -57,6 +59,25 @@ def signed (message : ByteArray) (ks : Array Nat) : ByteArray := Id.run do
 def certs (slot : UInt64) (block signature bitmap : ByteArray) : ByteArray :=
   let b := Wire.putU64 (ByteArray.empty.push 1) slot ++ block
   ((Wire.putU16 (b ++ signature) bitmap.size.toUInt64 ++ bitmap).push 0 |>.push 0).push 0
+
+/-- Whether `s` has `part` in it. -/
+def has (s part : String) : Bool := Id.run do
+  let a := s.toUTF8
+  let b := part.toUTF8
+  for i in [0:a.size + 1] do
+    if i + b.size <= a.size then
+      let mut all := true
+      for j in [0:b.size] do
+        if a[i + j]! != b[j]! then
+          all := false
+      if all then
+        return true
+  return false
+
+def saidOf (v : Option Bool) : String :=
+  match v with
+  | some x => if x then "true" else "false"
+  | none => "none"
 
 /-- Asks `p` about block (`slot`, `id`) and waits for its answer. -/
 def answer (p0 : Prover.State) (slot : UInt64) (id : ByteArray) (version epoch : UInt64) (voters : Array Snapshot.Voter)
@@ -135,3 +156,53 @@ def main : IO Unit := do
   let (_, other) := q.verdict 5 (Sha256.hash "not x".toUTF8)
   let (_, its) := q.verdict 5 (Sha256.hash "x".toUTF8)
   IO.println s!"its answer taken for another block: {other.isSome}, for its own: {its.isSome}; answers left: {q.slots.size}, once slot 5 is final: {(q.prune 5).slots.size}"
+  -- an answer about a block that is no longer the one checked: still used for it
+  -- (asked about block 7, the answer waited for but not taken; then blocks 8, 7 and another of slot 7 wait; slot 5's
+  -- answer, still there, is about none of them)
+  let mut late ← q.check 7 (Sha256.hash "a".toUTF8) version 900 voters good
+  for _ in [0:600] do
+    if !late.out then
+      break
+    late ← late.wait 100
+  let waitingSlots : Array UInt64 := #[8, 7, 7]
+  let waitingIds : Array ByteArray := #[Sha256.hash "b".toUTF8, Sha256.hash "a".toUTF8, Sha256.hash "not a".toUTF8]
+  let (cleared, verdicts) := late.answersFor waitingSlots waitingIds
+  IO.println s!"answers for the blocks waiting (another, it, one of its slot held no more): {saidOf verdicts[0]!} {saidOf verdicts[1]!} {saidOf verdicts[2]!}; answers left: {cleared.slots.size}"
+  -- a request too large for the ring
+  -- (its slots 5 KB; the validators of this epoch four times over, some 17 KB)
+  let small ← Prover.start 1024
+  let mut many : Array Snapshot.Voter := Array.emptyWithCapacity (4 * count)
+  for _ in [0:4] do
+    for v in voters do
+      many := many.push v
+  let (small2, whySmall) ← small.settle 9 (Sha256.hash "c".toUTF8) version 902 many good 10000
+  IO.println s!"a request too large: checked here: {whySmall != ""}, the process still on: {small2.on}"
+  -- a process that died
+  let dying ← Prover.start 16777216
+  let (dying2, _) ← dying.settle 10 (Sha256.hash "d".toUTF8) version 900 voters good 10000
+  Sys.kill dying2.pid 9
+  let mut d := dying2
+  let mut whyDied := ""
+  for _ in [0:400] do
+    if whyDied != "" then
+      break
+    IO.sleep 5
+    let (d2, why) ← d.settle 10 (Sha256.hash "d".toUTF8) version 900 voters good 10000
+    d := d2
+    whyDied := why
+  IO.println s!"a process that died: checked here: {whyDied != ""}, saying it was killed by signal 9: {has whyDied "killed by signal 9"}, off: {!d.on}"
+  -- a process stuck
+  let stuck ← Prover.start 16777216
+  Sys.kill stuck.pid 19
+  let (stuck2, whyFirst) ← stuck.settle 11 (Sha256.hash "e".toUTF8) version 900 voters good 300
+  let mut st := stuck2
+  let mut whyStuck := ""
+  for _ in [0:400] do
+    if whyStuck != "" then
+      break
+    IO.sleep 5
+    let (st2, why) ← st.settle 11 (Sha256.hash "e".toUTF8) version 900 voters good 300
+    st := st2
+    whyStuck := why
+  let gone ← Parallel.ended stuck.pid
+  IO.println s!"a process stuck: asked first: {whyFirst == ""}, then checked here: {whyStuck != ""}, saying it did not answer: {has whyStuck "has not answered"}, off: {!st.on}, the process gone: {gone != ""}"
