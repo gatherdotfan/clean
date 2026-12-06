@@ -1,2 +1,6 @@
 both responders got a request: true
 another candidate got the retry: true
+last candidate also got a retry with one responder: true
+both responders tried before a new peer: true
+preferred rotation continued after probing: true
+later new peer completed the fetch: true
