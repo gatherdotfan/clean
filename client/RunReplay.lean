@@ -667,13 +667,18 @@ def World.peek (w : World) (key : ByteArray) : IO Sbpf.Account := do
 def readers : Nat := 32
 
 /-- Reads the `share`th of every `readers` stake accounts at `keys`, in order, with the validator each is
-delegated to (`readAhead`). -/
+delegated to the first time this share meets it (`readAhead`). -/
 def readShare (world : World) (keys : ByteArray) (share : Nat) : IO Unit := do
+  let mut voters : Array Sbpf.Account := Array.emptyWithCapacity 1024
+  let mut voterSlots : Array UInt64 := Array.replicate 65536 0
   let mut k := share
   while k < keys.size / 32 do
     let a ← world.peek (keys.extract (32 * k) (32 * k + 32))
     if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
-      let _ ← world.peek (Epoch.delegation a.data).voter
+      let voter := (Epoch.delegation a.data).voter
+      if Sbpf.accountAt voterSlots voters voter == Sbpf.notFound then
+        voterSlots := Sbpf.accountLink voterSlots voters voter voters.size
+        voters := voters.push (← world.peek voter)
     k := k + readers
 
 /-- Whether this process's parent is still `parent`. A process that `dieWithParent` makes end with its parent
