@@ -180,7 +180,7 @@ def main : IO Unit := do
       holdsOf := holdsOf.push holds
     -- (a first round, as the block's first: the worker is sent what it will hold; then the rounds timed)
     let mut worker : Parallel.Worker := ⟨ring, ring, Array.emptyWithCapacity 0, Array.replicate 64 0,
-      Array.emptyWithCapacity 64, Array.emptyWithCapacity 0, false, 0⟩
+      Array.emptyWithCapacity 64, Array.emptyWithCapacity 0, false, 0, Array.emptyWithCapacity 0⟩
     let mut perRound : Array UInt64 := Array.emptyWithCapacity rounds
     let mut popRound : Array UInt64 := Array.emptyWithCapacity rounds
     let mut bytes : Nat := 0
@@ -196,8 +196,8 @@ def main : IO Unit := do
         -- (in the small case, in the first round, untimed, its first account's address also goes as a program
         -- to register again)
         let register : Array ByteArray := if case_ == 2 && r == 0 then (if h : 0 < mine.size then #[mine[0].key] else #[]) else #[]
-        let (w2, out, how) := worker.request machine mine mine.size register holds
-        if !(← Parallel.sendTx ring worker.forget tx.serialize tx.message.blockhash out how register) then
+        let (w2, out, how, drop) := worker.request machine mine mine.size register holds 0 0
+        if !(← Parallel.sendTx ring worker.forget tx.serialize tx.message.blockhash out how register drop) then
           IO.println "the ring is full"
           return
         worker := w2

@@ -49,9 +49,8 @@ def uptimeSeconds (sh : Shared) : IO UInt64 := do
 
 /-- The view as one JSON document: the summary, and with `withNodes` one
 entry per node as well. -/
-def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
+def json (sh : Shared) (cfg : Config) (withNodes : Bool) (snap : Directory.Snapshot) : IO String := do
   let m := sh.metrics
-  let snap ← Directory.read sh.directory
   let (clients, versions) := census snap
   let mut s := "{\n"
   s := s ++ s!"  \"cluster\": {Json.quote cfg.cluster},\n"
@@ -196,9 +195,8 @@ def sample (name kind help : String) (value : UInt64) : String :=
   s!"# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}\n"
 
 /-- The Prometheus text exposition (format version 0.0.4). -/
-def prometheus (sh : Shared) (cfg : Config) : IO String := do
+def prometheus (sh : Shared) (cfg : Config) (snap : Directory.Snapshot) : IO String := do
   let m := sh.metrics
-  let snap ← Directory.read sh.directory
   let (clients, versions) := census snap
   let mut s := ""
   s := s ++ "# HELP leansol_info Constant 1, labelled with what this node is.\n# TYPE leansol_info gauge\n"

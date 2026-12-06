@@ -46,10 +46,14 @@ structure Snapshot where
   count : Nat
   keys : ByteArray
   info : ByteArray
+  /-- True for a completed publication, including one with zero rows. -/
+  published : Bool
 
-/-- Copies the latest completed publication. Retry if a newer one appeared during the copy. -/
+def unavailable : Snapshot := ⟨0, ByteArray.empty, ByteArray.empty, false⟩
+
+/-- Copies a completed publication. Four lost races leave this read unavailable. -/
 def read (base : UInt64) : IO Snapshot := do
-  repeat
+  for _ in [0:4] do
     let generation := (← Mem.load64 base) / 2
     let src := bank base generation
     let n ← Mem.load64 (src + 8)
@@ -64,8 +68,13 @@ def read (base : UInt64) : IO Snapshot := do
     Mem.copy (ip + 24) (src + infoAt) (n * row.toUInt64)
     let info ← Sys.setSize info (n * row.toUInt64)
     if generation == (← Mem.load64 base) / 2 then
-      return ⟨n.toNat, keys, info⟩
-  return ⟨0, ByteArray.empty, ByteArray.empty⟩
+      return ⟨n.toNat, keys, info, true⟩
+  return unavailable
+
+/-- Pollers retain their last consistent copy until a newer copy succeeds. -/
+def refresh (base : UInt64) (previous : Snapshot) : IO Snapshot := do
+  let next ← read base
+  return if next.published then next else previous
 
 /-- One field of one row of a snapshot. -/
 def Snapshot.field (s : Snapshot) (row field : Nat) : UInt64 :=

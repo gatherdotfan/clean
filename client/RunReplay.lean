@@ -74,6 +74,10 @@ def usage : String :=
   "  --fetchers N   with --live: processes fetching missing blocks (default 24, at most 1024)\n" ++
   "  --workers N    run the transactions of each block on N processes, each as soon as those it depends on\n" ++
   "                 are kept (default 0: here, one after another)\n" ++
+  "  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond\n" ++
+  "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
+  "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
+  "                 registered is about 1.2 to 4 times that\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -1210,6 +1214,8 @@ structure Options where
   snapshot : StatusCache.Cache
   /-- the regime the cluster's genesis starts its slots in (`SlotTime.ofGenesis`; `--genesis`, else `legacy`) -/
   genesis : SlotTime.Regime
+  /-- the most bytes of programs' code each worker holds (`Parallel.Worker.request`; `--program-cache`, 0: no bound) -/
+  programCache : UInt64
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -1700,6 +1706,88 @@ def workersLine (us : Array UInt64) : String := Id.run do
 
 end Phase
 
+/-- Where a block's `accounts read` went beyond its phases (`step`, with workers; for the `timing` line that
+splits it, `Reads.line`). Only clocks are read: nothing is decided by them.
+
+- sending: µs reading the accounts of the transactions sent (`gather`, and the code a worker lacks: `lookups`);
+  the programs registered here meanwhile (`Bank.withPrograms`: read and verified), how many, in how many µs, and
+  the slowest (µs, its address and its code's bytes);
+- waiting: µs of the waits spent working out the footer ahead (`footerUs`), and the block expected next
+  (`aheadUs`);
+- on the workers (`Parallel.Loads`, with their answers): the programs they registered, in how many µs (added up
+  over the workers), the largest (bytes, address); the transactions in which machine code grew (runs translated
+  as they first ran), their µs, the most it grew (bytes, address); and the longest a worker took over one
+  transaction (µs, which);
+- how many times every program was forgotten (an account of an older loader changed), and by which account;
+  and how many programs workers were told to forget to stay within `--program-cache` (`evicted`). -/
+structure Reads where
+  lookups : UInt64
+  loads : UInt64
+  loadUs : UInt64
+  loadMost : UInt64
+  loadKey : ByteArray
+  loadBytes : UInt64
+  footerUs : UInt64
+  aheadUs : UInt64
+  workerLoads : UInt64
+  workerLoadUs : UInt64
+  workerBytes : UInt64
+  workerKey : ByteArray
+  cold : UInt64
+  coldUs : UInt64
+  grew : UInt64
+  grewKey : ByteArray
+  longest : UInt64
+  longestTx : Nat
+  forgets : UInt64
+  forgetKey : ByteArray
+  evicted : UInt64
+
+def Reads.none : Reads := ⟨0, 0, 0, 0, ByteArray.empty, 0, 0, 0, 0, 0, 0, ByteArray.empty, 0, 0, 0, ByteArray.empty, 0, 0, 0,
+  ByteArray.empty, 0⟩
+
+/-- `r` with what registering programs here took noted: `us`, on a machine that had `from_` registered and now is `m`. -/
+def Reads.loaded (r : Reads) (from_ : Nat) (m : Sbpf.Machine) (us : UInt64) : Reads := Id.run do
+  let l := Parallel.registeredIn from_ m us
+  if l.count == 0 then
+    return r
+  let mut out := { r with loads := r.loads + l.count, loadUs := r.loadUs + us }
+  if us >= out.loadMost then
+    out := { out with loadMost := us, loadKey := l.key, loadBytes := l.bytes }
+  return out
+
+/-- `r` with what worker answer `b` for transaction `t` says noted (`Parallel.loadsOf`, `Parallel.tookOf`). -/
+def Reads.answer (r : Reads) (b : ByteArray) (t : Nat) : Reads := Id.run do
+  let l := Parallel.loadsOf b
+  let took := Parallel.tookOf b
+  let mut out := r
+  if l.count != 0 then
+    out := { out with workerLoads := out.workerLoads + l.count, workerLoadUs := out.workerLoadUs + l.us }
+    if l.bytes >= out.workerBytes then
+      out := { out with workerBytes := l.bytes, workerKey := l.key }
+  if l.coldUs != 0 then
+    out := { out with cold := out.cold + 1, coldUs := out.coldUs + l.coldUs }
+    if l.grew > out.grew then
+      out := { out with grew := l.grew, grewKey := l.grewKey }
+  if took > out.longest then
+    out := { out with longest := took, longestTx := t }
+  return out
+
+/-- µs as ms, to a tenth. -/
+def msOf (us : UInt64) : String := Fmt.tenths (us / 100)
+
+def keyText (key : ByteArray) : String := if key.size == 32 then Base58.encode key else "-"
+
+/-- The `timing` line that splits a block's `accounts read` (`us`, its phases: `Phase`). -/
+def Reads.line (r : Reads) (slot : UInt64) (us : Array UInt64) : String :=
+  s!"timing: slot {slot}: accounts read: plan {msOf (Phase.at_ us Phase.plan)} ms, sending {msOf (Phase.at_ us Phase.send)} ms " ++
+  s!"(accounts looked up {msOf r.lookups} ms; {r.loads} programs loaded here in {msOf r.loadUs} ms, the slowest {msOf r.loadMost} ms: " ++
+  s!"{keyText r.loadKey}, {r.loadBytes} bytes), waiting {msOf (Phase.at_ us Phase.wait)} ms (of it the footer worked out ahead " ++
+  s!"{msOf r.footerUs} ms, the next block {msOf r.aheadUs} ms), read here {msOf (Phase.at_ us Phase.load)} ms; on the workers: " ++
+  s!"{r.workerLoads} programs loaded in {msOf r.workerLoadUs} ms (the largest {keyText r.workerKey}, {r.workerBytes} bytes), " ++
+  s!"machine code grew in {r.cold} transactions taking {msOf r.coldUs} ms (most {keyText r.grewKey}, {r.grew} bytes), " ++
+  s!"the longest transaction {msOf r.longest} ms (#{r.longestTx}); every program forgotten {r.forgets} times (last by {keyText r.forgetKey}), {r.evicted} forgotten for the bound"
+
 /-- The major page faults of processes `pids` so far, in all (`Sys.majorFaultsOf`): the workers', read once an
 interval, as they do not say it themselves. -/
 def faultsOf (pids : Array UInt64) : IO UInt64 := do
@@ -2103,7 +2191,8 @@ certificates and time, on what the block's start fixed (the manifest, the leader
 accounts it reads; on nothing the block's transactions do but through those accounts. So it is worked out while
 the transactions are out with the workers, a little at a time, every account read recorded as read (`reads`);
 at the block's end each is read again, and what was worked out is gone on from only if every one is still the
-same (`Footer.holds`), and else worked out afresh. Both ways it is the same function on the same inputs. -/
+same as far as the footer reads it (`Footer.changed`: a vote account's lamports only pass through it, and are
+taken as they are now), and else worked out afresh. Both ways it is the same function on the same inputs. -/
 
 /-- The footer's vote accounts as far as worked out: `stage` 0, nothing yet; 1 and 2, the validators of the
 reward certificate (2: from `rank` on); 3 and 4, those of the finality certificate; 5, the leader's share; 6, the
@@ -2274,13 +2363,75 @@ def Footer.toAside (f : Footer) (aside : Aside) (pool : Array Parallel.Worker) :
   let after ← aside.send pool idx accounts
   return ({ f with sent := if after.sentIdx.size > before then stop else f.written.size }, after)
 
-/-- Whether every account `f` read is still as it was read, in `world`. -/
-def Footer.holds (f : Footer) (world : World) : IO Bool := do
+/-- `f` with the lamports of the vote account at `key` as `now` has them, where it holds that account (`votes`,
+and `written`). -/
+def Footer.withLamports (f : Footer) (key : ByteArray) (now : UInt64) : Footer := Id.run do
+  let mut votes := f.votes
+  for hk : k in [0:f.votes.size] do
+    let (a, st) := f.votes[k]
+    if h : a.key == key ∧ k < votes.size then
+      votes := votes.set k ({ a with lamports := now }, st) h.2
+  let mut written := f.written
+  for hk : k in [0:f.written.size] do
+    let a := f.written[k]
+    if h : a.key == key ∧ k < written.size then
+      written := written.set k { a with lamports := now } h.2
+  return { f with votes := votes, written := written }
+
+/-- `f` as it stands with the accounts as `world` has them now, and the first account it read that is no
+longer as it was read in what the footer works out from it (empty if there is none: then `f` is what working
+it out afresh now gives). What the footer works out of a vote account is from its owner and data alone: its
+lamports pass through to what it writes. So a vote account whose lamports alone changed since it was read (a
+transaction paid into it, or a validator withdrew from it) is taken as it is now, lamports and all; any other
+change, and any change to the genesis certificate or the vote reward account, is one. -/
+def Footer.changed (f : Footer) (world : World) : IO (Footer × ByteArray) := do
+  let mut out := f
   for was in f.reads do
     let now ← world.get was.key
     if !(same was now) then
-      return false
-  return true
+      if was.key == genesisCertificate || was.key == voteRewardAccount || now.owner != was.owner
+          || now.executable != was.executable || now.data != was.data then
+        return (f, was.key)
+      out := out.withLamports was.key now.lamports
+  return (out, ByteArray.empty)
+
+/-- What of the account at `key` that the footer `f` read is no longer as it was read, as `world` has it now:
+its owner, whether it is executable, its data, its lamports (as many as changed, with ", "). -/
+def Footer.howChanged (f : Footer) (world : World) (key : ByteArray) : IO String := do
+  let mut out := ""
+  for was in f.reads do
+    if was.key == key then
+      let now ← world.get key
+      let mut parts : Array String := Array.emptyWithCapacity 4
+      if now.owner != was.owner then
+        parts := parts.push "its owner"
+      if now.executable != was.executable then
+        parts := parts.push "whether it is executable"
+      if now.data != was.data then
+        parts := parts.push s!"its data ({was.data.size} bytes, now {now.data.size})"
+      if now.lamports != was.lamports then
+        parts := parts.push "its lamports"
+      for hk : k in [0:parts.size] do
+        out := if k == 0 then parts[k] else s!"{out}, {parts[k]}"
+  return out
+
+/-- Why the footer was not worked out ahead (`step`, for its `timing` line):
+- not tried, and why (`notTried`: as a leader, or the certificates the block came with do not do);
+- not begun: the footer is worked out only while the block's loop waits for an answer with none there. Of
+  the `waits` (each a time the loop waited for an answer, counted once however long it took), `atOnce` found
+  one there at its first look, and the rest had a transaction to run here (too large for a worker) first;
+  with no wait at all, every answer was in before it was needed, or the transactions ran here;
+- or an account it read changed while the block ran (`changed`), and how (`how`, `Footer.howChanged`). -/
+def Footer.whyNot (f : Footer) (notTried : String) (waits atOnce : UInt64) (changed : ByteArray) (how : String) : String :=
+  if notTried != "" then s!"not tried: {notTried}"
+  else if f.stage == 0 then
+    if waits == 0 then "not begun: the block's loop never waited for an answer"
+    else s!"not begun: of the block's {waits} waits for an answer, {atOnce} found one there at once, {waits - min waits atOnce} had a transaction to run here first"
+  else if changed.size == 32 then
+    let what := if changed == genesisCertificate then "the genesis certificate"
+      else if changed == voteRewardAccount then "the vote reward account" else "a vote account"
+    s!"{what} it read changed in the block ({how}), {Base58.encode changed}"
+  else "?"
 
 /-! ## Working ahead
 
@@ -2656,6 +2807,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let hashing := parallel && pool.size >= 2
   let lastWriter := if hashing then writers else Array.emptyWithCapacity 0
   let mut aside := Aside.empty
+  -- (where the time reading accounts went beyond the phases, for the `timing` line that splits it: `Reads`)
+  let mut reads := Reads.none
   us ← Phase.lap us Phase.plan
   -- (how many each waits for still, those free to go (in order), those whose answer came, and those too large
   -- to send; which workers hold each account as the last sent that may change it leaves it (a bit each), where
@@ -2685,7 +2838,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (and for this block's footer: its vote accounts (`Footer`), then their hashes, by the worker that hashes)
   let earlyCerts := Alpenglow.parse (if parallel && !o.choose then block.certificates else ByteArray.empty)
   let footing := parallel && !o.choose && earlyCerts.error == "" && (earlyCerts.rewardSlot == 0 || earlyCerts.rewardSlot + 8 == slot)
+  -- (why not, for the timing line: `Footer.whyNot`)
+  let notTried := if footing then "" else if !parallel then "no workers" else if o.choose then "as a leader"
+    else if earlyCerts.error != "" then s!"the certificates the block came with do not parse ({earlyCerts.error})"
+    else s!"the certificates the block came with reward slot {earlyCerts.rewardSlot}, not eight back"
   let mut footerSpec := Footer.start rankedOrder rankedEpoch
+  -- (the times the loop below waited for an answer, each counted once, and of them those that found one at its
+  -- first look: the footer is worked out in the others, while no answer is there)
+  let mut waits : UInt64 := 0
+  let mut atOnce : UInt64 := 0
   -- ---- the transactions, in order
   let mut signatures : UInt64 := 0
   let mut fees : UInt64 := 0
@@ -2790,20 +2951,28 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               -- (sent ahead of what it waits for being kept)
               let early := (if hv : u < waitsFor.size then waitsFor[u] else 0) != 0
               let other := if hu : u < candidates.size then candidates[u] else Tx.failed ""
+              let gathering ← Sys.nowUs
               let (fresh2, keys2, accounts2, named2, known2) ← gather world machine latest c.recent other false
               for a in fresh2 do
                 world := world.keep a false
+              let gathered ← Sys.nowUs
               -- (the programs whose code was read are registered here too, which versions the code workers hold)
+              let programsBefore := machine.ids.size
               machine := ((⟨machine, accounts2, latest, c.lamportsPerSignature⟩ : Bank.Bank).withPrograms keys2 false).machine
+              let registered ← Parallel.clockAfter machine.ids.size
+              reads := reads.loaded programsBefore machine (registered - gathered)
+              reads := { reads with lookups := reads.lookups + (gathered - gathering) }
               -- the code of the programs this worker lacks goes with it (kept in memory once read: the other
               -- workers will want it too)
               let (lacking, codes) := pool[wi].lacks machine accounts2
               let mut sending := accounts2
+              let fetching ← Sys.nowUs
               for h in codes do
                 if Bank.find sending h == Sbpf.notFound then
                   let (remembering, code) ← world.fetch h
                   world := remembering
                   sending := sending.push code
+              reads := { reads with lookups := reads.lookups + ((← Sys.nowUs) - fetching) }
               -- which of its accounts the worker holds as the last sent that may change them leaves them (each
               -- account as planned, and alone at its place)
               let mine := if hp : u < places.size then places[u] else Array.emptyWithCapacity 0
@@ -2817,10 +2986,13 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                   placed := false
               -- (one sent ahead only with every account placed, and no code to go with it)
               if !early || (placed && lacking.size == 0) then
-                let (worker, out, how) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
+                let (worker, out, how, drop) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
+                  o.programCache slot
                 let pushed ← Parallel.sendTx worker.ask pool[wi].forget other.serialize
-                  (if known2 then other.message.blockhash else latest) out how lacking
+                  (if known2 then other.message.blockhash else latest) out how lacking drop
                 if pushed then
+                  -- (of those it was told to forget, those changed came first: `Worker.dropFirst`)
+                  reads := { reads with evicted := reads.evicted + (drop.size - min drop.size pool[wi].dropFirst.size).toUInt64 }
                   pool := pool.set wi { worker with queue := worker.queue.push u } hw.1
                   if ho : u < onWorker.size then
                     onWorker := onWorker.set u wi ho
@@ -2847,6 +3019,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             if pool[wi].queue.size == 0 then
               empty := empty + 1
         let waitedBefore := Phase.at_ us Phase.wait
+        waits := waits + 1
         let mut heard := false
         for wi in [0:pool.size] do
           if hw : wi < pool.size then
@@ -2860,6 +3033,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 arrived := arrived.push v
                 pool := if hp : wi < pool.size then pool.set wi { x with queue := Parallel.removeAt x.queue 0 } hp else pool
                 heard := true
+        if heard then
+          atOnce := atOnce + 1
         -- (the hashes of a batch that came back)
         if hashing then
           aside ← aside.poll pool
@@ -2874,14 +3049,18 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               if x.queue.size != 0 && !(← x.hear.isEmpty) then
                 heard := true
             if !heard then
+              let working ← Sys.nowUs
               if footing && footerSpec.pending then
                 footerSpec ← footerSpec.work world earlyCerts manifest leaderVotes slot epoch block.producedAt 4
+                reads := { reads with footerUs := reads.footerUs + ((← Sys.nowUs) - working) }
               else if footing && hashing && footerSpec.sent < footerSpec.written.size && aside.sentIdx.size - aside.next < 2 then
                 let (f, a) ← footerSpec.toAside aside pool
                 footerSpec := f
                 aside := a
+                reads := { reads with footerUs := reads.footerUs + ((← Sys.nowUs) - working) }
               else if ahead.pending o.snapshot then
                 ahead ← ahead.work world o.snapshot
+                reads := { reads with aheadUs := reads.aheadUs + ((← Sys.nowUs) - working) }
         if !heard && tooLarge.size == 0 then
           -- (every answer ring wakes the same waiter)
           if hp : 0 < pool.size then
@@ -2978,6 +3157,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       cached := (cached.push pair.1).push pair.2
     us ← Phase.lap us (if fromWorker then Phase.take else Phase.run)
     if fromWorker then
+      reads := reads.answer answered t
       us := Phase.add (Phase.add us Phase.onWorkers 1) Phase.workerUs (Parallel.tookOf answered)
       us := Phase.answerSeen us (if ho : t < onWorker.size then onWorker[t] else Parallel.idle)
         (if hs : t < sentAt.size then sentAt[t] else 0) answered
@@ -3016,6 +3196,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         changes := changes.push (accounts[named + k]'(by omega), now)
     let mut again := false
     let mut forget := false
+    let mut forgetBy := ByteArray.empty
     let mut batchIdx : Array Nat := Array.emptyWithCapacity 8
     let mut batchAcc : Array Sbpf.Account := Array.emptyWithCapacity 8
     for change in changes do
@@ -3037,31 +3218,54 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             again := true
           else
             forget := true
+            forgetBy := was.key
     if hashing && batchIdx.size != 0 then
       aside ← aside.send pool batchIdx batchAcc
     -- (a program of the upgradeable loader changed: it is registered again from what the transaction left, as
     -- `Bank.process` does, and every worker is sent it again before it next runs it. One of the older loaders'
     -- changed: every worker forgets every program before its next transaction, and is sent them again. What a
     -- worker is running does not use it, or it would have waited for this one.)
+    -- (a worker that held such a program, or ran the transaction and so registered it again itself, is told
+    -- with its next transaction to forget what it holds of it: `Worker.dropFirst`. It is sent the code again
+    -- when it next runs it, as one it never held.)
     if again then
       let (_, keysNow, accountsNow, _, _) ← gather world machine latest c.recent tx false
       machine := ((⟨machine, accountsNow, latest, c.lamportsPerSignature⟩ : Bank.Bank).withPrograms keysNow true).machine
+      let ranOn := if fromWorker then (if ho : t < onWorker.size then onWorker[t] else Parallel.idle) else Parallel.idle
       for wi in [0:pool.size] do
         if hw : wi < pool.size then
           let mut others : Array ByteArray := Array.emptyWithCapacity 64
+          let mut drops := pool[wi].dropFirst
           for p in pool[wi].programs do
             let mut named := false
             for key in keysNow do
               if p.extract 0 32 == key then
                 named := true
-            if !named then
+            if named then
+              drops := drops.push (p.extract 0 32)
+            else
               others := others.push p
-          pool := pool.set wi (pool[wi].withPrograms others) hw
+          if wi == ranOn then
+            for a in accountsNow do
+              if a.owner == Sbpf.loaderId && Sbpf.loaderKind a == 2 then
+                let mut named := false
+                for key in keysNow do
+                  if a.key == key then
+                    named := true
+                let mut listed := false
+                for d in drops do
+                  if d == a.key then
+                    listed := true
+                if named && !listed then
+                  drops := drops.push a.key
+          pool := pool.set wi { pool[wi].withPrograms others with dropFirst := drops } hw
     if forget then
+      reads := { reads with forgets := reads.forgets + 1, forgetKey := forgetBy }
       machine := Parallel.forgetPrograms machine
       for wi in [0:pool.size] do
         if hw : wi < pool.size then
-          pool := pool.set wi { pool[wi].withPrograms (Array.emptyWithCapacity 64) with held := Array.emptyWithCapacity 64, forget := true } hw
+          let cleared : Array ByteArray := Array.emptyWithCapacity 0
+          pool := pool.set wi { pool[wi].withPrograms (Array.emptyWithCapacity 64) with held := Array.emptyWithCapacity 64, forget := true, dropFirst := cleared } hw
     us ← Phase.lap us Phase.keep
     if o.lines then
       IO.println s!"tx {t} {Base58.encode (if hs : tx.signatures.size ≠ 0 then tx.signatures[0]'(by omega) else ByteArray.empty)} err={if receipt.error == "" then "-" else receipt.error} charged={receipt.charged} fee={receipt.fee} cu={receipt.units} bal={balances}"
@@ -3168,10 +3372,16 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- worked out while the transactions ran, if every account it read is still the same)
   let mut footer := Footer.start rankedOrder rankedEpoch
   let mut footerAhead := false
+  let mut readChanged := ByteArray.empty
+  let mut howChanged := ""
   if footerSpec.stage != 0 then
-    if ← footerSpec.holds world then
-      footer := footerSpec
+    let (refreshed, changed) ← footerSpec.changed world
+    readChanged := changed
+    if readChanged.size == 0 then
+      footer := refreshed
       footerAhead := true
+    else if o.timing then
+      howChanged ← footerSpec.howChanged world readChanged
   while footer.pending do
     footer ← footer.work world certs manifest leaderVotes slot epoch block.producedAt 1048576
   rankedOrder := footer.rankedOrder
@@ -3247,9 +3457,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   us ← Phase.lap us Phase.lattice
   if o.timing && parallel then
-    IO.println s!"timing: slot {slot}: footer worked out ahead {if footerAhead then "yes" else "no"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
+    IO.println s!"timing: slot {slot}: footer worked out ahead {if footerAhead then "yes" else s!"no: {footerSpec.whyNot notTried waits atOnce readChanged howChanged}"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
   if o.timing then
     IO.println s!"timing: slot {slot}: new bank {Phase.at_ us Phase.bank / 1000} ms, accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
+  if o.timing && parallel then
+    IO.println (reads.line slot us)
   let inner := Sha256.hash (c.bankHash ++ u64 signatures ++ block.blockhash)
   let bankHash := Sha256.hash (inner ++ LtHash.bytes sum)
   -- what the signature checkers found
@@ -3516,6 +3728,7 @@ def main : IO Unit := do
   let mut interpret := false
   let mut checkers := 3
   let mut workerCount := 0
+  let mut programCache := Parallel.programCacheDefault
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
@@ -3575,6 +3788,17 @@ def main : IO Unit := do
         votes := (RunBlock.number v).toUInt16
       else if a == "--workers" then
         workerCount := (RunBlock.number v).toNat
+      else if a == "--program-cache" then
+        -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
+        match RunProgram.number v with
+        | some mb =>
+          if mb > 0xFFFFFFFFFFF then
+            fail s!"--program-cache {v}: more MB than there can be\n{usage}"
+            return
+          programCache := 1048576 * mb
+        | none =>
+          fail s!"--program-cache needs a number of MB (0: no bound), not \"{v}\"\n{usage}"
+          return
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
@@ -3686,7 +3910,7 @@ def main : IO Unit := do
         fail "cannot start a process to run transactions"
       workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
-        Array.emptyWithCapacity 4, false, pid⟩
+        Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   let mut signaturesChecked : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state
@@ -3967,7 +4191,7 @@ def main : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache, genesis⟩
+  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache, genesis, programCache⟩
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)

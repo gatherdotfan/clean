@@ -29,7 +29,7 @@ def main : IO Unit := do
   let mut nodes := (Nodes.create 64).insert file 8
   for i in [1:61] do
     nodes := nodes.insert (Sha256.hash (Wire.putU64 ByteArray.empty i.toUInt64)) 0
-  for i in [0:2] do
+  for i in #[1, 6] do
     nodes := (nodes.set i Nodes.fRepair peer).set i Nodes.fShred version
   Directory.write directory nodes
   let waiter ← Ipc.Waiter.create
@@ -59,6 +59,7 @@ def main : IO Unit := do
   let second ← Sys.recvFrom fd 2048
   let firstKey := request.data.extract 100 132
   let secondKey := second.data.extract 100 132
+  IO.println s!"first eligible row in a 61-row directory is 6: {firstKey == nodes.keys.extract (6 * 32) (7 * 32)}"
   IO.println s!"two eligible directory rows reached: {firstKey.size == 32 && secondKey.size == 32 && firstKey != secondKey}"
   if request.ip == loopback && request.data.size == 160 && Wire.u32 request.data 0 == Repair.highestWindowIndex then
     let _ ← Sys.sendTo fd loopback request.port (last ++ request.data.extract 140 144)
