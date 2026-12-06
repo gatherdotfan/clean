@@ -65,6 +65,14 @@ for mode in "" --one-process; do
     bad "failed publication of the full replacement: exit $code, expected 2 and no store"
     tail -3 "$W/full.txt"
   fi
+  # Retry the full load with no marker. The previous publication left its status cache beside the store.
+  [ -f "$r/replacing/status_cache.bin" ] && rmdir "$r/status_cache.bin" || exit 1
+  if $B snapshot $mode --file "$FULL" --accounts "$r" --workers 4 --nodes 127.0.0.1:9 > "$W/retry.txt" 2>&1 &&
+     [ -s "$r/state.json" ] && [ ! -e "$r/replacing" ]; then
+    ok "the next full load removes the abandoned replacement${mode:+ ($mode)}"
+  else
+    bad "the retry did not publish a clean store"; tail -3 "$W/retry.txt"
+  fi
   mv $s/status_cache.bin $W/status_cache$mode.bin
   mkdir $s/status_cache.bin
   apply "status_cache.bin a directory, the update stopped while renaming its files${mode:+ ($mode)}" 2 $s $mode

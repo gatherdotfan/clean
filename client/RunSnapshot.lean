@@ -1124,10 +1124,10 @@ def main : IO Unit := do
     if bankWhy != 2 then
       fail s!"{dir}/live holds the saved state of a run, which is built on the store as it is: move {dir}/live aside to load another snapshot there"
     Sys.mkdir dir
+    -- An interrupted replacement may have removed the marker before it moved every file.
+    discard (beside dir)
     if existing.size != 0 then
       load := beside dir
-      -- (what an earlier load beside it that stopped may have left)
-      discard load
       Sys.mkdir load
     else
       Sys.unlink s!"{dir}/state.json"
