@@ -2262,10 +2262,12 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     let was := touched[k]'(by omega)
     let now := nows[k]'(by omega)
     let noted := touchedHashes[k]'(by omega)
-    let mut before := noted
+    -- (what it added before: on record, or among those hashed now, taken out where it lies in `outs`)
     if noted.size != 2048 && was.lamports != 0 then
-      before := outs.extract (2048 * beforeAt).toNat (2048 * beforeAt + 2048).toNat
+      sumFile := LtHash.addToFileAt sumFile outs (2048 * beforeAt) true Fast.quick
       beforeAt := beforeAt + 1
+    else
+      sumFile := LtHash.addToFile sumFile noted true Fast.quick
     let mut after := ByteArray.empty
     let e := if h : k < earlyAt.size then earlyAt[k] else Sbpf.notFound
     if now.lamports != 0 then
@@ -2274,7 +2276,7 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
       else
         after := outs.extract (2048 * hashed).toNat (2048 * hashed + 2048).toNat
         hashed := hashed + 1
-    sumFile := LtHash.addToFile (LtHash.addToFile sumFile before true Fast.quick) after false Fast.quick
+    sumFile := LtHash.addToFile sumFile after false Fast.quick
     world := world.noteHash now.key after
   return (world, LtHash.ofFile sumFile, inputs.size)
 
