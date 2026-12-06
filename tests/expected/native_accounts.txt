@@ -1,0 +1,8 @@
+system: 1 lamports, owner native loader true, executable true, data "system_program"
+compute budget: 1 lamports, owner native loader true, executable true, data "compute_budget_program"
+upgradeable loader: 1 lamports, owner native loader true, executable true, data "solana_bpf_loader_upgradeable_program"
+ed25519: 1 lamports, owner native loader true, executable true, data "ed25519_program"
+secp256k1: 1 lamports, owner native loader true, executable true, data none
+secp256r1: 1 lamports, owner native loader true, executable true, data none
+vote: 1 lamports, owner native loader true, executable true, data "vote_program"
+zk elgamal proof: 1 lamports, owner native loader true, executable true, data "zk_elgamal_proof_program"

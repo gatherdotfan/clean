@@ -1,0 +1,5 @@
+the program among its own keys: bank success, charged true; intake admits it: true
+the program taken from a table: bank SanitizeFailure, charged false; intake admits it: false
+a table that gives nothing: bank SanitizeFailure, charged false; intake admits it: false
+a table that gives nothing and is not there: bank SanitizeFailure, charged false; intake admits it: false
+the program taken from a table that is not there: bank SanitizeFailure, charged false; intake admits it: false

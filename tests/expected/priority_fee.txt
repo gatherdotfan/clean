@@ -1,0 +1,14 @@
+price 1 for 1 units: priority fee 1
+price 999999 for 1 units: priority fee 1
+price 1000000 for 1 units: priority fee 1
+price 1000001 for 1 units: priority fee 2
+price 5 for 0 units: priority fee 0
+price 123456789 for 200000 units: priority fee 24691358
+price 20000000000000 for 1000 units: priority fee 20000000000
+price 18446744073709551615 for 1 units: priority fee 18446744073710
+price 18446744073709551 for 1000 units: priority fee 18446744073710
+price 18446744073709551615 for 0 units: priority fee 0
+price 13176245766935 for 1400000 units: priority fee 18446744073709
+price 13176245766936 for 1400000 units: priority fee 18446744073711
+price 18446744073709551615 for 1400000 units: priority fee 18446744073709551615
+charged at 20000000000000 for 1000 units: success, fee 20000005000, payer left 979999995000

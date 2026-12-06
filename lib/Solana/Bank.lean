@@ -127,12 +127,19 @@ def Bank.addProgram (bank : Bank) (id : ByteArray) (program : Sbpf.Program) : Ba
 
 def hasProgram (bank : Bank) (id : ByteArray) : Bool := bank.machine.find id != Sbpf.notFound
 
+/-- Is `key` one of `keys`? -/
+def named (keys : Array ByteArray) (key : ByteArray) : Bool := Id.run do
+  for k in keys do
+    if k == key then
+      return true
+  return false
+
 /-- Programs live in accounts. For each of `keys` that is a program account
 of the loader, the code in its program data account is loaded and registered,
 callable from the slot after it was deployed. A program whose data account
 was closed stops being callable. With `all` unset, programs that are already
 registered are left alone; with it, they are read again where their data
-account is among the accounts. -/
+account is among the accounts, or is among `keys` and no longer stored. -/
 def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank := Id.run do
   -- (only an account a loader owns can be a program: each such account, by the first eight bytes of its owner,
   -- sets a bit for its address, so that a key whose bit is not set need not be looked for among them all)
@@ -154,8 +161,11 @@ def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank
         let program := (Sbpf.parse account.data).verified
         out := { out with machine := out.machine.add key { program with since := (if program.error != "" then 0xFFFFFFFFFFFFFFFF else 0), packed := account.owner == loaderV1 } }
       else if account.owner == Sbpf.loaderId && Sbpf.loaderKind account == 2
-          && (!(hasProgram out key) || (all && find out.accounts (account.data.extract 4 36) != Sbpf.notFound)) then
-        -- (a registered program is read again only if its code is at hand: whatever changed it had to name it)
+          && (!(hasProgram out key) || (all && (find out.accounts (account.data.extract 4 36) != Sbpf.notFound
+            || named keys (account.data.extract 4 36)))) then
+        -- (a registered program is read again only if its code is at hand: whatever changed it had to name it.
+        -- Closing it named its program data account and left it with nothing, so it is no longer stored: then
+        -- there is no code, and the program is closed.)
         let holder := find out.accounts (account.data.extract 4 36)
         let code := if h : holder < out.accounts.size then out.accounts[holder].data else ByteArray.empty
         let program := if code.size > 45 && Wire.u32 code 0 == 3 then (Sbpf.parse (code.extract 45 code.size)).verified
@@ -207,6 +217,11 @@ def Bank.get (bank : Bank) (key : ByteArray) : Sbpf.Account :=
   else if key == loaderV2 then builtin "solana_bpf_loader_program" key
   else if key == loaderV1 then builtin "solana_bpf_loader_deprecated_program" key
   else if key == ed25519Program then builtin "ed25519_program" key
+  -- (the other precompiles: one lamport, executable, no data, as Agave stores a precompile's account,
+  -- `add_precompiled_account`, runtime/src/bank.rs:3469-3479 in Agave 4.4.1)
+  else if key == secp256k1Program || key == secp256r1Program then ⟨key, Sbpf.nativeLoader, 1, ByteArray.empty, true⟩
+  else if key == voteProgram then builtin "vote_program" key
+  else if key == Sbpf.zkProofProgram then builtin "zk_elgamal_proof_program" key
   else
     let s := sysvar bank key
     if s.key.size == 32 then s else ⟨key, Sbpf.systemProgram, 0, ByteArray.empty, false⟩
@@ -491,6 +506,16 @@ structure Budget where
 
 def Budget.refused (why : String) : Budget := ⟨why, 0, 0, 0, 0, 0⟩
 
+/-- The priority fee for a price of `price` millionths of a lamport per unit on a limit of `limit` units (at most
+2^32), rounded up to a whole lamport, and at most what 64 bits hold. Agave works out the product and the rounding
+in 128 bits (`get_prioritization_fee`, compute-budget/src/compute_budget_limits.rs:61-68 in Agave 4.3.2); here
+the price is split into whole lamports and millionths, so that neither part can wrap: the whole lamports times
+the limit, then the millionths times the limit, rounded up. -/
+def priorityFee (price limit : UInt64) : UInt64 :=
+  let whole := price / 1000000
+  let part := ((price % 1000000) * limit + 999999) / 1000000
+  if limit != 0 && whole > (0xFFFFFFFFFFFFFFFF - part) / limit then 0xFFFFFFFFFFFFFFFF else whole * limit + part
+
 def budget (msg : Tx.Message) (keys : Array ByteArray) : Budget := Id.run do
   let mut limit : UInt64 := 0
   let mut limitSet := false
@@ -567,8 +592,7 @@ def budget (msg : Tx.Message) (keys : Array ByteArray) : Budget := Id.run do
   if limit > 1400000 then
     limit := 1400000
 
-  let priority := if msg.v1 then feeGiven
-    else if price > 0xFFFFFFFFFFFFFFFF / 1400000 then 0xFFFFFFFFFFFFFFFF else (price * limit + 999999) / 1000000
+  let priority := if msg.v1 then feeGiven else priorityFee price limit
   return ⟨"", limit, heap, loadedLimit, priority, signatures⟩
 
 /-- Applies a transaction to the bank. With `verify`, the signatures are checked first. -/
@@ -579,6 +603,24 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
       || msg.readonlySigned >= msg.signers || msg.readonlyUnsigned + msg.signers > msg.keys.size
       || msg.blockhash.size != 32 then
     return refuse bank "SanitizeFailure"
+  -- A message is sanitized before anything is loaded (`VersionedMessage::sanitize`, solana-message 4.5
+  -- src/versions/v0/mod.rs:126-201, and src/legacy.rs:166-190): every table it names gives at least one
+  -- account, it has at most 256 accounts in all, each instruction's program is one of its own keys (not one
+  -- a table gives, so that what it runs is known without loading anything) and not the payer, and each
+  -- account an instruction names is among them all.
+  let mut total : UInt64 := msg.keys.size.toUInt64
+  for l in msg.lookups do
+    if l.writable.size == 0 && l.readonly.size == 0 then
+      return refuse bank "SanitizeFailure"
+    total := total + l.writable.size.toUInt64 + l.readonly.size.toUInt64
+  if total > 256 then
+    return refuse bank "SanitizeFailure"
+  for ix in msg.instructions do
+    if ix.program >= msg.keys.size || ix.program == 0 then
+      return refuse bank "SanitizeFailure"
+    for index in ix.accounts do
+      if index.toUInt64 >= total then
+        return refuse bank "SanitizeFailure"
   if verify && !tx.verify then
     return refuse bank "SignatureFailure"
   -- the accounts of the message: its own keys, then those it takes from address tables
@@ -592,8 +634,14 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
       let table := bank.get l.table
       if table.lamports == 0 then
         return refuse bank "AddressLookupTableNotFound"
-      if table.owner != lookupTableProgram || table.data.size < 56 then
+      if table.owner != lookupTableProgram then
         return refuse bank "InvalidAddressLookupTableOwner"
+      -- Its data must be a table (`AddressLookupTable::deserialize`, solana-address-lookup-table-interface 3.2.0
+      -- src/state.rs:242-270, as Agave 4.3 loads it, accounts-db/src/accounts.rs:118-121): a header of 56 bytes
+      -- that says it is initialized (type 1, not 0) and has its authority either absent or present (0 or 1),
+      -- then whole addresses of 32 bytes.
+      if table.data.size < 56 || Wire.u32 table.data 0 != 1 || Wire.u8 table.data 21 > 1 || (table.data.size - 56) % 32 != 0 then
+        return refuse bank "InvalidAddressLookupTableData"
       -- A table that was deactivated stays usable only while its deactivation slot is still among the recent
       -- slots. Addresses added in the current slot are not usable until the next one.
       let deactivated := Wire.u64 table.data 4
@@ -607,8 +655,12 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
             found := true
         if !found then
           return refuse bank "AddressLookupTableNotFound"
-      let entries := if bank.machine.clock.slot > Wire.u64 table.data 12 then (table.data.size - 56) / 32
+      let addresses := (table.data.size - 56) / 32
+      let entries := if bank.machine.clock.slot > Wire.u64 table.data 12 then addresses
         else (Wire.u8 table.data 20).toNat
+      -- (those extended before the current slot must all be there: `lookup_iter`, src/state.rs:219-222)
+      if entries > addresses then
+        return refuse bank "InvalidAddressLookupTableData"
       let wanted := if pass == 0 then l.writable else l.readonly
       for index in wanted do
         let at_ := 56 + 32 * index.toNat
@@ -616,8 +668,6 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
           return refuse bank "InvalidAddressLookupTableIndex"
         keys := keys.push (table.data.extract at_ (at_ + 32))
         writable := writable.push (pass == 0)
-  if keys.size > 256 then
-    return refuse bank "SanitizeFailure"
   for hi : i in [0:keys.size] do
     for hj : j in [0:i] do
       have : j < keys.size := Nat.lt_trans hj.upper hi.upper
@@ -629,11 +679,6 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
       loaderPresent := true
   -- an account is writable only if the message says so and the runtime allows it
   for ix in msg.instructions do
-    if ix.program >= keys.size || ix.program == 0 then
-      return refuse bank "SanitizeFailure"
-    for index in ix.accounts do
-      if index.toNat >= keys.size then
-        return refuse bank "SanitizeFailure"
     if h : !loaderPresent ∧ ix.program < writable.size then
       writable := writable.set ix.program false h.2
   for hi : i in [0:keys.size] do

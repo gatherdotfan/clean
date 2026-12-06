@@ -1,0 +1,10 @@
+a table: success, charged true, alice 1000000000
+with its authority present: success, charged true, alice 1000000000
+not initialized: InvalidAddressLookupTableData, charged false, alice 0
+of no type: InvalidAddressLookupTableData, charged false, alice 0
+an authority neither absent nor present: InvalidAddressLookupTableData, charged false, alice 0
+five bytes after its addresses: InvalidAddressLookupTableData, charged false, alice 0
+shorter than a header: InvalidAddressLookupTableData, charged false, alice 0
+extended in this slot from entry 3, of 2: InvalidAddressLookupTableData, charged false, alice 0
+extended in this slot from entry 1, of 2: success, charged true, alice 1000000000
+owned by the system program: InvalidAddressLookupTableOwner, charged false, alice 0
