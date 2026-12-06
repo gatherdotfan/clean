@@ -157,6 +157,8 @@ jobs:
         run: tests/verify_base_image.sh
       - name: step2 reports the executor checkpoint for status and state copies
         run: tests/step2_saved_state.sh
+      - name: step2 stops after an incremental update loses the store
+        run: tests/step2_snapshot_store.sh
       - name: saved profiles use the matching client binary to name self time
         run: tests/name_profile.sh
       - name: the checked-in compiler matches its source

@@ -262,6 +262,22 @@ cmd_stop() {
   if alive node || alive replay; then stop_all; fi
 }
 
+snapshot_slot() {
+  python3 - "$STATE/state.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1]) as f:
+        slot = json.load(f)['slot']
+    if type(slot) is not int or slot < 0:
+        raise ValueError('invalid slot')
+except (OSError, KeyError, TypeError, ValueError) as error:
+    sys.exit(f"step2: cannot read the snapshot slot from {sys.argv[1]}: {error}")
+print(slot)
+PY
+}
+
 cmd_snapshot() {
   if [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
     echo "step2: $STATE is not empty: a snapshot is loaded already (move it aside to load a newer one)"
@@ -293,8 +309,13 @@ cmd_snapshot() {
     exit "$rc"
   fi
   incremental "$base"
+  rc=$?
   stop_one node
-  say "snapshot: done; the store is at slot $(grep -oE '"slot": [0-9]+' "$STATE/state.json" | grep -oE '[0-9]+')"
+  if [ "$rc" = 2 ]; then say "snapshot: the incremental update left no store; load the full snapshot again"; fi
+  [ "$rc" = 0 ] || return "$rc"
+  local slot
+  slot=$(snapshot_slot) || return 1
+  say "snapshot: done; the store is at slot $slot"
 }
 
 # The full snapshot is ~20,000 slots old once loaded (on the first EC2 run it was ~50 minutes old when
@@ -332,14 +353,14 @@ incremental() {  # incremental BASE: applies the newest incremental on BASE that
   say "snapshot: the newest incremental snapshot on slot $base, from $source"
   "$BIN" snapshot --incremental-url "http://$source" --accounts "$STATE" --nodes "$METRICS" 2>&1 \
     | tee "$RUN/snapshot-incremental.txt"
-  [ "${PIPESTATUS[0]}" = 0 ] && return 0
+  case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
   # 2. from any validator gossip says serves one on it
   "$BIN" snapshot --find --base "$base" --nodes "$METRICS" | tee "$RUN/snapshot-find-incremental.txt"
   while IFS= read -r iurl; do
     say "snapshot: trying $iurl"
     "$BIN" snapshot --incremental-url "$iurl" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
       | tee -a "$RUN/snapshot-incremental.txt"
-    [ "${PIPESTATUS[0]}" = 0 ] && return 0
+    case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
   done < <(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4}' "$RUN/snapshot-find-incremental.txt")
   # 3. the copies kept while the full snapshot loaded, the newest first (by the slot in the name:
   # incremental-snapshot-BASE-SLOT-HASH.tar.zst)
@@ -347,16 +368,17 @@ incremental() {  # incremental BASE: applies the newest incremental on BASE that
     say "snapshot: applying the copy $f"
     "$BIN" snapshot --incremental-file "$f" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
       | tee -a "$RUN/snapshot-incremental.txt"
-    [ "${PIPESTATUS[0]}" = 0 ] && return 0
+    case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
   done < <(for f in "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst; do
              [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" | cut -d- -f4)" "$f"
            done | sort -k1,1nr | cut -d' ' -f2-)
+  snapshot_slot >/dev/null || return 1
   say "snapshot: no incremental snapshot on slot $base could be applied: the store stays at that full snapshot (it is good, only older)"
 }
 
 cmd_run() {
   if watcher_alive; then echo "step2: a watcher is still running (pid $(cat "$RUN/watch.pid")): '$0 stop' first"; exit 1; fi
-  [ -n "$(ls -A "$STATE" 2>/dev/null)" ] || { echo "step2: no state: run '$0 snapshot' first"; exit 1; }
+  snapshot_slot >/dev/null || { echo "step2: no state: run '$0 snapshot' first"; exit 1; }
   if alive node || alive replay; then echo "step2: already running ($0 status, $0 stop)"; exit 1; fi
   txbytes > "$RUN/tx0"
   date +%s > "$RUN/t0"
