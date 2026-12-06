@@ -168,16 +168,16 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
          counted := counted + e.numHashes
          let mut sigs : Array ByteArray := Array.emptyWithCapacity (e.count * 2)
          let next := txAt + e.count
-         if short : next > txs.size then
-           return { st0 with error := s!"the entries after entry {entries} do not parse" }
+         if fits : next ≤ txs.size then
+           for h : k in [txAt:next] do
+             let tx := txs[k]'(Nat.lt_of_lt_of_le h.upper fits)
+             if !tx.verify then
+               return { st0 with error := s!"a transaction in entry {entries} has an invalid signature" }
+             for s in tx.signatures do
+               sigs := sigs.push s
+             signatures := signatures + tx.signatures.size.toUInt64
          else
-         for h : k in [txAt:next] do
-           let tx := txs[k]'(by have := h.upper; omega)
-           if !tx.verify then
-             return { st0 with error := s!"a transaction in entry {entries} has an invalid signature" }
-           for s in tx.signatures do
-             sigs := sigs.push s
-           signatures := signatures + tx.signatures.size.toUInt64
+           return { st0 with error := s!"the entries after entry {entries} do not parse" }
          txAt := next
          let mixin := Entry.signatureRoot sigs
          if entries == 0 then
