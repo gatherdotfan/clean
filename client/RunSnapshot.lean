@@ -382,10 +382,13 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
   let which := if base != 0 then s!"The one of slot {base}, if" else "Those that"
   IO.println s!"{which} some validator offers over HTTP, newest first, each with the newest incremental snapshot on it:\n"
   -- newest first, among those with a source (of two hashes announced for one slot, each is listed: which of
-  -- them is the chain's is not for gossip to say)
+  -- them is the chain's is not for gossip to say), until six are listed that a source serves: one that no source
+  -- may be asked for, or none of those asked serves, does not take the place of an older one that is served.
+  -- (No more sources are asked in all than six snapshots of twelve each were: each may take 3 s to give up on.)
   let mut shown := 0
   let mut listed : Array Nat := #[]
-  while shown < 6 do
+  let mut askedAll : UInt64 := 0
+  while shown < 6 && askedAll < 72 do
     let mut best := seen.size
     let mut bestSlot : UInt64 := 0
     let mut e : Announced := ⟨"", 0, "", "", 0, 0⟩
@@ -403,7 +406,6 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
     if best >= seen.size then
       break
     listed := listed.push best
-    shown := shown + 1
     let (_, hash) := Snapshot.nameParts s!"snapshot-{e.name}.tar.zst"
     IO.println s!"slot {bestSlot} ({Fmt.slotsAgo tip bestSlot}) · hash {hash} · announced by {e.count} validators"
     if e.incrSlot != 0 then
@@ -469,6 +471,9 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
         notes := notes.push (serves, s!"    {source} {note}")
         if serves then
           servingNotes := servingNotes.push s!"    {source} {note}"
+    askedAll := askedAll + asked.toUInt64
+    if serving != 0 then
+      shown := shown + 1
     -- Of two or more that serve it, the fastest first: the load takes the first. (Not with --base: that is
     -- asked while a full snapshot loads, whose download a probe would slow, for an incremental snapshot.)
     let mut fastest : Array String := #[]
@@ -524,7 +529,7 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
       IO.println s!"    ({silent} more advertise an RPC port that does not answer from here)"
     if hidden != 0 then
       IO.println s!"    ({hidden} advertise an RPC port at an address that is not public, not asked: --private asks those too)"
-  if shown == 0 then
+  if listed.size == 0 then
     let what := if base != 0 then s!"the full snapshot of slot {base}" else "a full snapshot"
     IO.println s!"  (none: no validator announcing {what} advertises an RPC port{if allowPrivate then "" else " at a public address"})"
 
