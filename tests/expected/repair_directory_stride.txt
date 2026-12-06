@@ -1,0 +1,6 @@
+61 rows: stride 67, cycle 61
+122 rows: stride 67, cycle 122
+67 rows: stride 61, cycle 67
+4087 rows: stride 71, cycle 4087
+8174 rows: stride 71, cycle 8174
+32768 rows: stride 61, cycle 32768
