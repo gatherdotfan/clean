@@ -56,15 +56,19 @@ network: outside a loopback-only namespace it re-runs itself in one (`sudo unsha
 | turn-3584 | bench, one process | the reference for the fork cells |
 
 A cell whose option the binary does not list (`replay --help`) is skipped and said so: build the combination
-the bed is for (main with #285, #273 and #290). What to read: rw8/rw16 against control (`turn_ms`,
-`turn_new_bank_ms`, `started_ms`, VmHWM); deltas against control (payout `lattice`, `hashed_end`,
-`new_bank`; `counted_here` 0); deltas-check passing; fork-* `started_ms` against ballast; `leftover` 0 everywhere.
+the bed is for (main, which has #285 since 88a61af, with #273 and #290).
+
+What to read: rw8/rw16 against control (`turn_ms`, `turn_new_bank_ms`, `started_ms`, VmHWM); deltas against
+control (payout `lattice`, `hashed_end`, `new_bank`; `counted_here` 0); deltas-check passing; fork-*
+`started_ms` against ballast; `leftover` 0 everywhere. VmHWM includes the account cache: on the scale store
+the measured process peaked at 6.8 GB in control and 1.3 GB with `--lattice-deltas`, its cache holding the
+same 1,201,177 accounts in 2,869 MB and 525 MB.
 
 ## Dry run
 
 On the dev box, against the bench's scale store (1,347,631 stake accounts, 659 payout blocks, boundary at slot
 480; its footers' certificates are not really signed, so `--live` makes no block final there and the prep fell
-back, as it would on the bed), with main + #285 + #273 + #290 built together:
+back, as it would on the bed), with main + #285 + #273 + #290 built together (and #278's files):
 
     epoch-cells.py --input IN --out OUT --boundary 480 --before 16 --after 700 --base '--signatures 0' \
       --allow-slow-copy --prep-stall 60 --only control,rw8,rw16,deltas,deltas-check,fork-0,fork-3584,turn-3584
