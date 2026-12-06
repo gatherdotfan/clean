@@ -1392,9 +1392,14 @@ end
 
 /-- Processes a top-level instruction. A failed instruction leaves the accounts as they were. -/
 def process (m : Machine) (accounts : Array Account) (programId : ByteArray) (metas : Array Meta)
-    (data : ByteArray) : State :=
-  let st := execute m ⟨accounts, 0, Array.emptyWithCapacity 4, ByteArray.empty, finished, 0, "", Array.emptyWithCapacity 4, ByteArray.empty⟩ programId metas data 1
-  if st.status == finished then st else { st with accounts := accounts }
+    (data : ByteArray) : State := Id.run do
+  -- Each occurrence of an account in a top-level instruction has its combined message permissions.
+  let mut effective : Array Meta := Array.emptyWithCapacity metas.size
+  for mt in metas do
+    let flags := rights metas mt.index
+    effective := effective.push { mt with signer := flags &&& 2 != 0, writable := flags &&& 4 != 0 }
+  let st := execute m ⟨accounts, 0, Array.emptyWithCapacity 4, ByteArray.empty, finished, 0, "", Array.emptyWithCapacity 4, ByteArray.empty⟩ programId effective data 1
+  return if st.status == finished then st else { st with accounts := accounts }
 
 /-- Names for the standard program errors a program returns in `r0`. -/
 def errorName (r0 : UInt64) : String :=

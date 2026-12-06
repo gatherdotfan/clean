@@ -1,0 +1,6 @@
+0 signer=true writable=true
+1 signer=false writable=false
+0 signer=true writable=true
+0 signer=true writable=true
+1 signer=false writable=false
+0 signer=true writable=true
