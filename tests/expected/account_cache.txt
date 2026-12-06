@@ -4,4 +4,5 @@ no cache: 0 cached; a small one: within its bound; a large one: many cached
 accounts read: the same with every cache; from the cache, each checked against the store: 150 with the small one, 5366 with the large one, of 5766 not held
 lattice hashes: every one known is right; the large cache knew more of them than none
 logs of changes: the same bytes
+starting warm: 400 addresses written down (of 0 held and 400 cached), each in the cache as the store has it; a file cut short or of another kind gives none
 a cache that differs from the store: caught, the run stopped

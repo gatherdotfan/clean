@@ -218,6 +218,21 @@ def main : IO Unit := do
   IO.println s!"accounts read: {if smallDigest == offDigest && bigDigest == offDigest then "the same with every cache" else "DIFFERENT"}; from the cache, each checked against the store: {← smallW.cache.counter AccountCache.cHits} with the small one, {← bigW.cache.counter AccountCache.cHits} with the large one, of {← bigW.cache.counter AccountCache.cLookups} not held"
   IO.println s!"lattice hashes: {if offWrong + smallWrong + bigWrong == 0 then "every one known is right" else s!"{offWrong + smallWrong + bigWrong} WRONG"}; {if bigKnown > offKnown then "the large cache knew more of them than none" else "THE CACHE KNEW NO MORE"}"
   IO.println s!"logs of changes: {if offLog.size > 0 && smallLog == offLog && bigLog == offLog then "the same bytes" else "DIFFERENT"}"
+  -- starting warm: the addresses in use, written down and read back, then read into a new world's cache
+  let file := hotKeys bigW 1000000
+  let keysBack := hotKeysOf file
+  let fresh ← world snap s!"{snap}-warm" (← AccountCache.create 1073741824 true)
+  let (warmed, _, _) ← warm { fresh with overlays := bigW.overlays } keysBack 4
+  let mut same := true
+  for k in [0:keysBack.size / 32] do
+    let key := keysBack.extract (32 * k) (32 * k + 32)
+    match warmed.cache.get key with
+    | some a =>
+      let s ← warmed.fromStore key
+      if !(a.key == key && AccountCache.same a s) then
+        same := false
+    | none => same := false
+  IO.println s!"starting warm: {keysBack.size / 32} addresses written down (of {bigW.held.accounts.size} held and {bigW.cache.count} cached), {if warmed.cache.count.toNat == keysBack.size / 32 && same then "each in the cache as the store has it" else "SOME WRONG"}; {if (hotKeysOf (file.extract 0 20)).size == 0 && (hotKeysOf ("hotkeys2".toUTF8 ++ file.extract 8 file.size)).size == 0 then "a file cut short or of another kind gives none" else "A BAD FILE GIVES SOME"}"
   -- the check: a cache holding what the store does not
   let pid ← Sys.fork
   if pid == 0 then
