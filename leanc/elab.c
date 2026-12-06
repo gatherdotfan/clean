@@ -2063,15 +2063,26 @@ static bool inline_ok(Expr *e) {
   return true;
 }
 
+// A chain of field projections rooted at a local: an argument the inliner puts in each place of its parameter
+// (as a variable is), instead of binding it to a new local first, which would take a reference to it and give
+// that back at the end. Read where the parameter is used, it is what the program would be if written out.
+static bool local_path(Expr *e) {
+  while (e->kind == E_PROJ) e = e->a;
+  return e->kind == E_LOCAL;
+}
+
+static Expr *copy_path(Expr *e) {
+  Expr *r = xalloc(sizeof(Expr));
+  *r = *e;
+  if (e->kind == E_PROJ) r->a = copy_path(e->a);
+  return r;
+}
+
 static Expr *clone(Expr *e, Sub *subs, int *nsubs) {
   if (!e) return NULL;
   if (e->kind == E_LOCAL) {
     for (int i = *nsubs - 1; i >= 0; i--)
-      if (subs[i].from == e->var) {
-        Expr *r = xalloc(sizeof(Expr));
-        *r = *subs[i].to;
-        return r;
-      }
+      if (subs[i].from == e->var) return copy_path(subs[i].to);
     fatal("internal: inliner met a free variable");
   }
   Expr *r = xalloc(sizeof(Expr));
@@ -2117,7 +2128,7 @@ static Expr *inline_expr(Expr *e, int depth) {
   for (int i = 0; i < f->nparams; i++) {
     Expr *a = e->args[i];
     subs[nsubs].from = f->vars[i];
-    if (a->kind == E_INT || (a->kind == E_LOCAL && !ty_is_ptr(a->type))) {
+    if (a->kind == E_INT || local_path(a)) {
       subs[nsubs++].to = a;
     } else {
       Var *t = new_var(NULL, f->ptypes[i], false);
