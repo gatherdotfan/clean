@@ -35,6 +35,11 @@ def rpc(where):
             if self.path.endswith('/snapshot.tar.bz2'):
                 to = {'relative': name, 'url': 'http://127.0.0.1:%d/%s' % (port, name),
                       'other': 'http://127.0.0.2:%d/%s' % (port, name), 'permanent': '/' + name}[where]
+                examples = {'/chapter/snapshot.tar.bz2': '/' + name + '#overview',
+                            '/empty/snapshot.tar.bz2': '',
+                            '/space/snapshot.tar.bz2': '/weekly archive/' + name,
+                            '/tab/snapshot.tar.bz2': '/weekly\tarchive/' + name}
+                to = examples.get(self.path, to)
                 self.send_response(308 if where == 'permanent' else 303); self.send_header('Location', to); self.send_header('Content-Length', '0'); self.end_headers()
             elif self.path in ('/' + name, '/dir/' + name):
                 self.send_response(200); self.send_header('Content-Length', str(len(archive))); self.end_headers()
@@ -84,6 +89,11 @@ check "a redirect to a URL of the same server" 0 "^result       manifest read" -
 check "  loaded from there, verified" 0 "^result       verified" --from 127.0.0.1:$URL --accounts $W/store --workers 2 --replace --nodes 127.0.0.1:9
 check "a permanent redirect" 0 "^result       manifest read" --from 127.0.0.1:$PERM --peek --nodes 127.0.0.1:9
 check "a redirect to another server: refused" 1 "redirects to another host \(http://127\.0\.0\.2:$OTHER/$NAME\)" --from 127.0.0.1:$OTHER --peek --nodes 127.0.0.1:9
+check "fragment stays with the client" 0 "^result       manifest read" --url "http://127.0.0.1:$REL/chapter/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
+check "empty redirect value" 1 "empty Location" --url "http://127.0.0.1:$REL/empty/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
+for invalid in space tab; do
+  check "redirect containing $invalid" 1 "Location contains a space or control character" --url "http://127.0.0.1:$REL/$invalid/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
+done
 # --find asks for the archive where the redirect leads, and lists that (--base: one at a time, nothing read)
 check "--find: the relative one serves it" 0 "^      leansol snapshot --url http://127\.0\.0\.1:$REL/$NAME$" --find --base 1200 --private --nodes 127.0.0.1:$NODES
 check "--find: the one of a URL serves it" 0 "^      leansol snapshot --url http://127\.0\.0\.1:$URL/$NAME$" --find --base 1200 --private --nodes 127.0.0.1:$NODES
