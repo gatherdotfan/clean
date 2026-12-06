@@ -5007,7 +5007,7 @@ def main : IO Unit := do
     let a := RunProgram.part args0 i
     if a == "--b3-kernel" then
       let w := RunProgram.part args0 (i + 1)
-      let at_ ← Parallel.kernelLoad (if w == "1" then 1 else if w == "3" then 3 else 2)
+      let at_ ← Parallel.kernelLoad (if w == "1" then 1 else if w == "3" then 3 else if w == "4" then 4 else 2)
       IO.println s!"b3 kernel {w} at {at_}"
       i := i + 2
     else if a == "--b3-dump" then

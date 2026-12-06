@@ -28,15 +28,17 @@ def fastHashes (part : Array ByteArray) : ByteArray := Id.run do
 /-- Inputs `part` by the plain path (one block at a time), Fast's, and both kernels: how many differ. -/
 def compareAll (c s : UInt64) (part : Array ByteArray) : Nat := Id.run do
   let f := fastHashes part
-  let x := Parallel.kernelHashes c part false
-  let y := Parallel.kernelHashes s part false
-  let z := Parallel.kernelHashes s part true
-  let mut bad := if f.size != 2048 * part.size || x.size != f.size || y.size != f.size || z.size != f.size then 1000000 else 0
+  let x := Parallel.kernelHashes c part 0
+  let y := Parallel.kernelHashes s part 0
+  let z := Parallel.kernelHashes s part 1
+  let z2 := Parallel.kernelHashes s part 2
+  let mut bad := if f.size != 2048 * part.size || x.size != f.size || y.size != f.size || z.size != f.size || z2.size != f.size then 1000000 else 0
   let mut k := 0
   for b in part do
-    let r := (Blake3.rootNodeBy b false).bytes 2048
+    let r := (Blake3.rootNodeBy b 0).bytes 2048
     if !(Fast.sameAt f (2048 * k) r 0 2048) || !(Fast.sameAt x (2048 * k) r 0 2048)
-        || !(Fast.sameAt y (2048 * k) r 0 2048) || !(Fast.sameAt z (2048 * k) r 0 2048) then
+        || !(Fast.sameAt y (2048 * k) r 0 2048) || !(Fast.sameAt z (2048 * k) r 0 2048)
+        || !(Fast.sameAt z2 (2048 * k) r 0 2048) then
       bad := bad + 1
     k := k + 1
   return bad
@@ -87,14 +89,15 @@ def synthetic : IO Unit := do
   for _ in [0:20000] do
     let n := (Fast.le32 prev 0).toNat % 2049
     let input := prev.extract 4 (4 + n)
-    let x := Parallel.kernelHashes c #[input] false
-    let y := Parallel.kernelHashes s #[input] false
-    let z := Parallel.kernelHashes s #[input] true
+    let x := Parallel.kernelHashes c #[input] 0
+    let y := Parallel.kernelHashes s #[input] 0
+    let z := Parallel.kernelHashes s #[input] 1
+    let z2 := Parallel.kernelHashes s #[input] 2
     let f := fastHashes #[input]
-    if !(Fast.sameAt x 0 f 0 2048) || !(Fast.sameAt y 0 f 0 2048) || !(Fast.sameAt z 0 f 0 2048) then
+    if !(Fast.sameAt x 0 f 0 2048) || !(Fast.sameAt y 0 f 0 2048) || !(Fast.sameAt z 0 f 0 2048) || !(Fast.sameAt z2 0 f 0 2048) then
       bad := bad + 1
     prev := x ++ y.extract 0 4
-  let r := (Blake3.rootNodeBy prev false).bytes 2048
+  let r := (Blake3.rootNodeBy prev 0).bytes 2048
   IO.println s!"chain: 20000 steps, differ {bad}, end {Fast.le64 r 0}"
 
 def argAt (i : Nat) : IO String := do
@@ -118,7 +121,7 @@ def main : IO Unit := do
   let mut s := 0
   if mode == 2 || mode == 4 then
     c ← Parallel.kernelLoad 1
-  if mode == 3 || mode == 4 || mode == 5 then
+  if mode == 3 || mode == 4 || mode == 5 || mode == 6 then
     s ← Parallel.kernelLoad 2
   let mut fold : UInt64 := 0
   let mut bad := 0
@@ -127,21 +130,24 @@ def main : IO Unit := do
     if mode == 1 then
       fold := fold + Fast.le64 (fastHashes b) 0
     else if mode == 2 then
-      fold := fold + Fast.le64 (Parallel.kernelHashes c b false) 0
+      fold := fold + Fast.le64 (Parallel.kernelHashes c b 0) 0
     else if mode == 3 then
-      fold := fold + Fast.le64 (Parallel.kernelHashes s b false) 0
+      fold := fold + Fast.le64 (Parallel.kernelHashes s b 0) 0
     else if mode == 5 then
-      fold := fold + Fast.le64 (Parallel.kernelHashes s b true) 0
+      fold := fold + Fast.le64 (Parallel.kernelHashes s b 1) 0
+    else if mode == 6 then
+      fold := fold + Fast.le64 (Parallel.kernelHashes s b 2) 0
     else if mode == 4 then
       let f := fastHashes b
-      let x := Parallel.kernelHashes c b false
-      let y := Parallel.kernelHashes s b false
-      let z := Parallel.kernelHashes s b true
+      let x := Parallel.kernelHashes c b 0
+      let y := Parallel.kernelHashes s b 0
+      let z := Parallel.kernelHashes s b 1
+      let z2 := Parallel.kernelHashes s b 2
       for k in [0:b.size] do
         checked := checked + 1
         if !(Fast.sameAt f (2048 * k) x (2048 * k) 2048) || !(Fast.sameAt f (2048 * k) y (2048 * k) 2048)
-            || !(Fast.sameAt f (2048 * k) z (2048 * k) 2048) then
+            || !(Fast.sameAt f (2048 * k) z (2048 * k) 2048) || !(Fast.sameAt f (2048 * k) z2 (2048 * k) 2048) then
           bad := bad + 1
-      if f.size != 2048 * b.size || x.size != f.size || y.size != f.size || z.size != f.size then
+      if f.size != 2048 * b.size || x.size != f.size || y.size != f.size || z.size != f.size || z2.size != f.size then
         bad := bad + 1000000
   IO.println s!"mode {mode}: fold {fold}, checked {checked}, differ {bad}"
