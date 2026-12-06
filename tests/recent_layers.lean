@@ -61,7 +61,7 @@ def main : IO Unit := do
   let dir ← if (← Sys.argc) > 1 then Sys.arg 1 else pure "build/tests/recent-layers"
   Sys.mkdir dir
   let log ← Accounts.Shard.create dir 0 7
-  let mut w : World := ⟨#[], #[log], Held.empty 16, #[], Held.empty 16, ByteArray.empty, AccountCache.off⟩
+  let mut w : World := ⟨#[], #[log], Held.empty 16, #[], Held.empty 16, ByteArray.empty, AccountCache.off, Held.empty 1⟩
   let mut keys : Array ByteArray := #[]
   -- Pairs collide on both the Held slot and filter bits but have distinct full keys.
   for i in [0:80] do

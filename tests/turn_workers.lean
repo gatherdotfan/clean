@@ -119,7 +119,7 @@ def world (dir : String) (count validators : Nat) : IO (World × ByteArray) := d
     accounts := accounts.push ⟨empty, Bank.stakeProgram, 0, stakeData votes[0]! 1000000000 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF 1000, false⟩
     keys := ((keys ++ key s!"{dir} nothing") ++ other) ++ empty
   fill dir accounts
-  let w : World := ⟨#[← Accounts.Shard.openRead dir 0 7], #[], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, AccountCache.off⟩
+  let w : World := ⟨#[← Accounts.Shard.openRead dir 0 7], #[], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩
   return (w, keys)
 
 /-- The turn of `w` by `workers` processes (worked out here, as `turn` does, for 0), as a hash of all it returns, and a line saying so. -/

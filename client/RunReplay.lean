@@ -522,7 +522,7 @@ def Held.afterSave (held : Held) : Held :=
 /-- `dst` with the next part of `src` copied into it, as far as `slotsAt` and `at_` have gone: `most` entries of the
 table first, then `most` accounts with their hashes; and how far each has gone. -/
 def Held.copyPart (src dst : Held) (slotsAt at_ most : Nat) : Held × Nat × Nat := Id.run do
-  let ⟨slots0, accounts0, bytes, hashes0, unsaved, stakes, kept⟩ := dst
+  let ⟨slots0, accounts0, bytes, hashes0, unsaved, stakes, kept, present⟩ := dst
   let mut slots := slots0
   let mut accounts := accounts0
   let mut hashes := hashes0
@@ -541,7 +541,7 @@ def Held.copyPart (src dst : Held) (slotsAt at_ most : Nat) : Held × Nat × Nat
         accounts := accounts.push (src.accounts[k]'h.left)
         hashes := hashes.push (src.hashes[k]'h.right)
       k := k + 1
-  return (⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩, s, k)
+  return (⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩, s, k)
 
 /-- Writes every account that has changed since the last time to the first log, and holds nothing any more. -/
 def World.save (w : World) (slot : UInt64) : IO World := do
@@ -1923,7 +1923,7 @@ def Saving.beginWith (w : World) (stays : Bool) (slot : UInt64) (files : Bool) (
     return none
   let held := w.held
   let copy : Held := ⟨Array.emptyWithCapacity held.slots.size, Array.emptyWithCapacity held.accounts.size, held.bytes,
-    Array.emptyWithCapacity held.hashes.size, Array.emptyWithCapacity 0, ByteArray.empty, 0⟩
+    Array.emptyWithCapacity held.hashes.size, Array.emptyWithCapacity 0, ByteArray.empty, 0, none⟩
   let s : Saving := ⟨slot, held, files, dir, blocksDir, from_, stakeKeys, processed, bankHead, bankTail, 0, 0, ByteArray.empty,
     stays, (if stays then copy else Held.empty 1), 0, 0, from_ + 1, w.logged, w.logged, 0, ← Sys.nowUs, 0, 0, 0⟩
   return some (s, if stays then { w with saving := held } else { w with held := Held.empty heldSlots, saving := held })
@@ -1941,7 +1941,8 @@ def Saving.copyWork (s0 : Saving) (w : World) (stopAt : UInt64) (most : Nat) : I
     let src := s.held
     if s.copySlots >= src.slots.size && s.copied >= src.accounts.size then
       let c := s.copy
-      let done : Held := ⟨c.slots, c.accounts, src.bytes, c.hashes, Array.replicate src.unsaved.size 0, ByteArray.empty, src.accounts.size⟩
+      let done : Held := ⟨c.slots, c.accounts, src.bytes, c.hashes, Array.replicate src.unsaved.size 0, ByteArray.empty,
+        src.accounts.size, src.present⟩
       return ({ s with copying := false, copy := Held.empty 1 }, { w with held := done })
     -- (taken out, so that it grows in place)
     let c := s.copy
