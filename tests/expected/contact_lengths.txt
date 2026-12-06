@@ -1,0 +1,6 @@
+ordinary contact: true
+17 referenced addresses: true
+33 socket keys: true
+33 opaque extensions: true
+three detached signatures verify across the extension record: true
+incomplete extension is rejected: true

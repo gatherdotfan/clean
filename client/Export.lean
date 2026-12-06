@@ -262,6 +262,17 @@ def prometheus (sh : Shared) (cfg : Config) : IO String := do
     (← m.get M.sigBad)
   s := s ++ sample "leansol_records_malformed_total" "counter" "Messages that could not be parsed."
     (← m.get M.malformed)
+  s := s ++ "# HELP leansol_records_malformed_by_cause_total Unwalkable gossip messages by cause. record_cut_short covers an incomplete header or a recognized record whose encoded layout could not be walked to its end.\n" ++
+    "# TYPE leansol_records_malformed_by_cause_total counter\n"
+  for cause in #[("too_many_records", M.tooManyRecords), ("record_cut_short", M.recordCutShort), ("unknown_tag", M.unknownTag)] do
+    s := s ++ "leansol_records_malformed_by_cause_total{cause=\"" ++ cause.1 ++ "\"} " ++ s!"{← m.get cause.2}\n"
+  s := s ++ s!"# HELP leansol_records_unknown_tag_total Messages stopped at an unknown CRDS tag. The first {M.unknownTagLimit} distinct tags have numeric labels. The other label counts messages with additional tags.\n" ++
+    "# TYPE leansol_records_unknown_tag_total counter\n"
+  for i in [0:M.unknownTagLimit] do
+    let key ← m.get (M.unknownTagKeys + i)
+    if key == 0 then break
+    s := s ++ "leansol_records_unknown_tag_total{tag=\"" ++ toString (key - 1) ++ "\"} " ++ s!"{← m.get (M.unknownTagCounts + i)}\n"
+  s := s ++ "leansol_records_unknown_tag_total{tag=\"other\"} " ++ s!"{← m.get M.unknownTagOther}\n"
   s := s ++ sample "leansol_rx_packets_total" "counter" "UDP datagrams received." (← m.get M.rxPackets)
   s := s ++ sample "leansol_rx_bytes_total" "counter" "UDP payload bytes received." (← m.get M.rxBytes)
   s := s ++ sample "leansol_tx_packets_total" "counter" "UDP datagrams sent." (← m.get M.txPackets)
