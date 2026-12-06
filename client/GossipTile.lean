@@ -115,13 +115,17 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
     -- (one that announces a snapshot is long enough to hold it: the body lies within it)
     let had := nodes.get row Nodes.fFullSlot
     if row != Nodes.notFound && full != 0 && info.body < v.size && full >= had && full < 0x10000000000 then
+      let mut baseChanged := full != had
       nodes := nodes.set row Nodes.fFullSlot full
       for i in [0:4] do
-        nodes := nodes.set row (Nodes.fFullHash + i) (Wire.u64 v (info.body + 40 + 8 * i))
+        let word := Wire.u64 v (info.body + 40 + 8 * i)
+        if word != nodes.get row (Nodes.fFullHash + i) then
+          baseChanged := true
+        nodes := nodes.set row (Nodes.fFullHash + i) word
       -- and the newest incremental on it: a newer full snapshot comes with its own (or none yet); for the
       -- same one, a record that arrives late never takes the place of a newer incremental
       let (incr, hashAt) := Crds.incrementalSnapshot v info.body
-      if full > had || (incr > nodes.get row Nodes.fIncrSlot && incr < 0x10000000000) then
+      if baseChanged || (incr > nodes.get row Nodes.fIncrSlot && incr < 0x10000000000) then
         let fresh := if incr < 0x10000000000 then incr else 0
         nodes := nodes.set row Nodes.fIncrSlot fresh
         for i in [0:4] do
@@ -178,8 +182,8 @@ def pullRound (sh : Shared) (cfg : Config) (st : State) (rng : UInt64) : IO UInt
     for h : i in [0:st.prefixes.size] do
       if st.prefixes[i]'h.upper >>> (64 - maskBits) == part then
         bits := Gossip.bloomAdd bits keys st.hashes (i * 32)
-    let _ ← sh.toNet.gossip.push t (Gossip.pullRequest keys bits part maskBits contact)
-    sh.metrics.add M.pullsTx 1
+    if ← sh.toNet.gossip.push t (Gossip.pullRequest keys bits part maskBits contact) then
+      sh.metrics.add M.pullsTx 1
     -- Also tell each of them who we are. A node is only known to the cluster if it pushes its own
     -- contact info: validators do not learn it from pull requests, and before believing a pushed one
     -- they ping the gossip address it names.
@@ -256,8 +260,8 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
             st := st.ingest msg.data
           else if tagKind msg.tag == kindPing then
             -- prove we own this address: sign the hash of the token
-            let _ ← sh.toNet.gossip.push (tagAddr msg.tag) (Gossip.pong cfg.seed cfg.pubkey msg.data)
-            sh.metrics.add M.pongsTx 1
+            if ← sh.toNet.gossip.push (tagAddr msg.tag) (Gossip.pong cfg.seed cfg.pubkey msg.data) then
+              sh.metrics.add M.pongsTx 1
     let now ← IO.monoMsNow
     if now - lastPull >= 200 then
       lastPull := now

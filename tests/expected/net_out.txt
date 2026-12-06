@@ -1,1 +1,2 @@
+pulls queued across two rounds: 1
 gossip drops: 2, repair pings: 1, additional drops: 0
