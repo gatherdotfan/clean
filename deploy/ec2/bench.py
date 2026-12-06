@@ -5,13 +5,16 @@
 
 Run from the repository root after `make`. Each workload is a shell command run with the repository
 as its working directory; "{W}" is WORK_DIR (scratch space for account stores) and "{rep}" the
-repetition. A run is ok when its output contains the expected text. Each record of OUT.jsonl:
+repetition. A snapshot load's store is removed before each run, untimed: one left in WORK_DIR by an earlier
+invocation would be refused (a store is not loaded over without --replace), and the time measured a failure's.
+A run is ok when its output contains the expected text. Each record of OUT.jsonl:
 name, rep, wall, user, sys (seconds), maxrss_kib (the largest of any run so far), rc, ok, tail (the last 400 bytes of output).
 At the end it prints the median wall time of each workload.
 """
 import json
 import os
 import resource
+import shutil
 import statistics
 import subprocess
 import sys
@@ -19,21 +22,21 @@ import time
 
 SNAP = "tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst"
 
-# (name, command, expected text in the output). The same workloads as the VM benchmark of 2026-12-03,
-# so the numbers can be set side by side.
+# (name, command, expected text in the output, the store it fills or None). The same workloads as the VM
+# benchmark of 2026-12-03, so the numbers can be set side by side.
 WORKLOADS = [
     ("block", "build/leansol block --file tests/blocks/mainnet-474319150.block",
-     "203 signatures, all valid"),
+     "203 signatures, all valid", None),
     ("snapshot_w4", "build/leansol snapshot --file " + SNAP +
-     " --accounts {W}/snap-{rep}-w4 --workers 4", "= the hash the snapshot is named after"),
+     " --accounts {W}/snap-{rep}-w4 --workers 4", "= the hash the snapshot is named after", "{W}/snap-{rep}-w4"),
     ("snapshot_w16", "build/leansol snapshot --file " + SNAP +
-     " --accounts {W}/snap-{rep}-w16 --workers 16", "= the hash the snapshot is named after"),
+     " --accounts {W}/snap-{rep}-w16 --workers 16", "= the hash the snapshot is named after", "{W}/snap-{rep}-w16"),
     ("snapshot_w1", "build/leansol snapshot --file " + SNAP +
-     " --accounts {W}/snap-{rep}-w1 --workers 1", "= the hash the snapshot is named after"),
+     " --accounts {W}/snap-{rep}-w1 --workers 1", "= the hash the snapshot is named after", "{W}/snap-{rep}-w1"),
     ("account_lookup_x10", "for i in 1 2 3 4 5 6 7 8 9 10; do build/leansol account "
-     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA --accounts {W}/acct; done", "lamports     1141440"),
-    ("tx_example", "sh examples/transaction.sh", "fee          5,120 lamports"),
-    ("amm_example", "sh examples/amm.sh", "4,690 of 200,000"),
+     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA --accounts {W}/acct; done", "lamports     1141440", None),
+    ("tx_example", "sh examples/transaction.sh", "fee          5,120 lamports", None),
+    ("amm_example", "sh examples/amm.sh", "4,690 of 200,000", None),
 ]
 
 
@@ -57,8 +60,10 @@ def main():
                        shell=True, check=True, stdout=subprocess.DEVNULL)
     walls = {}
     with open(out, "a") as f:
-        for name, tmpl, expect in WORKLOADS:
+        for name, tmpl, expect, store in WORKLOADS:
             for rep in range(reps):
+                if store:
+                    shutil.rmtree(store.format(W=work, rep=rep), ignore_errors=True)
                 wall, user, sys_, rss, rc, so = run_one(tmpl.format(W=work, rep=rep))
                 ok = rc == 0 and expect in so
                 f.write(json.dumps(dict(name=name, rep=rep, wall=wall, user=user, sys=sys_,
@@ -69,7 +74,7 @@ def main():
                 if ok:
                     walls.setdefault(name, []).append(wall)
     print("\nmedian wall time of the runs that were ok:")
-    for name, _, _ in WORKLOADS:
+    for name, *_ in WORKLOADS:
         w = walls.get(name, [])
         print(f"  {name:20s} " + (f"{statistics.median(w):8.3f}s  ({len(w)}/{reps} ok)" if w
                                     else f"   none ok (0/{reps})"))

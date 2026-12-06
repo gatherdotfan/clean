@@ -71,6 +71,8 @@ jobs:
         run: tests/live_follow.sh
       - name: account --data fails when it cannot write the file
         run: tests/account_data.sh
+      - name: deploy/ec2/bench.py run twice in one work directory times loads both times
+        run: tests/bench_repeat.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
         run: tests/vote_summary.sh
       - name: a checkpoint is on the disk before it counts, and one the disk refuses stops the run
