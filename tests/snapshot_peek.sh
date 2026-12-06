@@ -82,5 +82,12 @@ check "an archive with no version file" 1 "^result       FAILED: the archive has
 check "an archive with no version file, loaded" 1 "^result       FAILED: the archive has no version file" \
   --file $NOVERSION --accounts $W/store --workers 2 --replace
 
+if grep -q '^slot .* · block height ' "$W/out.txt"; then
+  echo "FAIL  a manifest was reported before its version was known"
+  fail=$((fail + 1))
+else
+  pass=$((pass + 1))
+fi
+
 echo "snapshot_peek: $pass passed, $fail failed"
 [ $fail -eq 0 ]

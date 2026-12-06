@@ -108,5 +108,13 @@ else
   no "a mistyped base was accepted or produced a snapshot suggestion" $W/bad-base.txt
 fi
 
+$B snapshot --find --base 0 --private --nodes 127.0.0.1:$ONE > "$W/zero-base.txt" 2>&1
+rc=$?
+if [ "$rc" = 1 ] && grep -Fq -- '--base needs a positive slot' "$W/zero-base.txt" && [ -z "$(first "$W/zero-base.txt")" ]; then
+  ok "an explicit zero base is rejected"
+else
+  no "an explicit zero base is rejected (exit $rc)" "$W/zero-base.txt"
+fi
+
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]

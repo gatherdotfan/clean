@@ -143,6 +143,10 @@ def httpOpen (method : String) (ip : UInt32) (port : UInt16) (path : String) (fr
     Sys.close fd
     return noResponse
 
+/-- The downloader expects the archive bytes as stored, on the initial response and each restart. -/
+def codingError (host path coding : String) : String :=
+  s!"{host} sends {path} with Transfer-Encoding: {coding}, which this client does not undo"
+
 /-- Where the bytes of the archive come from. -/
 structure Source where
   http : Bool
@@ -194,6 +198,10 @@ def Source.next (s0 : Source) : IO (Source × ByteArray) := do
         break
       IO.sleep 3000
       let r ← httpOpen "GET" s.ip s.port s.path s.received 30000
+      if (r.status == 206 || r.status == 200) && r.coding != "" then
+        Sys.close r.fd
+        let why := codingError s!"{Ip.toString s.ip}:{s.port}" s.path r.coding
+        return ({ s with error := why }, ByteArray.empty)
       if r.status == 206 && r.length == s.total - s.received then
         s := { s with fd := r.fd, early := r.body, discard := 0, failures := s.failures + 1, reconnects := s.reconnects + 1 }
       else if r.status == 200 && r.length == s.total then
@@ -269,13 +277,26 @@ any of the others, 308 (permanent, as 301, the method kept) among them. -/
 def redirected (status : Nat) : Bool :=
   status == 303 || status == 302 || status == 301 || status == 307 || status == 308
 
+/-- Empty when the Location value is suitable for a request target. -/
+def locationError (location : String) : String := Id.run do
+  if location == "" then
+    return "redirect has an empty Location"
+  for c in location.toUTF8 do
+    if c <= 32 || c == 127 then
+      return "redirect Location contains a space or control character"
+  return ""
+
 /-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server: its
 `location` may name a path from the root (as Agave's RPC does: `/snapshot-<slot>-<hash>.tar.zst`), a URL of the
 same server, or a path relative to `path`. "" if it names another server, or nothing. -/
 def redirectPath (ip : UInt32) (port : UInt16) (path location : String) : String := Id.run do
-  let b := location.toUTF8
-  if b.size == 0 then
+  if locationError location != "" then
     return ""
+  let raw := location.toUTF8
+  let fragment := RunBlock.findAt raw "#".toUTF8 0
+  if fragment == 0 then
+    return path
+  let b := raw.extract 0 fragment
   -- a URL (or a reference that starts with the server, `//HOST:PORT/...`): the same server, or none
   let hostAt := if Wire.eqAt b 0 "http://".toUTF8 0 7 then 7 else if Wire.eqAt b 0 "//".toUTF8 0 2 then 2 else 0
   if hostAt != 0 then
@@ -287,15 +308,16 @@ def redirectPath (ip : UInt32) (port : UInt16) (path location : String) : String
   -- (a URL of another scheme)
   if RunBlock.findAt b "://".toUTF8 0 < RunBlock.findAt b "/".toUTF8 0 then
     return ""
+  let target := String.fromUTF8! b
   if Wire.u8 b 0 == 47 then
-    return location
+    return target
   -- relative to the last slash of `path`, its query aside
   let p := path.toUTF8
   let mut dirEnd := 0
   for i in [0:RunBlock.findAt p "?".toUTF8 0] do
     if Wire.u8 p i == 47 then
       dirEnd := i + 1
-  return if dirEnd == 0 then "/" ++ location else String.fromUTF8! (p.extract 0 dirEnd) ++ location
+  return if dirEnd == 0 then "/" ++ target else String.fromUTF8! (p.extract 0 dirEnd) ++ target
 
 /-- How long each source of a snapshot is read from, to find the fastest. -/
 def probeMs : UInt64 := 3000
@@ -443,7 +465,8 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
       for j in listed do
         if j == i then
           taken := true
-      if entry.sources != "" && !taken && (best == seen.size || slot > bestSlot) && (base == 0 || slot == base) then
+      let preferred := best == seen.size || slot > bestSlot || (slot == bestSlot && entry.count > e.count)
+      if entry.sources != "" && !taken && preferred && (base == 0 || slot == base) then
         best := i
         bestSlot := slot
         e := entry
@@ -505,11 +528,14 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
                 else
                   note := note ++ s!"\n    (its incremental {baseName incrTo}: answers {fi.status})"
               else
-                note := note ++ s!"\n    (no incremental on it: {if ri.status == 0 then "no answer" else if redirected ri.status then baseName ri.location else s!"answers {ri.status}"})"
+                let why := locationError ri.location
+                let redirect := if why == "" then baseName ri.location else why
+                note := note ++ s!"\n    (no incremental on it: {if ri.status == 0 then "no answer" else if redirected ri.status then redirect else s!"answers {ri.status}"})"
             else
               note := s!"answers {file.status}"
           else
-            note := if to == "" then s!"redirects to another server ({r.location})" else s!"now serves another ({baseName to})"
+            let why := locationError r.location
+            note := if why != "" then why else if to == "" then s!"redirects to another server ({r.location})" else s!"now serves another ({baseName to})"
         else if r.status != 0 then
           note := s!"answers {r.status}"
         else
@@ -961,7 +987,10 @@ def main : IO Unit := do
         nodes := v
       else if a == "--base" then
         match RunProgram.number v with
-        | some slot => findBase := slot
+        | some slot =>
+          if slot == 0 then
+            fail s!"--base needs a positive slot, got '{v}'"
+          findBase := slot
         | none => fail s!"--base needs a decimal slot, got '{v}'"
       else if a == "--workers" then
         workers := (RunBlock.number v).toNat
@@ -1015,6 +1044,9 @@ def main : IO Unit := do
       -- (a path from the root, as Agave's RPC sends; one relative to the path asked for; or a URL of this server)
       let to := redirectPath ip port path r.location
       if to == "" then
+        let why := locationError r.location
+        if why != "" then
+          fail s!"{hostPort}: {why}"
         fail s!"{hostPort} redirects to another host ({r.location}); pass that with --url if it is wanted"
       path := to
       r ← httpOpen "GET" ip port path 0 30000
@@ -1024,7 +1056,7 @@ def main : IO Unit := do
     -- (Agave's RPC sends the archive as it is, its length said; the bytes of one sent in chunks, or otherwise
     -- encoded, are not the archive's, and would reach Zstandard with the chunks' lengths among them)
     if r.coding != "" then
-      fail s!"{hostPort} sends {path} with Transfer-Encoding: {r.coding}, which this client does not undo"
+      fail (codingError hostPort path r.coding)
     src := { src with http := true, fd := r.fd, ip := ip, port := port, path := path, total := r.length, early := r.body }
     name := archiveName path
   let (fullNamedSlot, fullNamedHash) := Snapshot.nameParts name
@@ -1332,6 +1364,9 @@ def main : IO Unit := do
               if !(← Sys.writeFileAtomic s!"{load}/status_cache.{if incremental then "new" else "bin"}" content) then
                 error := s!"cannot write {dir}/status_cache.bin"
           else if entrySize >= 1024 && manifest.error != "" then
+            if version == "" then
+              error := "the archive has no version file"
+              break
             manifest := Snapshot.parse content
             if manifest.error != "" then
               error := manifest.error
