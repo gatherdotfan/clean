@@ -58,6 +58,7 @@ def main():
     if not os.path.isdir(acct):
         subprocess.run(f"build/leansol snapshot --file {SNAP} --accounts {acct} --workers 4",
                        shell=True, check=True, stdout=subprocess.DEVNULL)
+    all_ok = True
     walls = {}
     with open(out, "a") as f:
         for name, tmpl, expect, store in WORKLOADS:
@@ -66,6 +67,7 @@ def main():
                     shutil.rmtree(store.format(W=work, rep=rep), ignore_errors=True)
                 wall, user, sys_, rss, rc, so = run_one(tmpl.format(W=work, rep=rep))
                 ok = rc == 0 and expect in so
+                all_ok = all_ok and ok
                 f.write(json.dumps(dict(name=name, rep=rep, wall=wall, user=user, sys=sys_,
                                         maxrss_kib=rss, rc=rc, ok=ok, tail=so[-400:])) + "\n")
                 f.flush()
@@ -79,6 +81,8 @@ def main():
         print(f"  {name:20s} " + (f"{statistics.median(w):8.3f}s  ({len(w)}/{reps} ok)" if w
                                     else f"   none ok (0/{reps})"))
 
+    return 0 if all_ok else 1
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
