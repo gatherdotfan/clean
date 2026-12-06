@@ -674,7 +674,7 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
   if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (an upload now would count against the egress cap)"; exit 1; fi
   command -v aws >/dev/null || { echo "step2: the AWS CLI is not installed (sudo snap install aws-cli --classic)"; exit 1; }
   say "upload: $RUN (logs, samples, profiles, blocks) to $dest/step2"
-  upload_path "$RUN" "$dest/step2" --recursive || rc=1
+  upload_path "$RUN" "$dest/step2" --recursive --exclude upload.log || rc=1
   for d in "$DATA"/state-*; do
     [ -d "$d" ] || continue
     case "$d" in *.part) continue ;; esac
@@ -686,6 +686,7 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
     [ -f "$f" ] || continue
     upload_path "$f" "$dest/state-final/$(basename "$f")" || rc=1
   done
+  upload_path "$RUN/upload.log" "$dest/step2/upload.log" || rc=1
   if [ "$rc" = 0 ]; then say "upload: done in $((SECONDS - t)) s, $sent bytes sent"
   else say "upload: FAILED in part after $((SECONDS - t)) s, $sent bytes sent (see $RUN/upload.log)"; exit 1; fi
 }
