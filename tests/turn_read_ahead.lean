@@ -127,7 +127,7 @@ def main : IO Unit := do
     below := below.keep a true ByteArray.empty
   let mut world : World := ⟨#[← Accounts.Shard.openRead s!"{base}/snap" 0 7],
     #[← Accounts.Shard.openRead s!"{base}/newer" 0 7, ← Accounts.Shard.openRead s!"{base}/older" 0 7], heldHere, #[below],
-    Held.empty 1024, ByteArray.empty⟩
+    Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   for a in top do
     world := world.keep a true
   -- `peek` finds each account as `get` does
@@ -147,7 +147,7 @@ def main : IO Unit := do
   let fd ← Sys.openFile cutLog 2
   Sys.truncate fd 40
   Sys.close fd
-  let broken : World := ⟨#[← Accounts.Shard.openRead s!"{base}/cut" 0 7], #[], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty⟩
+  let broken : World := ⟨#[← Accounts.Shard.openRead s!"{base}/cut" 0 7], #[], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let lost ← broken.peek snapshot[0]!.key
   IO.println s!"a record cut short: peek finds {lost.lamports} lamports, {lost.data.size} bytes"
   -- fewer than 4,096: no reader
