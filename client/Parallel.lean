@@ -569,8 +569,13 @@ def forgetPrograms (m0 : Sbpf.Machine) : Sbpf.Machine :=
 def kernelKey : ByteArray := Hex.decode "5b1fc2770e93a46d28b14ce97103d68a35f06e19a752cb843d609e07b82ae546"
 def dumpKey : ByteArray := Hex.decode "916c2ed348a517fb630abe54c9328de07f14a9562bd8059c41f63a871d62cfb4"
 
-/-- Writes blob `which` (1 the C kernel, 2 upstream's assembly) where it can run, and notes where. -/
+def batchKey : ByteArray := Hex.decode "c3a1570e9b24f86d12be4a7d9035e1c87f6a23d58b0e94c162f73ad80b5c1e49"
+
+/-- Writes blob `which` (1 the C kernel, 2 upstream's assembly, 3 that batched) where it can run, and notes where. -/
 def kernelLoad (which : UInt64) : IO UInt64 := do
+  if which == 3 then
+    if Fast.remember batchKey 2 == 0 then
+      IO.println "b3: not batched"
   let blob := Hex.decode (if which == 1 then Blake3Blob.hexC else Blake3Blob.hexS)
   let base := Fast.codeReserve blob.size
   if base == 0 || Fast.codeWrite base blob == 0 then
@@ -578,12 +583,12 @@ def kernelLoad (which : UInt64) : IO UInt64 := do
   return Fast.remember kernelKey base
 
 /-- `hashes` by the kernel at `entry`. -/
-def kernelHashes (entry : UInt64) (part : Array ByteArray) : ByteArray := Id.run do
+def kernelHashes (entry : UInt64) (part : Array ByteArray) (batched : Bool := false) : ByteArray := Id.run do
   let mut cpu : Array UInt64 := Array.emptyWithCapacity (1 + 2 * part.size)
   cpu := cpu.push part.size.toUInt64
   for b in part do
     cpu := (cpu.push (Unsafe.addr b + 24)).push b.size.toUInt64
-  return (Fast.run entry cpu (Fast.zeroed (2048 * part.size) 0) (ByteArray.empty.push 0)).2
+  return (Fast.run entry cpu (Fast.zeroed (2048 * part.size) 0) (ByteArray.empty.push (if batched then 1 else 0))).2
 
 /-- The lattice hashes (2048 bytes each, `LtHash`) of `inputs` from `start` to `stop` (each an account as
 `LtHash.accountInput` gives it), one after another. -/
@@ -594,7 +599,7 @@ def hashes (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run d
       part := part.push inputs[k]
   let entry := Fast.remembered kernelKey
   if entry != 0 && Fast.quick then
-    return kernelHashes entry part
+    return kernelHashes entry part (Fast.remembered batchKey == 2)
   -- (each root's 2048 bytes written into `out` as they are made: `Blake3.Node.bytesInto`)
   let mut out := ByteArray.emptyWithCapacity (2048 * part.size)
   for r in Blake3.rootNodes part Fast.quick do
