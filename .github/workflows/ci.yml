@@ -65,6 +65,8 @@ jobs:
         run: tests/snapshot_replace_rejected.sh
       - name: of two sources of a snapshot, the faster is listed first, and the load takes it
         run: tests/snapshot_source.sh
+      - name: an update is refused over a store whose state.json counts more accounts holding lamports than it has addresses
+        run: tests/snapshot_counts.sh
       - name: a restart many epochs past its snapshot has the validators of its epoch and the next, or refuses to start
         run: tests/resume_epochs.sh
       - name: a full snapshot is not loaded without --replace over a store whose state.json is empty or cannot be read

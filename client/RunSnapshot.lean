@@ -1424,6 +1424,12 @@ def main : IO Unit := do
       wrong := "the accounts do not hold the supply the manifest records"
   else
     IO.println s!"lamports     {sol lamports} SOL in the accounts = the supply the manifest records"
+  -- (an update adds what changed to the count of accounts holding lamports that state.json held, which nothing
+  -- else vouches for: more of them than the store has addresses is a count that cannot be, not to be passed on)
+  if incremental && live > distinct then
+    IO.println s!"accounts     {Fmt.thousands live} would hold lamports, of {Fmt.thousands distinct} addresses in the store"
+    if wrong == "" then
+      wrong := s!"{dir}/state.json counts more accounts holding lamports than the store has addresses"
   if dataBytes != manifest.accountsDataLen then
     IO.println s!"data         {Fmt.thousands dataBytes} bytes (the manifest counts {Fmt.thousands manifest.accountsDataLen})"
   else
