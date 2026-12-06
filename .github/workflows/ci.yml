@@ -117,6 +117,8 @@ jobs:
         run: |
           file build/leanc build/leansol
           ./build/leansol --help
+      - name: verifier commands use a digest or the published image tag
+        run: tests/verify_base_image.sh
       - name: the checked-in compiler matches its source
         run: |
           make verify-seed
