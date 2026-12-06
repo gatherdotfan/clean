@@ -217,6 +217,11 @@ def Bank.get (bank : Bank) (key : ByteArray) : Sbpf.Account :=
   else if key == loaderV2 then builtin "solana_bpf_loader_program" key
   else if key == loaderV1 then builtin "solana_bpf_loader_deprecated_program" key
   else if key == ed25519Program then builtin "ed25519_program" key
+  -- (the other precompiles: one lamport, executable, no data, as Agave stores a precompile's account,
+  -- `add_precompiled_account`, runtime/src/bank.rs:3469-3479 in Agave 4.4.1)
+  else if key == secp256k1Program || key == secp256r1Program then ⟨key, Sbpf.nativeLoader, 1, ByteArray.empty, true⟩
+  else if key == voteProgram then builtin "vote_program" key
+  else if key == Sbpf.zkProofProgram then builtin "zk_elgamal_proof_program" key
   else
     let s := sysvar bank key
     if s.key.size == 32 then s else ⟨key, Sbpf.systemProgram, 0, ByteArray.empty, false⟩
