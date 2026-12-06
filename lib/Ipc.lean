@@ -195,6 +195,25 @@ def recv (r : Ring) (timeoutMs : UInt64) : IO (Option Msg) := do
     r.waiter.cancel
   r.pop
 
+/-- Receive on a single ring that first looks, then sleeps: the ring is looked at again and again for up to
+`spinUs` microseconds (the `pause` hint between looks, which leaves the core's other thread its share; the
+clock read every 64 looks), and only then slept on (`recv`, up to `timeoutMs`). Looking costs the looker a
+core but takes a message within a few hundred nanoseconds; sleeping costs nothing, but the producer then pays
+a `FUTEX_WAKE` and the message waits for the sleeper to be woken. 0 sleeps at once. -/
+def waitPop (r : Ring) (spinUs timeoutMs : UInt64) : IO (Option Msg) := do
+  if spinUs != 0 then
+    let start ← Sys.nowUs
+    let mut looks : UInt64 := 0
+    repeat
+      if !(← r.isEmpty) then
+        return ← r.pop
+      Mem.pause
+      looks := looks + 1
+      if looks &&& 63 == 0 then
+        if (← Sys.nowUs) - start >= spinUs then
+          break
+  r.recv timeoutMs
+
 end Ring
 
 /-- A page of 64-bit counters in shared memory, updated atomically by the

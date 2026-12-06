@@ -963,6 +963,13 @@ def usageJson (files : Array String) (since now : UInt64) (most : Nat) : IO Stri
         s!"\"instructions\": {about >>> 16}, \"machine_code_bytes\": {valueAt u.fill best}}"
   return out ++ "\n ]}\n"
 
+/-- How a worker waits for its next message by default: it looks `spinTries` times, as fast as it can, and
+then sleeps (a few milliseconds of a core after every message). -/
+def spinTries : Nat := 2000000
+
+/-- `spinUs` that keeps the default way of waiting (`spinTries`) rather than looking for so many microseconds. -/
+def spinDefault : UInt64 := 0xFFFFFFFFFFFFFFFF
+
 /-- `m` without the programs registered at `drop`, and without any registration a later one of the same address
 hides (`Sbpf.Machine.find` finds the latest): their machine code is given back (`Jit.empty`). What is left is
 found as before, so it runs as before; one forgotten is registered again from its code when next sent it. -/
@@ -987,8 +994,11 @@ def dropPrograms (m : Sbpf.Machine) (drop : Array ByteArray) : Sbpf.Machine := I
   return if given == 0xFFFFFFFFFFFFFFFF then m else out
 
 /-- A worker: takes a block's settings and transactions to run, until the executor ends. Every 30 s it writes
-where its time went (`Usage`) to `usageFile`. -/
-def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
+where its time went (`Usage`) to `usageFile`. Between messages it waits as `spinUs` says: `spinDefault`, it
+looks `spinTries` times and then sleeps; else it looks for that many microseconds, then sleeps
+(`Ipc.Ring.waitPop`: a worker that sleeps leaves its core to others, and is woken by the executor's next
+message to it). -/
+def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
   let mut machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
@@ -1002,8 +1012,8 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
   let mut answered : UInt64 := 0
   let mut after : UInt64 := 0
   repeat
-    let quick ← spinPop ask 2000000
-    let got ← if quick.isSome then pure quick else ask.recv 1000
+    let quick ← if spinUs == spinDefault then spinPop ask spinTries else pure none
+    let got ← if quick.isSome then pure quick else if spinUs == spinDefault then ask.recv 1000 else ask.waitPop spinUs 1000
     match got with
     | none => pure ()
     | some m =>

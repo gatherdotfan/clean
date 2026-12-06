@@ -6,6 +6,7 @@
 #    another (each transfer waits for the one before);
 #  - then blocks of transfers among those accounts, a quarter of them to one of four busy accounts, so that
 #    some wait for others and some are sent ahead to the worker those went to.
+# Run again with `--worker-spin-us 0` (workers that sleep between transactions), the hashes must be the same.
 # No signature is made (`--signatures 0`). With three workers every transaction is answered once, and was
 # sent either behind others or to an empty worker: the answers add up to what `phases` says ran on the
 # workers. The bank hashes must be those of the same blocks executed with no workers.
@@ -120,6 +121,8 @@ mkdir $W/blocks
 $W/gen $W/store $W/blocks $BLOCKS 200 > $W/gen.out || { echo "FAIL  the blocks could not be made"; cat $W/gen.out; exit 1; }
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --timing --signatures 0 > $W/w3.out 2>&1
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --timing --signatures 0 > $W/w0.out 2>&1
+# (and with workers that sleep as soon as they have nothing to do: each transaction wakes its worker)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --worker-spin-us 0 --signatures 0 > $W/w3s.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -130,6 +133,7 @@ hashes() { grep '^  bank hash' "$1"; }
 check "the blocks are executed, none failing (with workers: $(grep -c '^slot' $W/w3.out), without: $(grep -c '^slot' $W/w0.out))" \
   [ "$(grep -cE '^slot [0-9]+: [0-9]+ transactions \(0 failed\)' $W/w3.out)" = $BLOCKS ]
 check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/w3.out)" = "$(hashes $W/w0.out)" ]
+check "and so are those with workers that sleep at once (--worker-spin-us 0)" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)
 workers=$(grep '^workers ' $W/w3.out | tail -n 1)
 F='[0-9]+\.[0-9]'
