@@ -153,6 +153,12 @@ reads=$(grep -cE "$READS" $W/w3.out)
 check "every block executed with workers says where its accounts read went ($reads of $(grep -c '^slot' $W/w3.out))" \
   [ "$reads" -gt 0 -a "$reads" = "$(grep -c '^slot' $W/w3.out)" -a "$(grep -c ': accounts read: ' $W/w3.out)" = "$reads" ]
 check "and not without workers" [ "$(grep -c ': accounts read: ' $W/w0.out)" = 0 ]
+# and whether its footer was worked out ahead, and if not, why (`RunReplay.Footer.whyNot`)
+WHY="(not tried|not begun, the block's transactions left $N waits with no answer there|(a vote account|the vote reward account|the genesis certificate) it read changed in the block, $K)"
+AHEAD="^timing: slot $N: footer worked out ahead (yes|no: $WHY) \($N of its $N accounts sent to be hashed then\), $N hashed at the end$"
+ahead=$(grep -cE "$AHEAD" $W/w3.out)
+check "every block says whether its footer was worked out ahead, and if not why ($ahead of $(grep -c ': footer worked out ahead ' $W/w3.out); $(grep -c 'worked out ahead no' $W/w3.out) not)" \
+  [ "$ahead" -gt 0 -a "$ahead" = "$(grep -c ': footer worked out ahead ' $W/w3.out)" -a "$ahead" = "$(grep -c '^slot' $W/w3.out)" ]
 # without workers there is no such line
 check "no workers line without workers" [ "$(grep -c '^workers ' $W/w0.out)" = 0 ]
 

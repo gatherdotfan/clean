@@ -1974,7 +1974,8 @@ certificates and time, on what the block's start fixed (the manifest, the leader
 accounts it reads; on nothing the block's transactions do but through those accounts. So it is worked out while
 the transactions are out with the workers, a little at a time, every account read recorded as read (`reads`);
 at the block's end each is read again, and what was worked out is gone on from only if every one is still the
-same (`Footer.holds`), and else worked out afresh. Both ways it is the same function on the same inputs. -/
+same as far as the footer reads it (`Footer.changed`: a vote account's lamports only pass through it, and are
+taken as they are now), and else worked out afresh. Both ways it is the same function on the same inputs. -/
 
 /-- The footer's vote accounts as far as worked out: `stage` 0, nothing yet; 1 and 2, the validators of the
 reward certificate (2: from `rank` on); 3 and 4, those of the finality certificate; 5, the leader's share; 6, the
@@ -2145,13 +2146,50 @@ def Footer.toAside (f : Footer) (aside : Aside) (pool : Array Parallel.Worker) :
   let after ← aside.send pool idx accounts
   return ({ f with sent := if after.sentIdx.size > before then stop else f.written.size }, after)
 
-/-- Whether every account `f` read is still as it was read, in `world`. -/
-def Footer.holds (f : Footer) (world : World) : IO Bool := do
+/-- `f` with the lamports of the vote account at `key` as `now` has them, where it holds that account (`votes`,
+and `written`). -/
+def Footer.withLamports (f : Footer) (key : ByteArray) (now : UInt64) : Footer := Id.run do
+  let mut votes := f.votes
+  for hk : k in [0:f.votes.size] do
+    let (a, st) := f.votes[k]
+    if h : a.key == key ∧ k < votes.size then
+      votes := votes.set k ({ a with lamports := now }, st) h.2
+  let mut written := f.written
+  for hk : k in [0:f.written.size] do
+    let a := f.written[k]
+    if h : a.key == key ∧ k < written.size then
+      written := written.set k { a with lamports := now } h.2
+  return { f with votes := votes, written := written }
+
+/-- `f` as it stands with the accounts as `world` has them now, and the first account it read that is no
+longer as it was read in what the footer works out from it (empty if there is none: then `f` is what working
+it out afresh now gives). What the footer works out of a vote account is from its owner and data alone: its
+lamports pass through to what it writes. So a vote account whose lamports alone changed since it was read (a
+transaction paid into it, or a validator withdrew from it) is taken as it is now, lamports and all; any other
+change, and any change to the genesis certificate or the vote reward account, is one. -/
+def Footer.changed (f : Footer) (world : World) : IO (Footer × ByteArray) := do
+  let mut out := f
   for was in f.reads do
     let now ← world.get was.key
     if !(same was now) then
-      return false
-  return true
+      if was.key == genesisCertificate || was.key == voteRewardAccount || now.owner != was.owner
+          || now.executable != was.executable || now.data != was.data then
+        return (f, was.key)
+      out := out.withLamports was.key now.lamports
+  return (out, ByteArray.empty)
+
+/-- Why the footer was not worked out ahead (`step`, for its `timing` line): not tried (`footing`: the block
+is not received with workers, or its certificates are not as they must be); not begun, with how many times
+the block's loop waited for an answer with none there (none: the transactions kept it busy throughout, and the
+footer is worked out only in such waits); or an account it read changed while the block ran (`changed`). -/
+def Footer.whyNot (f : Footer) (footing : Bool) (idle : UInt64) (changed : ByteArray) : String :=
+  if !footing then "not tried"
+  else if f.stage == 0 then s!"not begun, the block's transactions left {idle} waits with no answer there"
+  else if changed.size == 32 then
+    let what := if changed == genesisCertificate then "the genesis certificate"
+      else if changed == voteRewardAccount then "the vote reward account" else "a vote account"
+    s!"{what} it read changed in the block, {Base58.encode changed}"
+  else "?"
 
 /-! ## Working ahead
 
@@ -2557,6 +2595,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let earlyCerts := Alpenglow.parse (if parallel && !o.choose then block.certificates else ByteArray.empty)
   let footing := parallel && !o.choose && earlyCerts.error == "" && (earlyCerts.rewardSlot == 0 || earlyCerts.rewardSlot + 8 == slot)
   let mut footerSpec := Footer.start rankedOrder rankedEpoch
+  -- (the times the loop below waited for an answer with none there: when the footer can be worked out)
+  let mut idle : UInt64 := 0
   -- ---- the transactions, in order
   let mut signatures : UInt64 := 0
   let mut fees : UInt64 := 0
@@ -2753,6 +2793,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               if x.queue.size != 0 && !(← x.hear.isEmpty) then
                 heard := true
             if !heard then
+              idle := idle + 1
               let working ← Sys.nowUs
               if footing && footerSpec.pending then
                 footerSpec ← footerSpec.work world earlyCerts manifest leaderVotes slot epoch block.producedAt 4
@@ -3055,9 +3096,12 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- worked out while the transactions ran, if every account it read is still the same)
   let mut footer := Footer.start rankedOrder rankedEpoch
   let mut footerAhead := false
+  let mut readChanged := ByteArray.empty
   if footerSpec.stage != 0 then
-    if ← footerSpec.holds world then
-      footer := footerSpec
+    let (refreshed, changed) ← footerSpec.changed world
+    readChanged := changed
+    if readChanged.size == 0 then
+      footer := refreshed
       footerAhead := true
   while footer.pending do
     footer ← footer.work world certs manifest leaderVotes slot epoch block.producedAt 1048576
@@ -3134,7 +3178,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   us ← Phase.lap us Phase.lattice
   if o.timing && parallel then
-    IO.println s!"timing: slot {slot}: footer worked out ahead {if footerAhead then "yes" else "no"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
+    IO.println s!"timing: slot {slot}: footer worked out ahead {if footerAhead then "yes" else s!"no: {footerSpec.whyNot footing idle readChanged}"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
   if o.timing then
     IO.println s!"timing: slot {slot}: new bank {Phase.at_ us Phase.bank / 1000} ms, accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
   if o.timing && parallel then
