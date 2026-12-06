@@ -45,6 +45,8 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
   --reward-workers N  at an epoch's first block, work out the stake rewards in N processes, each a share of
                  the stake accounts (default 0: in this one, with 32 more reading the accounts ahead; at
                  most 64). The same rewards either way
+  --blake3 native  the lattice hash's BLAKE3 by BLAKE3 1.8.9's own AVX-512 code (leanc/code/blake3), the same
+                 bytes in far fewer instructions; on a processor without AVX-512, the Lean code (default: lean)
   --lines        print one line per transaction: its outcome, fee, compute units and balances
   --follow       without --live: after a block whose hash differs (which is still said), continue from the
                  block's own hash. Not with --live, which never builds on a block whose hash differs
