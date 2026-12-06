@@ -2252,6 +2252,13 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     let was := touched[k]'(by omega)
     if (touchedHashes[k]'(by omega)).size != 2048 && was.lamports != 0 then
       inputs := inputs.push (LtHash.accountInput was.lamports was.data was.executable was.owner was.key)
+  let dump := Fast.remembered Parallel.dumpKey
+  if dump != 0 then
+    let mut d := ByteArray.emptyWithCapacity 4096
+    for x in inputs do
+      d := Fast.push32 d x.size.toUInt64 ++ x
+    d := Fast.push32 d 0xFFFFFFFF
+    let _ ← Sys.writeFully (dump - 1) d
   let outs ← Parallel.hashAll pool inputs stopFile slot
   let mut beforeAt : UInt64 := afters.toUInt64
   let mut hashed : UInt64 := 0
@@ -4990,7 +4997,26 @@ def run (opts : ReplayOptions) : IO Unit := do
 
 /-- The replay command. -/
 def main : IO Unit := do
-  match ← parseOptions (← RunProgram.args) with
+  -- (A/B only: `--b3-kernel 1|2` hashes with the official kernel; `--b3-dump FILE` writes every lattice input)
+  let args0 ← RunProgram.args
+  let mut args : Array String := Array.emptyWithCapacity args0.size
+  let mut i := 0
+  while i < args0.size do
+    let a := RunProgram.part args0 i
+    if a == "--b3-kernel" then
+      let w := RunProgram.part args0 (i + 1)
+      let at_ ← Parallel.kernelLoad (if w == "1" then 1 else 2)
+      IO.println s!"b3 kernel {w} at {at_}"
+      i := i + 2
+    else if a == "--b3-dump" then
+      let fd ← Sys.openFile (RunProgram.part args0 (i + 1)) 0x241
+      if Fast.remember Parallel.dumpKey (fd + 1) == 0 then
+        IO.println "b3 dump: none"
+      i := i + 2
+    else
+      args := args.push a
+      i := i + 1
+  match ← parseOptions args with
   | none => pure ()
   | some opts => run opts
 

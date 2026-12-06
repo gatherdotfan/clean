@@ -1,6 +1,7 @@
 import Ipc
 import Encoding.Json
 import Solana.Bank
+import Crypto.Blake3Blob
 
 /-!
 # Executing a block's transactions on several cores
@@ -564,6 +565,28 @@ def forgetPrograms (m0 : Sbpf.Machine) : Sbpf.Machine :=
     sysvars := m.sysvars, blockhash := m.blockhash, lamportsPerSignature := m.lamportsPerSignature, stakes := m.stakes,
     features := m.features, interpret := m.interpret, heap := m.heap, cap := m.cap }
 
+-- A/B only: the official BLAKE3 kernel, as machine code (`Blake3Blob`), in place of `Blake3.rootNodes`.
+def kernelKey : ByteArray := ⟨#[0x5b, 0x1f, 0xc2, 0x77, 0x0e, 0x93, 0xa4, 0x6d, 0x28, 0xb1, 0x4c, 0xe9, 0x71, 0x03, 0xd6,
+  0x8a, 0x35, 0xf0, 0x6e, 0x19, 0xa7, 0x52, 0xcb, 0x84, 0x3d, 0x60, 0x9e, 0x07, 0xb8, 0x2a, 0xe5, 0x46]⟩
+def dumpKey : ByteArray := ⟨#[0x91, 0x6c, 0x2e, 0xd3, 0x48, 0xa5, 0x17, 0xfb, 0x63, 0x0a, 0xbe, 0x54, 0xc9, 0x32, 0x8d,
+  0xe0, 0x7f, 0x14, 0xa9, 0x56, 0x2b, 0xd8, 0x05, 0x9c, 0x41, 0xf6, 0x3a, 0x87, 0x1d, 0x62, 0xcf, 0xb4]⟩
+
+/-- Writes blob `which` (1 the C kernel, 2 upstream's assembly) where it can run, and notes where. -/
+def kernelLoad (which : UInt64) : IO UInt64 := do
+  let blob := Blake3Blob.decode (if which == 1 then Blake3Blob.hexC else Blake3Blob.hexS)
+  let base := Fast.codeReserve blob.size
+  if base == 0 || Fast.codeWrite base blob == 0 then
+    return 0
+  return Fast.remember kernelKey base
+
+/-- `hashes` by the kernel at `entry`. -/
+def kernelHashes (entry : UInt64) (part : Array ByteArray) : ByteArray := Id.run do
+  let mut cpu : Array UInt64 := Array.emptyWithCapacity (1 + 2 * part.size)
+  cpu := cpu.push part.size.toUInt64
+  for b in part do
+    cpu := (cpu.push (Unsafe.addr b + 24)).push b.size.toUInt64
+  return (Fast.run entry cpu (Fast.zeroed (2048 * part.size) 0) (ByteArray.empty.push 0)).2
+
 /-- The lattice hashes (2048 bytes each, `LtHash`) of `inputs` from `start` to `stop` (each an account as
 `LtHash.accountInput` gives it), one after another. -/
 def hashes (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run do
@@ -571,6 +594,9 @@ def hashes (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run d
   for hk : k in [0:inputs.size] do
     if start <= k && k < stop then
       part := part.push inputs[k]
+  let entry := Fast.remembered kernelKey
+  if entry != 0 && Fast.quick then
+    return kernelHashes entry part
   let mut out := ByteArray.emptyWithCapacity 65536
   for r in Blake3.rootNodes part Fast.quick do
     out := out ++ r.bytesBy 2048 Fast.quick
