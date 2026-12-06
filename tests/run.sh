@@ -45,6 +45,12 @@ for src in tests/*.lean; do
   if ! $LEANC $PROVEN -I rt -I lib -I client -o "$bin" "$src" 2> build/tests/$name.err; then
     echo "FAIL  $name (does not compile)"; cat build/tests/$name.err; fail=$((fail + 1)); continue
   fi
+  # `lean --run` prints official Lean's warnings with the program's output, so a test must have none: leanc
+  # gives the unused variables linter's (tests/leanc_checks.sh)
+  if grep -q "^$src:[0-9]*:[0-9]*: warning:" build/tests/$name.err; then
+    echo "FAIL  $name (leanc warns about it, and official Lean would print the warning with the output)"
+    grep "^$src:" build/tests/$name.err; fail=$((fail + 1)); continue
+  fi
   "$bin" > build/tests/$name.out 2> build/tests/$name.stderr
   code=$?
   # A test with tests/expected/NAME.panic must stop with that panic (exit 101), having printed NAME.txt.
