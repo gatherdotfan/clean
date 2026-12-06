@@ -3838,14 +3838,6 @@ def main : IO Unit := do
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, owing, owingFrom, Array.emptyWithCapacity 0,
     processed0, lamportsPerSignature, signatures⟩
   let mut tree : Array Chain := Array.emptyWithCapacity 16
-  -- (with --live: the accounts the last run was using, read back into the cache before following)
-  if live && warmMost != 0 && world.cache.on then
-    let (why, file) ← Sys.readFileOrWhy (hotKeysFile livePath) (0x100000000 + 1)
-    let keys := hotKeysOf file
-    if why == 0 && keys.size != 0 then
-      let (warmed, took, read) ← warm world (keys.extract 0 (32 * warmMost).toNat) 32
-      world := warmed
-      IO.println s!"state        warmed {world.cache.count} accounts ({world.cache.bytes / 1048576} MB) of {keys.size / 32} in {took} ms: read from the store by 32 processes in {read} ms, then into the cache"
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks
   let mut askFetcher : Array UInt64 := Array.emptyWithCapacity fetchers
@@ -3871,6 +3863,16 @@ def main : IO Unit := do
       askFetcher := askFetcher.push ask
     Sys.close fetchReports
     Sys.setNonBlocking fetchDone
+  -- (with --live: the accounts the last run was using, read back into the cache before following; once the
+  -- fetchers are started, as the workers are before there is much to copy, so that none of them shares the
+  -- pages of what is read here)
+  if live && warmMost != 0 && world.cache.on then
+    let (why, file) ← Sys.readFileOrWhy (hotKeysFile livePath) (0x100000000 + 1)
+    let keys := hotKeysOf file
+    if why == 0 && keys.size != 0 then
+      let (warmed, took, read) ← warm world (keys.extract 0 (32 * warmMost).toNat) 32
+      world := warmed
+      IO.println s!"state        warmed {world.cache.count} accounts ({world.cache.bytes / 1048576} MB) of {keys.size / 32} in {took} ms: read from the store by 32 processes in {read} ms, then into the cache"
   -- ---- with --votes: the vote service is told who the validators are, of this epoch and of those after
   -- it whose stakes are known
   let sock ← if votes != 0 then Sys.udpSocket else pure 0
