@@ -42,7 +42,7 @@ def rpc(serves):
                 self.send_response(404); self.send_header('Content-Length', '0'); self.end_headers()
     return Server(('127.0.0.1', 0), H)
 def line(port, full):
-    return '    {"identity": "x", "rpc": "127.0.0.1:%d", "fullSnapshot": "%s", "incrementalSnapshot": null, "snapshotSlot": null}' % (port, full)
+    return '    {"identity": "node-%d", "rpc": "127.0.0.1:%d", "fullSnapshot": "%s", "incrementalSnapshot": null, "snapshotSlot": null}' % (port, port, full)
 def nodes(lines):
     body = ('{\n  "tipSlot": 1300,\n  "nodes": [\n' + ',\n'.join(lines) + '\n  ]\n}\n').encode()
     class H(http.server.BaseHTTPRequestHandler):
@@ -50,12 +50,12 @@ def nodes(lines):
         def do_GET(self):
             self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
     return Server(('127.0.0.1', 0), H)
-a, b, none = rpc(name), rpc(other), rpc(None)
+a, b, c, none = rpc(name), rpc(other), rpc(other), rpc(None)
 ap, bp = a.server_address[1], b.server_address[1]
 part = lambda n: n[len('snapshot-'):-len('.tar.zst')]
-same = nodes([line(ap, part(name)), line(bp, part(other))])
+same = nodes([line(ap, part(name)), line(bp, part(other)), line(c.server_address[1], part(other))])
 unserved = nodes([line(none.server_address[1], '%d-11111111111111111111111111111111' % slot) for slot in range(1201, 1207)] + [line(ap, part(name))])
-servers = [a, b, none, same, unserved]
+servers = [a, b, c, none, same, unserved]
 for s in servers:
     threading.Thread(target=s.serve_forever, daemon=True).start()
 open(sys.argv[3], 'w').write('%d %d %d %d\n' % (ap, bp, same.server_address[1], unserved.server_address[1]))
@@ -76,6 +76,13 @@ grep -q "^slot 1200 .* · hash 9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs · "
 grep -q "leansol snapshot --url http://127.0.0.1:$A/$NAME$" $W/same.txt &&
   grep -q "leansol snapshot --url http://127.0.0.1:$OTHERP/$OTHER$" $W/same.txt &&
   ok "  each with the source that serves it" || no "  each with its source" $W/same.txt
+
+# The first row advertised the less common hash. The two independent announcements take precedence.
+first=$(grep '^slot 1200 ' "$W/same.txt" | head -1)
+case "$first" in
+  *"hash 11111111111111111111111111111111 · announced by 2 validators") ok "equal slots: the more widely announced hash is first" ;;
+  *) no "equal slots: the more widely announced hash is first" "$W/same.txt" ;;
+esac
 
 # six newer snapshots that no source serves, then the test snapshot, which one does
 $B snapshot --find --private --nodes 127.0.0.1:$UNSERVED > $W/unserved.txt 2>&1

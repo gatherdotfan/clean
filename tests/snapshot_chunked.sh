@@ -34,6 +34,29 @@ class H(http.server.BaseHTTPRequestHandler):
                     piece = archive[o:o + 4096]
                     self.wfile.write(b'%x\r\n' % len(piece) + piece + b'\r\n')
                 self.wfile.write(b'0\r\n\r\n')
+            elif self.path in ('/resume206/' + name, '/resume200/' + name):
+                offset = 8
+                if 'Range' not in self.headers:
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(archive)))
+                    self.end_headers()
+                    self.wfile.write(archive[:offset])
+                elif self.path not in self.server.resumed:
+                    self.server.resumed.add(self.path)
+                    partial = self.path.startswith('/resume206/')
+                    body = archive[offset:] if partial else archive
+                    self.send_response(206 if partial else 200)
+                    if partial:
+                        self.send_header('Content-Range', 'bytes %d-%d/%d' % (offset, len(archive) - 1, len(archive)))
+                    self.send_header('Transfer-Encoding', 'chunked')
+                    self.end_headers()
+                    self.wfile.write(b'%x\r\n' % len(body) + body + b'\r\n0\r\n\r\n')
+                else:
+                    # An ordinary full response on any later retry makes the baseline finish promptly.
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(archive)))
+                    self.end_headers()
+                    self.wfile.write(archive)
             elif self.path == '/plain/' + name:
                 self.send_response(200); self.send_header('Content-Length', str(len(archive))); self.send_header('Connection', 'close'); self.end_headers()
                 self.wfile.write(archive)
@@ -43,6 +66,7 @@ class H(http.server.BaseHTTPRequestHandler):
             pass
         self.close_connection = True
 s = Server(('127.0.0.1', 0), H)
+s.resumed = set()
 open(sys.argv[2], 'w').write('%d\n' % s.server_address[1])
 s.serve_forever()
 EOF
@@ -68,6 +92,11 @@ check "  loading too" 1 "Transfer-Encoding: chunked" \
   --url http://127.0.0.1:$P/chunked/$NAME --accounts $W/store --workers 2 --replace
 check "sent as it is: loads, verified" 0 "^result       verified" \
   --url http://127.0.0.1:$P/plain/$NAME --accounts $W/store --workers 2 --replace
+
+for response in 206 200; do
+  check "coded $response response on resume: refused" 1 "Transfer-Encoding: chunked, which this client does not undo" \
+    --url http://127.0.0.1:$P/resume$response/$NAME --peek
+done
 
 echo "snapshot_chunked: $pass passed, $fail failed"
 [ $fail -eq 0 ]
