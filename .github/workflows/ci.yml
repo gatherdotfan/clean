@@ -49,6 +49,8 @@ jobs:
         run: tests/deploy_units.sh
       - name: local cluster launcher
         run: tests/local_cluster.sh
+      - name: local cluster reports an early launcher exit
+        run: tests/local_cluster_start.sh
       - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
         run: tests/snapshot_clock.sh
       - name: a snapshot with an account file named after a slot past the bank's is refused

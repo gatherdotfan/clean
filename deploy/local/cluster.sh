@@ -56,9 +56,16 @@ in_ns() {  # runs a command as this user in the namespace, once the namespace is
   sudo ip netns exec "$NS" sudo -u "$(id -un)" env HOME="$HOME" PATH="$PATH" "$@"
 }
 started() {  # started NAME CMD...: runs CMD in the namespace, in the background, its log in run/NAME.log
-  local name=$1; shift
+  local name=$1 pid status=0; shift
   setsid "$0" _in_ns "$@" >> "$DATA/run/$name.log" 2>&1 < /dev/null &
-  echo $! > "$DATA/run/$name.pid"
+  pid=$!
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid" || status=$?
+    say "$name exited during startup (status $status, log $DATA/run/$name.log)" >&2
+    return "$((status == 0 ? 1 : status))"
+  fi
+  echo "$pid" > "$DATA/run/$name.pid"
   say "$name started (log $DATA/run/$name.log)"
 }
 key_json() { echo "$DATA/keys/$1.json"; }
