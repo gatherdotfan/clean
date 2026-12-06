@@ -37,6 +37,7 @@ def rpc(where):
                       'other': 'http://127.0.0.2:%d/%s' % (port, name), 'permanent': '/' + name}[where]
                 examples = {'/chapter/snapshot.tar.bz2': '/' + name + '#overview',
                             '/empty/snapshot.tar.bz2': '',
+                            '/fragment/snapshot.tar.bz2': '#overview',
                             '/space/snapshot.tar.bz2': '/weekly archive/' + name,
                             '/tab/snapshot.tar.bz2': '/weekly\tarchive/' + name}
                 to = examples.get(self.path, to)
@@ -90,6 +91,7 @@ check "  loaded from there, verified" 0 "^result       verified" --from 127.0.0.
 check "a permanent redirect" 0 "^result       manifest read" --from 127.0.0.1:$PERM --peek --nodes 127.0.0.1:9
 check "a redirect to another server: refused" 1 "redirects to another host \(http://127\.0\.0\.2:$OTHER/$NAME\)" --from 127.0.0.1:$OTHER --peek --nodes 127.0.0.1:9
 check "fragment stays with the client" 0 "^result       manifest read" --url "http://127.0.0.1:$REL/chapter/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
+check "fragment-only redirect" 1 "redirect Location names only a fragment" --url "http://127.0.0.1:$REL/fragment/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
 check "empty redirect value" 1 "empty Location" --url "http://127.0.0.1:$REL/empty/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
 for invalid in space tab; do
   check "redirect containing $invalid" 1 "Location contains a space or control character" --url "http://127.0.0.1:$REL/$invalid/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9

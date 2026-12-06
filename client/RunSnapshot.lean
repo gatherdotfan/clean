@@ -285,6 +285,8 @@ def locationError (location : String) : String := Id.run do
   for c in location.toUTF8 do
     if c <= 32 || c == 127 then
       return "redirect Location contains a space or control character"
+  if Wire.u8 location.toUTF8 0 == 35 then
+    return "redirect Location names only a fragment"
   return ""
 
 /-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server: its
@@ -295,8 +297,6 @@ def redirectPath (ip : UInt32) (port : UInt16) (path location : String) : String
     return ""
   let raw := location.toUTF8
   let fragment := RunBlock.findAt raw "#".toUTF8 0
-  if fragment == 0 then
-    return path
   let b := raw.extract 0 fragment
   -- a URL (or a reference that starts with the server, `//HOST:PORT/...`): the same server, or none
   let hostAt := if Wire.eqAt b 0 "http://".toUTF8 0 7 then 7 else if Wire.eqAt b 0 "//".toUTF8 0 2 then 2 else 0
@@ -1252,6 +1252,7 @@ def main : IO Unit := do
   let mut trailing : UInt64 := 0
   let mut manifest := Snapshot.Manifest.failed "the archive has no manifest"
   let mut version := ""
+  let mut pendingManifest := ByteArray.empty
   let mut statusCache := false
   let mut finished := false
   let mut error := ""
@@ -1364,11 +1365,13 @@ def main : IO Unit := do
             if !peek then
               if !(← Sys.writeFileAtomic s!"{load}/status_cache.{if incremental then "new" else "bin"}" content) then
                 error := s!"cannot write {dir}/status_cache.bin"
-          else if entrySize >= 1024 && manifest.error != "" then
-            if version == "" then
-              error := "the archive has no version file"
-              break
-            manifest := Snapshot.parse content
+          else if entrySize >= 1024 && manifest.error != "" && pendingManifest.size == 0 then
+            pendingManifest := content
+          -- Agave normally writes the version first, but the tar may put it after the manifest.
+          if error == "" && version != "" && pendingManifest.size != 0 then
+            let bytes := pendingManifest
+            pendingManifest := ByteArray.empty
+            manifest := Snapshot.parse bytes
             if manifest.error != "" then
               error := manifest.error
             else
@@ -1376,7 +1379,7 @@ def main : IO Unit := do
               if namedSlot != 0 && namedSlot != manifest.slot then
                 error := s!"the archive is named for slot {namedSlot} but holds slot {manifest.slot}"
               if !peek then
-                if !(← Sys.writeFileAtomic s!"{load}/manifest.{if incremental then "new" else "bin"}" content) then
+                if !(← Sys.writeFileAtomic s!"{load}/manifest.{if incremental then "new" else "bin"}" bytes) then
                   error := s!"cannot write {dir}/manifest.bin"
                 -- the log needs the accounts' data and 96 bytes for each account
                 let free ← Sys.freeSpace dir
