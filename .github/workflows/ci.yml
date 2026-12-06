@@ -108,7 +108,9 @@ jobs:
       - name: of two hashes announced for one slot, --find lists both, each with the source that serves it
         run: tests/snapshot_find.sh
       - name: an update that cannot cut a shard's log back does not say the store is back as it was
-        run: tests/snapshot_put_back.sh
+        run: |
+          tests/snapshot_put_back.sh
+          tests/snapshot_put_back_root.sh
       - name: a full snapshot that does not check out leaves the store it would have replaced as it was
         run: tests/snapshot_replace_rejected.sh
       - name: an update is refused over a store whose state.json counts more accounts holding lamports than it has addresses

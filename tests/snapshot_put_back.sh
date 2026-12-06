@@ -36,6 +36,8 @@ for mode in "" --one-process; do
       bad "rollback of an unchanged read-only log: exit $code, expected 1 and the original store"
       tail -3 "$W/readonly.txt"
     fi
+  else
+    echo "skip  root can write the read-only log${mode:+ ($mode)}"
   fi
   mv $s/accounts-02.bin $W/accounts-02$mode.bin
   mkdir $s/accounts-02.bin
