@@ -1,0 +1,2 @@
+block identities 3, peers 3, matching addresses true
+vote entries 3, matching addresses true
