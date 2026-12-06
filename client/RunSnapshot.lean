@@ -9,7 +9,7 @@ import Solana.Snapshot
 import Solana.Accounts
 import Solana.SnapshotCheck
 import Solana.StatusCache
-import RunBlock
+import SnapshotRanges
 
 /-!
 # `leansol snapshot` and `leansol account`
@@ -40,6 +40,9 @@ def usage : String :=
   "    --file ARCHIVE    a snapshot archive on disk (snapshot-<slot>-<hash>.tar.zst)\n" ++
   "    --from HOST:PORT  a validator's RPC port: asks it for its newest full snapshot\n" ++
   "    --url URL         http://HOST:PORT/snapshot-<slot>-<hash>.tar.zst\n" ++
+  "                      repeat --url for up to four ranked full-snapshot sources. Sources serving\n" ++
+  "                      ranges with the same size and SHA-256 Repr-Digest can share the download;\n" ++
+  "                      otherwise the first URL supplies the archive. --peek uses the first URL.\n" ++
   "    --accounts DIR    where the store goes (default: accounts)\n" ++
   "    --workers N       processes filing accounts, and shards in the store (default 16)\n" ++
   "    --expect HASH     the snapshot hash to insist on (default: the one in the archive's name)\n" ++
@@ -71,79 +74,6 @@ def fail (message : String) : IO Unit := do
 
 -- ------------------------------------------------------------------- sources
 
-/-- A response's status, length and redirect target, and the start of its body; and the transfer coding the body
-is sent in ("" if none: the bytes are the file's). -/
-structure Response where
-  fd : UInt64
-  status : Nat
-  length : UInt64
-  location : String
-  body : ByteArray
-  coding : String
-  deriving Inhabited
-
-def noResponse : Response := ⟨0, 0, 0, "", ByteArray.empty, ""⟩
-
-/-- The value of header `name` (lower case) in the header block `head`, or "". (HTTP allows spaces and tabs
-around a value, which are not part of it.) -/
-def headerValue (head : ByteArray) (name : String) : String := Id.run do
-  let mut lower := ByteArray.emptyWithCapacity head.size
-  for c in head do
-    lower := lower.push (if c >= 65 && c <= 90 then c + 32 else c)
-  let key := s!"\r\n{name}:".toUTF8
-  let at_ := RunBlock.findAt lower key 0
-  if at_ == lower.size then
-    return ""
-  let mut start := at_ + key.size
-  for h : k in [start:head.size] do
-    if head[k]'h.upper != 32 && head[k]'h.upper != 9 then
-      break
-    start := k + 1
-  -- (the value ends at the line's end, and before the spaces and tabs that end it)
-  let mut stop := start
-  for h : k in [start:head.size] do
-    let c := head[k]'h.upper
-    if c == 13 then
-      break
-    if c != 32 && c != 9 then
-      stop := k + 1
-  return String.fromUTF8! (head.extract start stop)
-
-/-- Sends a request (`GET`, or `HEAD` for the headers alone) and reads the response headers. `from_` asks for the body from that byte on. -/
-def httpOpen (method : String) (ip : UInt32) (port : UInt16) (path : String) (from_ timeoutMs : UInt64) : IO Response := do
-  let fd ← Sys.tcpSocket
-  Sys.setTimeout fd 20 timeoutMs
-  Sys.setTimeout fd 21 timeoutMs
-  if Sys.isErr (← Sys.connect fd ip port) then
-    Sys.close fd
-    return noResponse
-  let range := if from_ == 0 then "" else s!"Range: bytes={from_}-\r\n"
-  let request := s!"{method} {path} HTTP/1.1\r\nHost: {Ip.toString ip}:{port}\r\nAccept: */*\r\nConnection: close\r\n{range}\r\n"
-  if !(← Sys.sendAll fd request.toUTF8) then
-    Sys.close fd
-    return noResponse
-  let mut head := ByteArray.emptyWithCapacity 65536
-  let stop := "\r\n\r\n".toUTF8
-  let mut at_ := 0
-  repeat
-    let chunk ← Sys.read fd 16384
-    if chunk.size == 0 then
-      Sys.close fd
-      return noResponse
-    head := head ++ chunk
-    at_ := RunBlock.findAt head stop 0
-    if at_ != head.size || head.size > 60000 then
-      break
-  if h : at_ ≠ head.size ∧ 12 ≤ head.size then
-    -- "HTTP/1.1 200 OK"
-    let status := ((head[9]'(by omega)).toNat - 48) * 100 + ((head[10]'(by omega)).toNat - 48) * 10 + ((head[11]'(by omega)).toNat - 48)
-    let headers := head.extract 0 (at_ + 2)
-    return ⟨fd, status, RunBlock.number (headerValue headers "content-length"), headerValue headers "location", head.extract (at_ + 4) head.size,
-      headerValue headers "transfer-encoding"⟩
-  else
-    Sys.close fd
-    return noResponse
-
 /-- The downloader expects the archive bytes as stored, on the initial response and each restart. -/
 def codingError (host path coding : String) : String :=
   s!"{host} sends {path} with Transfer-Encoding: {coding}, which this client does not undo"
@@ -165,6 +95,8 @@ structure Source where
   /-- after reconnecting to a server that starts the file over: bytes still to drop -/
   discard : UInt64
   error : String
+  plan : Option SnapshotRanges.Plan := none
+  stream : Option SnapshotRanges.Stream := none
   deriving Inhabited
 
 /-- The next bytes of the archive; none when it has ended (or `error` is set).
@@ -174,6 +106,14 @@ honour a request for the rest of a file; a validator's does not and sends
 the file from its start, so then what was already received is read again
 and dropped. -/
 def Source.next (s0 : Source) : IO (Source × ByteArray) := do
+  match s0.plan with
+  | some plan =>
+    let stream ← match s0.stream with
+      | some running => pure running
+      | none => SnapshotRanges.openStream plan
+    let (next, bytes) ← stream.next
+    return ({ s0 with stream := some next, received := s0.received + bytes.size.toUInt64, error := next.error }, bytes)
+  | none => pure ()
   let mut s := s0
   repeat
     let mut chunk := s.early
@@ -399,6 +339,20 @@ def probe (sources : Array (UInt32 × UInt16 × String)) : IO (Array Probe) := d
   Sys.unmap page 4096
   return probes
 
+/-- Quote a discovered URL for the copyable command, keeping ordinary archive URLs readable. -/
+def shellUrl (url : String) : String := Id.run do
+  let mut quote := false
+  let mut word := ByteArray.empty
+  for c in url.toUTF8 do
+    if !((48 <= c && c <= 57) || (65 <= c && c <= 90) || (97 <= c && c <= 122) ||
+        c == 45 || c == 46 || c == 47 || c == 58 || c == 95) then
+      quote := true
+    if c == 39 then
+      word := word ++ "'\\''".toUTF8
+    else
+      word := word.push c
+  return if quote then "'" ++ String.fromUTF8! word ++ "'" else url
+
 /-- `leansol snapshot --find`: which full snapshots validators announce, with the newest incremental snapshot on
 each, and who serves them. With `base`, only the full snapshot of that slot (to find an incremental for a store
 loaded from it). Sources at addresses that are not public are asked only with `allowPrivate`. -/
@@ -551,16 +505,17 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
     -- Of two or more that serve it, the fastest first: the load takes the first. (Not with --base: that is
     -- asked while a full snapshot loads, whose download a probe would slow, for an incremental snapshot.)
     let mut fastest : Array String := #[]
+    let mut rankedUrls := ""
     if base == 0 && servers.size > 1 then
       let probes ← probe servers
       -- each that serves it: where, what is said of it, what it sent
-      let mut offers : Array (String × String × Probe) := #[]
+      let mut offers : Array (String × String × String × Probe) := #[]
       let mut k := 0
       for server in servers do
-        let (ip, port, _) := server
+        let (ip, port, path) := server
         let sent : Probe := if h : k < probes.size then probes[k] else ⟨0, 0, 0⟩
         let line := if h : k < servingNotes.size then servingNotes[k] else ""
-        offers := offers.push (s!"{Ip.toString ip}:{port}", line, sent)
+        offers := offers.push (s!"{Ip.toString ip}:{port}", path, line, sent)
         k := k + 1
       -- the fastest first (of equal speeds, and of those that sent nothing, the one asked first)
       let mut rest := offers
@@ -570,16 +525,18 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
         let mut fastestRate : UInt64 := 0
         let mut i := 0
         for offer in rest do
-          let (_, _, sent) := offer
+          let (_, _, _, sent) := offer
           if i == 0 || sent.rate > fastestRate then
             fastestAt := i
             fastestRate := sent.rate
           i := i + 1
-        let mut others : Array (String × String × Probe) := #[]
+        let mut others : Array (String × String × String × Probe) := #[]
         i := 0
         for offer in rest do
           if i == fastestAt then
-            let (at_, line, p) := offer
+            let (at_, path, line, p) := offer
+            let url := s!"http://{at_}{path}"
+            rankedUrls := rankedUrls ++ s!" --url {shellUrl url}"
             let what := if p.bytes != 0 then s!"{size p.bytes} in {Fmt.tenths (p.us / 100000)} s, {size p.rate}/s"
               else if p.status == 0 then s!"no answer in {probeMs / 1000} s"
               else if p.status != 200 then s!"answers {p.status}"
@@ -590,6 +547,8 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
             others := others.push offer
           i := i + 1
         rest := others
+    if rankedUrls != "" then
+      IO.println s!"    to load from the ranked sources:\n      leansol snapshot{rankedUrls}"
     -- (the n-th line of one that serves it is that of the n-th fastest, when they were read from)
     let mut n := 0
     for entry in notes do
@@ -845,7 +804,7 @@ def failLoad (updating : Bool) (dir load : String) (logLengths : Array UInt64) (
 -- What the unpacker reports, in the 4096 bytes of the shared page after the workers':
 --   +0 bytes of the archive read   +8 bytes unpacked   +16 reconnections   +24 finished
 --   +32 why it stopped early: 0 = it did not, 1 = the archive is not valid Zstandard, 2 = the source failed
---   +40 the length of the reason   +64 the reason, up to 4000 bytes
+--   +40 the length of the reason   +48 compressed range digest verified   +64 the reason, up to 4000 bytes
 
 /-- Writes `text` (up to 4000 bytes of it) at `at_`, its length at `at_ - 24`. -/
 def putReason (at_ : UInt64) (text : String) : IO Unit := do
@@ -887,12 +846,17 @@ def unpack (s0 : Source) (out page : UInt64) : IO Unit := do
     if bytes.size != 0 then
       if !(← Sys.writeFully out bytes) then
         break
+  match src.stream with
+  | some stream => stream.close
+  | none => pure ()
   Mem.store64 page src.received
   Mem.store64 (page + 8) d.total.toUInt64
   Mem.store64 (page + 16) src.reconnects
   if d.error == "" && src.error != "" then
     putReason (page + 64) src.error
     Mem.store64 (page + 32) 2
+  if src.plan.isSome && src.error == "" && src.received == src.total then
+    Mem.store64 (page + 48) 1
   Mem.store64 (page + 24) 1
 
 -- -------------------------------------------------------------------- report
@@ -927,11 +891,27 @@ def progress (tty : Bool) (line : String) : IO Unit := do
 /-- The largest a file of the archive other than an account file can be. -/
 def smallFile : Nat := 0x100000000
 
+/-- The endpoint of an explicit HTTP snapshot URL. Fragments stay on the client. -/
+def urlEndpoint (url generic : String) : IO SnapshotRanges.Endpoint := do
+  let u := url.toUTF8
+  if u.size < 8 || !(Wire.eqAt u 0 "http://".toUTF8 0 7) then
+    fail "--url must start with http://"
+  let slash := RunBlock.findAt u "/".toUTF8 7
+  let hostPort := String.fromUTF8! (u.extract 7 slash)
+  -- (a fragment, #..., is the client's alone: it is not part of what is asked of the server)
+  let fragment := RunBlock.findAt u "#".toUTF8 slash
+  let path := if slash == u.size then generic else String.fromUTF8! (u.extract slash fragment)
+  let (ip, port) := RunBlock.parseAddr hostPort
+  if ip == 0 || port == 0 then
+    fail s!"'{hostPort}' is not an address and port (a numeric address is needed)"
+  return (ip, port, path)
+
 def main : IO Unit := do
   let args ← RunProgram.args
   let mut file := ""
   let mut from_ := ""
   let mut url := ""
+  let mut mirrors : Array String := #[]
   let mut dir := "accounts"
   let mut workers := 16
   let mut expect := ""
@@ -975,7 +955,12 @@ def main : IO Unit := do
       else if a == "--from" then
         from_ := v
       else if a == "--url" then
-        url := v
+        if url == "" then
+          url := v
+        else
+          if mirrors.size >= 3 then
+            fail "give at most four full snapshot URLs"
+          mirrors := mirrors.push v
       else if a == "--incremental-file" then
         incrFile := v
       else if a == "--incremental-url" then
@@ -1014,7 +999,7 @@ def main : IO Unit := do
     fail "--workers must be between 1 and 64"
     return
   -- ---- open the source
-  let mut src : Source := ⟨false, 0, 0, 0, "", 0, 0, ByteArray.empty, 0, 0, 0, ""⟩
+  let mut src : Source := ⟨false, 0xFFFFFFFF, 0, 0, "", 0, 0, ByteArray.empty, 0, 0, 0, "", none, none⟩
   let mut name := ""
   if file != "" then
     let fd ← Sys.openFile file 0
@@ -1023,42 +1008,48 @@ def main : IO Unit := do
     src := { src with fd := fd, total := ← Sys.fileSize fd }
     name := baseName file
   else
-    let mut hostPort := from_
-    let mut path := generic
-    if url != "" then
-      let u := url.toUTF8
-      if u.size < 8 || !(Wire.eqAt u 0 "http://".toUTF8 0 7) then
-        fail "--url must start with http://"
-      let slash := RunBlock.findAt u "/".toUTF8 7
-      hostPort := String.fromUTF8! (u.extract 7 slash)
-      -- (a fragment, #..., is the client's alone: it is not part of what is asked of the server)
-      let fragment := RunBlock.findAt u "#".toUTF8 slash
-      path := if slash == u.size then generic else String.fromUTF8! (u.extract slash fragment)
-    let (ip, port) := RunBlock.parseAddr hostPort
-    if ip == 0 || port == 0 then
-      fail s!"'{hostPort}' is not an address and port (a numeric address is needed)"
-    let mut r ← httpOpen "GET" ip port path 0 30000
-    -- a validator answers the generic name with the name of its newest snapshot
-    let mut hops := 0
-    while redirected r.status && hops < 3 do
-      Sys.close r.fd
-      -- (a path from the root, as Agave's RPC sends; one relative to the path asked for; or a URL of this server)
-      let to := redirectPath ip port path r.location
-      if to == "" then
-        let why := locationError r.location
-        if why != "" then
-          fail s!"{hostPort}: {why}"
-        fail s!"{hostPort} redirects to another host ({r.location}); pass that with --url if it is wanted"
-      path := to
-      r ← httpOpen "GET" ip port path 0 30000
-      hops := hops + 1
-    if r.status != 200 then
-      fail (if r.status == 0 then s!"{hostPort} does not answer" else s!"{hostPort} answers {r.status} for {path}")
-    -- (Agave's RPC sends the archive as it is, its length said; the bytes of one sent in chunks, or otherwise
-    -- encoded, are not the archive's, and would reach Zstandard with the chunks' lengths among them)
-    if r.coding != "" then
-      fail (codingError hostPort path r.coding)
-    src := { src with http := true, fd := r.fd, ip := ip, port := port, path := path, total := r.length, early := r.body }
+    let mut primary : SnapshotRanges.Endpoint := (0, 0, generic)
+    if url == "" then
+      let (ip, port) := RunBlock.parseAddr from_
+      if ip == 0 || port == 0 then
+        fail s!"'{from_}' is not an address and port (a numeric address is needed)"
+      primary := (ip, port, generic)
+    else
+      primary ← urlEndpoint url generic
+    let (ip, port, initialPath) := primary
+    let hostPort := s!"{Ip.toString ip}:{port}"
+    let mut path := initialPath
+    let mut sources := #[primary]
+    for mirror in mirrors do
+      let endpoint ← urlEndpoint mirror generic
+      sources := sources.push endpoint
+    let plan ← if sources.size > 1 && !peek then SnapshotRanges.select sources else pure none
+    match plan with
+    | some ranges =>
+      src := { src with http := true, ip := ip, port := port, path := path, total := ranges.total, plan := plan }
+    | none =>
+      let mut r ← httpOpen "GET" ip port path 0 30000
+      -- a validator answers the generic name with the name of its newest snapshot
+      let mut hops := 0
+      while redirected r.status && hops < 3 do
+        Sys.close r.fd
+        -- (a path from the root, as Agave's RPC sends; one relative to the path asked for; or a URL of this server)
+        let to := redirectPath ip port path r.location
+        if to == "" then
+          let why := locationError r.location
+          if why != "" then
+            fail s!"{hostPort}: {why}"
+          fail s!"{hostPort} redirects to another host ({r.location}); pass that with --url if it is wanted"
+        path := to
+        r ← httpOpen "GET" ip port path 0 30000
+        hops := hops + 1
+      if r.status != 200 then
+        fail (if r.status == 0 then s!"{hostPort} does not answer" else s!"{hostPort} answers {r.status} for {path}")
+      -- (Agave's RPC sends the archive as it is, its length said; the bytes of one sent in chunks, or otherwise
+      -- encoded, are not the archive's, and would reach Zstandard with the chunks' lengths among them)
+      if r.coding != "" then
+        fail (codingError hostPort path r.coding)
+      src := { src with http := true, fd := r.fd, ip := ip, port := port, path := path, total := r.length, early := r.body }
     name := archiveName path
   let (fullNamedSlot, fullNamedHash) := Snapshot.nameParts name
   let (namedBase, incrNamedSlot, incrNamedHash) := Snapshot.incrementalParts name
@@ -1090,7 +1081,10 @@ def main : IO Unit := do
       announced := if slotOnly == 0 then s!"no validator in gossip announces this incremental snapshot as its newest (node at {nodes})"
         else if same == slotOnly then s!"{same} validators in gossip announce this incremental snapshot as their newest, slot and hash"
         else s!"{same} validators in gossip announce this incremental snapshot; {slotOnly - same} ANNOUNCE ANOTHER HASH FOR THE SAME SLOTS"
-  IO.println s!"snapshot     {name}{if src.total != 0 then s!" · {size src.total}" else ""}{if src.http then s!" · from {Ip.toString src.ip}:{src.port}" else ""}"
+  let origin := match src.plan with
+    | some ranges => s!" · from {ranges.sources.size} matching range sources"
+    | none => if src.http then s!" · from {Ip.toString src.ip}:{src.port}" else ""
+  IO.println s!"snapshot     {name}{if src.total != 0 then s!" · {size src.total}" else ""}{origin}"
   if announced != "" then
     IO.println s!"announced    {announced}"
   -- ---- the store and the processes that fill it
@@ -1412,13 +1406,30 @@ def main : IO Unit := do
       progress tty s!"read {size received}{share} · {size (received * 1000 / max ms 1)}/s · unpacked {size unpacked} · {Fmt.thousands routed} accounts from {Fmt.thousands files} files"
   if tty then
     let _ ← Sys.write 2 "\r".toUTF8
+  -- A tar can end before the compressed archive. Finish authenticating its trailing bytes
+  -- before the store is published, even if the last tar entry was already processed.
+  if finished && src.plan.isSome && error == "" then
+    if oneProcess then
+      repeat
+        let (nextSrc, chunk) ← src.next
+        src := nextSrc
+        if chunk.size == 0 then
+          break
+    else
+      repeat
+        let rest ← Sys.read fromUnpacker 1048576
+        if rest.size == 0 then
+          break
+  match src.stream with
+  | some stream => stream.close
+  | none => pure ()
   if !oneProcess then
     -- an unpacker still writing finds nobody reading, and stops
     Sys.close fromUnpacker
     -- Why its output ended, if the tar had not: what the unpacker saw, which the load in one process sees
     -- at the same place. (When the tar has ended, what comes after it is not looked at, there as here.)
     -- The error goes the way of every other below: through failLoad, which puts an update back.
-    if error == "" && !finished then
+    if error == "" && (!finished || src.plan.isSome) then
       let why ← Mem.load64 (unpacking + 32)
       if why == 1 then
         error := s!"not a valid Zstandard stream: {← getReason (unpacking + 64)}"
@@ -1426,6 +1437,12 @@ def main : IO Unit := do
         error ← getReason (unpacking + 64)
   if error == "" && src.error != "" then
     error := src.error
+  if error == "" && src.plan.isSome then
+    let verified ← if oneProcess then pure (src.received == src.total) else do
+      let done_ ← Mem.load64 (unpacking + 48)
+      pure (done_ == 1)
+    if !verified then
+      error := "the compressed snapshot ended before its digest was verified"
   -- (--peek too: it stops at the manifest, so an archive that ended first ended early; it said "manifest
   -- read" and exited 0, on no manifest)
   if error == "" && !finished then

@@ -288,18 +288,27 @@ cmd_snapshot() {
   start_node --duration 14400
   sleep 180
   "$BIN" snapshot --find --nodes "$METRICS" | tee "$RUN/snapshot-find.txt"
-  url=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4; exit}' "$RUN/snapshot-find.txt")
-  if [ -z "$url" ]; then
+  local -a urls full_args
+  # Collect the individual offers for the first served snapshot, already ordered fastest first.
+  mapfile -t urls < <(awk '
+    $1 == "slot" && found {exit}
+    NF == 4 && $1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4; found = 1}
+  ' "$RUN/snapshot-find.txt")
+  if [ "${#urls[@]}" -eq 0 ]; then
     stop_one node
     echo "step2: no validator serves a snapshot just now (see $RUN/snapshot-find.txt); try again later"
     exit 1
   fi
+  url=${urls[0]}
+  full_args=()
+  local source
+  for source in "${urls[@]}"; do full_args+=(--url "$source"); done
   base=$(basename "$url" | cut -d- -f2)
   say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)"
   # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
   watch_incremental "$base" &
   local watcher=$!
-  "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" 2>&1 | tee "$RUN/snapshot-load.txt"
+  "$BIN" snapshot "${full_args[@]}" --accounts "$STATE" --workers 16 --nodes "$METRICS" 2>&1 | tee "$RUN/snapshot-load.txt"
   rc=${PIPESTATUS[0]}
   # (its curl too, if a copy is under way)
   pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null

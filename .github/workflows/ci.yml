@@ -109,6 +109,8 @@ jobs:
         run: tests/snapshot_redirect.sh
       - name: of two sources of a snapshot, the faster is listed first, and the load takes it
         run: tests/snapshot_source.sh
+      - name: a full snapshot streams from verified HTTP ranges and retries on another source
+        run: python3 tests/snapshot_ranges.py
       - name: of two hashes announced for one slot, --find lists both, each with the source that serves it
         run: tests/snapshot_find.sh
       - name: an update that cannot cut a shard's log back does not say the store is back as it was

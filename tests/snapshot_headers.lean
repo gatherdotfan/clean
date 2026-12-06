@@ -24,3 +24,4 @@ def main : IO Unit := do
   showHeader "x-inner"
   showHeader "x-empty"
   showHeader "transfer-encoding"
+  IO.println (RunSnapshot.shellUrl "http://127.0.0.1:8080/snapshots(v2)/peer's/archive")
