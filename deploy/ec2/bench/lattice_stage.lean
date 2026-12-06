@@ -3,13 +3,15 @@ import Parallel
 /-! What the executor spends on the way to and from the lattice hash of the accounts a block changed, without
 the hashing itself.
 
-    lattice_stage ACCOUNTS ROUNDS
+    lattice_stage ACCOUNTS ROUNDS [copied]
 
 Makes ACCOUNTS changed accounts of mainnet-like sizes, and nine workers' rings as `replay` makes them (eight
 that run transactions and the one that hashes aside). Then, ROUNDS times (timed with the time stamp counter):
 
-  aside  as `RunReplay.Aside.send` does after each transaction (here four accounts at a time): each account's
-         `LtHash.accountInput`, the message (`Parallel.hashMessage`), pushed to the last worker's ring
+  aside  as `RunReplay.Aside.send` does after each transaction (here four accounts at a time): the accounts'
+         `LtHash.accountInput`s written straight into the last worker's ring (`Parallel.sendHashInputs`); with
+         `copied`, as it did before: each account's input made, then the message (`Parallel.hashMessage`),
+         then the message pushed
   moved  as `RunReplay.latticeMoved` does at the end of the block: every account's `LtHash.accountInput`, then
          `Parallel.hashAll` across the nine rings, its answers taken back
 
@@ -79,6 +81,7 @@ def sumOf (outs : ByteArray) (n : Nat) : ByteArray := Id.run do
 def main : IO Unit := do
   let count := (← Sys.arg 1).toNat!
   let rounds := (← Sys.arg 2).toNat!
+  let copied := (← Sys.arg 3) == "copied"
   let accounts : Array Sbpf.Account := Id.run do
     let mut a : Array Sbpf.Account := Array.emptyWithCapacity count
     for i in [0:count] do
@@ -120,13 +123,18 @@ def main : IO Unit := do
         batch := batch.push accounts[j]!
       k := k + 4
       -- (from here as `Aside.send`)
-      let mut inputs : Array ByteArray := Array.emptyWithCapacity batch.size
-      for x in batch do
-        inputs := inputs.push (LtHash.accountInput x.lamports x.data x.executable x.owner x.key)
-      let message := Parallel.hashMessage inputs 0 inputs.size
       if h : 0 < pool.size then
-        if message.size.toUInt64 + 64 < Parallel.messageMost then
-          let _ ← pool[pool.size - 1].ask.push 0 message
+        let mut sent := false
+        if copied then
+          let mut inputs : Array ByteArray := Array.emptyWithCapacity batch.size
+          for x in batch do
+            inputs := inputs.push (LtHash.accountInput x.lamports x.data x.executable x.owner x.key)
+          let message := Parallel.hashMessage inputs 0 inputs.size
+          if message.size.toUInt64 + 64 < Parallel.messageMost then
+            sent ← pool[pool.size - 1].ask.push 0 message
+        else
+          sent ← Parallel.sendHashInputs pool[pool.size - 1].ask batch
+        if sent then
           -- (taken out at once, as the worker would: not the executor's time, so taken back off)
           let t1 ← Mem.rdtsc
           match ← pool[pool.size - 1].ask.pop with
@@ -158,4 +166,4 @@ def main : IO Unit := do
       movedNs := movedNs.push (t5 - t4)
   -- (time stamp counter ticks per µs)
   let perUs := ((← Mem.rdtsc) - c0) * 1000 / ((← nowNs) - n0)
-  IO.println s!"accounts={count} data_bytes={bytes} rounds={rounds} aside_us={median asideNs / perUs} moved_us={median movedNs / perUs} aside_ticks={median asideNs} moved_ticks={median movedNs} aside_message_bytes={asideBytes / (rounds + 1)} sum_ok={ok}"
+  IO.println s!"{if copied then "copied " else ""}accounts={count} data_bytes={bytes} rounds={rounds} aside_us={median asideNs / perUs} moved_us={median movedNs / perUs} aside_ticks={median asideNs} moved_ticks={median movedNs} aside_message_bytes={asideBytes / (rounds + 1)} sum_ok={ok}"

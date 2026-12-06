@@ -1,0 +1,4 @@
+sendHashInputs, one account at a time and all together: 14 the same, 0 not
+sendHashMessage, every range: 71 the same, 20 too large for a slot either way, 0 not
+into a ring of four slots, five sent: 4 went one way, 4 the other; drops counted 21 and 21
+what went is the same: 4 of 4
