@@ -35,7 +35,7 @@ def compareAll (c s : UInt64) (part : Array ByteArray) : Nat := Id.run do
   let mut bad := if f.size != 2048 * part.size || x.size != f.size || y.size != f.size || z.size != f.size || z2.size != f.size then 1000000 else 0
   let mut k := 0
   for b in part do
-    let r := (Blake3.rootNodeBy b 0).bytes 2048
+    let r := (Blake3.rootNodeBy b false).bytes 2048
     if !(Fast.sameAt f (2048 * k) r 0 2048) || !(Fast.sameAt x (2048 * k) r 0 2048)
         || !(Fast.sameAt y (2048 * k) r 0 2048) || !(Fast.sameAt z (2048 * k) r 0 2048)
         || !(Fast.sameAt z2 (2048 * k) r 0 2048) then
