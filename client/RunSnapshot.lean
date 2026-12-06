@@ -381,9 +381,10 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
   IO.println s!"{announcing} validators announce a full snapshot in gossip: {seen.size} different ones. The chain is at slot {tip}."
   let which := if base != 0 then s!"The one of slot {base}, if" else "Those that"
   IO.println s!"{which} some validator offers over HTTP, newest first, each with the newest incremental snapshot on it:\n"
-  -- newest first, among those with a source
+  -- newest first, among those with a source (of two hashes announced for one slot, each is listed: which of
+  -- them is the chain's is not for gossip to say)
   let mut shown := 0
-  let mut last : UInt64 := 0xFFFFFFFFFFFFFFFF
+  let mut listed : Array Nat := #[]
   while shown < 6 do
     let mut best := seen.size
     let mut bestSlot : UInt64 := 0
@@ -391,13 +392,17 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
     for h : i in [0:seen.size] do
       let entry := seen[i]'h.upper
       let (slot, _) := Snapshot.nameParts s!"snapshot-{entry.name}.tar.zst"
-      if entry.sources != "" && slot < last && slot >= bestSlot && (base == 0 || slot == base) then
+      let mut taken := false
+      for j in listed do
+        if j == i then
+          taken := true
+      if entry.sources != "" && !taken && (best == seen.size || slot > bestSlot) && (base == 0 || slot == base) then
         best := i
         bestSlot := slot
         e := entry
     if best >= seen.size then
       break
-    last := bestSlot
+    listed := listed.push best
     shown := shown + 1
     let (_, hash) := Snapshot.nameParts s!"snapshot-{e.name}.tar.zst"
     IO.println s!"slot {bestSlot} ({Fmt.slotsAgo tip bestSlot}) · hash {hash} · announced by {e.count} validators"
