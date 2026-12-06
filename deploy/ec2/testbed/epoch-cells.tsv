@@ -1,0 +1,33 @@
+# The epoch 1107 cells of the offline test bed: run 4's turn (slot 478,224,000) and its payout, replayed from a
+# checkpoint a few slots before it (deploy/ec2/testbed/epoch-cells.py; README.md beside this file).
+#
+# One factor at a time around the control, as testbed.py's sweep: the control is #278's worker control
+# (--workers 7); each other cell adds one option to it (or to the cell it names in `on`). Every cell starts from
+# a fresh copy of the checkpoint, with the page cache dropped (cold: the turn reads ~1.35 million stake accounts
+# from the store, as a node does at the boundary), under per-process accounting (replay-cpu.py: CPU and VmHWM
+# of every process, the reward workers included).
+#
+# Columns, tab-separated:
+#   name     the cell's name (results: epoch.tsv, cell-NNNN-NAME-rR/)
+#   kind     replay: `leansol replay --resume --count N --timing` over the boundary and the whole payout;
+#            turn: the turn alone (deploy/ec2/bench/epoch_turn.lean) on state-pre's store, the process first
+#            holding BALLAST_MB of memory written to, so that its fork copies page tables of that size;
+#            memory: `leansol replay --timing` from state-pre over every saved block of run 4 (~88,000, hours),
+#            memory sampled every 30 s into memory-NAME.tsv in the cell's directory; these run last
+#   rounds   how many times it runs; rounds interleave (control, rw8, rw16, control, rw8, rw16, ...)
+#   needs    the option the binary must list in `replay --help` (or the bench argument), else SKIP; - for none
+#   args     replay and memory: the options; turn: BALLAST_MB WORKERS
+#   what     what it measures
+#
+# name	kind	rounds	needs	args	what
+control	replay	2	-	--workers 7	the control: the turn in replay's own process (32 reading ahead); P1's payout (on main since c19): new bank, lattice hash, hashed at the end per payout block
+rw8	replay	2	--reward-workers	--workers 7 --reward-workers 8	G1 (#285): the turn in 8 processes (fork tree, pipe barriers); `started in` is the fork cost at the replay's real resident set
+rw16	replay	2	--reward-workers	--workers 7 --reward-workers 16	G1 (#285): the turn in 16 processes
+deltas	replay	1	--lattice-deltas	--workers 7 --lattice-deltas	F1 (#273) + P2 (#290): each payout block's changes go to the workers, whose deltas move the lattice hash; per payout block: lattice hash, hashed at the end, new bank, the payout's changes sent and counted here
+deltas-check	replay	1	--lattice-deltas-check	--workers 7 --lattice-deltas --lattice-deltas-check	F1 + P2 checked: every block's lattice hash also worked out here and compared (a difference stops the replay, and the cell fails)
+fork-0	turn	1	WORKERS	0 16	the turn in 16 processes from a process holding nothing more: fork cost at the store's own resident set
+fork-3584	turn	1	WORKERS	3584 16	fork cost at 3.5 GB resident (mainnet's node at epoch 1107)
+fork-13312	turn	1	WORKERS	13312 16	fork cost at 13 GB resident (run 4's executor: 13,449 MB its own)
+turn-3584	turn	1	-	3584 0	the turn in one process at 3.5 GB: the bench's reference for the three above (turn.bin must be the same file in all four)
+memory-off	memory	1	-	--workers 7	memory over the whole run 4 range, deltas off: main's RSS and VmHWM, the sum over every leansol process (RSS, PSS), the account cache's size, every 30 s; growth per hour and per 1,000 blocks (run 4's main grew ~1.8 GB/h)
+memory-deltas	memory	1	--lattice-deltas	--workers 7 --lattice-deltas	the same with --lattice-deltas: whether main still keeps each account's 2 KB lattice contribution (2,869 vs 525 MB of cache for the same accounts on the scale store)
