@@ -19,7 +19,7 @@ def next (x : UInt64) : UInt64 :=
 
 def main : IO Unit := do
   let world : World := ⟨Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Held.empty 1024,
-    Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+    Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let mut rng : UInt64 := 0x9E3779B97F4A7C15
   let mut agree := 0
   let mut cases := 0
