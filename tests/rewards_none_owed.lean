@@ -44,7 +44,7 @@ def main : IO Unit := do
   let mut owingFrom := starts
   say "turn at height 99" w owing owingFrom
   for height in [100:103] do
-    let (paid, _, o, f) ← payShare w machine owing owingFrom height.toUInt64 5
+    let (paid, _, _, o, f) ← payShare w machine owing owingFrom height.toUInt64 5
     for a in paid do
       w := w.keep a true
     owing := o
@@ -56,7 +56,7 @@ def main : IO Unit := do
   owingFrom := #[0, 1, 2]
   say "two blocks" v owing owingFrom
   for height in [200:203] do
-    let (paid, _, o, f) ← payShare v machine owing owingFrom height.toUInt64 5
+    let (paid, _, _, o, f) ← payShare v machine owing owingFrom height.toUInt64 5
     for a in paid do
       v := v.keep a true
     owing := o

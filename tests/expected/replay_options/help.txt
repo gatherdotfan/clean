@@ -42,6 +42,9 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  it, those called there least lately are forgotten, and read and verified again when next called.
                  Approximate: a program counts as its program data account's size; the memory it holds
                  registered is about 1.2 to 4 times that
+  --reward-workers N  at an epoch's first block, work out the stake rewards in N processes, each a share of
+                 the stake accounts (default 0: in this one, with 32 more reading the accounts ahead; at
+                 most 64). The same rewards either way
   --lines        print one line per transaction: its outcome, fee, compute units and balances
   --follow       without --live: after a block whose hash differs (which is still said), continue from the
                  block's own hash. Not with --live, which never builds on a block whose hash differs

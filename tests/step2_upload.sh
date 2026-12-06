@@ -2,11 +2,16 @@
 set -eu
 . "$(dirname "$0")/step2_fixture.sh"
 export STUB_LOG="$tmp/writes" S3_LOG="$tmp/s3-upload.log" DEST='s3://fixture/run'
-mkdir -p "$DATA/state-pre" "$DATA/state-partial.part" "$DATA/state" "$DATA/step2/blocks"
+mkdir -p "$DATA/state-pre" "$DATA/state-partial.part" "$DATA/state/live" "$DATA/state/replay/programs" "$DATA/step2/blocks"
 printf aaa > "$DATA/state-pre/ok"
 printf bbbbb > "$DATA/state-pre/failed"
 printf ccccccc > "$DATA/step2/blocks/a block"
 printf ddddddddddd > "$DATA/state/state.json"
+printf rewards > "$DATA/state/live/rewards.bin"
+printf stakes > "$DATA/state/live/stakes-1100.bin"
+printf bank > "$DATA/state/live/bank.bin"
+printf cache > "$DATA/state/replay/programs/a program"
+printf stale > "$DATA/state/bank.bin"
 printf x > "$DATA/state/private"
 printf y > "$DATA/state-partial.part/unfinished"
 cat > "$tmp/bin/aws" <<'STUB'
@@ -43,8 +48,8 @@ with open(os.environ['STUB_LOG'], 'a') as log:
                 print(f'upload: {os.path.relpath(f)} to {dest}')
 sys.exit(int(failed))
 STUB
-(cd "$DATA" && sha256sum 'step2/blocks/a block' state*/[!w]* > "$tmp/before")
-for FAIL_ONE in failed '' upload.log; do
+(cd "$DATA" && find state state-pre state-partial.part 'step2/blocks' -type f -exec sha256sum {} +) > "$tmp/before"
+for FAIL_ONE in failed '' bank.bin upload.log; do
   export FAIL_ONE
   : > "$STUB_LOG"
   rm -f "$S3_LOG"
@@ -78,6 +83,16 @@ for FAIL_ONE in failed '' upload.log; do
   grep -F '7 s3://fixture/run/step2/blocks/a block' "$STUB_LOG" >/dev/null
   grep -F '3 s3://fixture/run/state-pre/ok' "$STUB_LOG" >/dev/null
   grep -F '11 s3://fixture/run/state-final/state.json' "$STUB_LOG" >/dev/null
+  # Include nested paths, and keep both the snapshot root and stale flat sidecars out.
+  {
+    if [ "$FAIL_ONE" != bank.bin ]; then echo "$DEST/state-final/live/bank.bin"; fi
+    echo "$DEST/state-final/live/rewards.bin"
+    echo "$DEST/state-final/live/stakes-1100.bin"
+    echo "$DEST/state-final/replay/programs/a program"
+    echo "$DEST/state-final/state.json"
+  } > "$tmp/expected"
+  cut -d' ' -f2- "$STUB_LOG" | grep -F "$DEST/state-final/" | LC_ALL=C sort > "$tmp/actual"
+  diff -u "$tmp/expected" "$tmp/actual"
   if grep -Eq 'unfinished|private' "$STUB_LOG"; then echo 'uploaded an excluded file'; exit 1; fi
   bytes=$(awk '{sum += $1} END {print sum + 0}' "$STUB_LOG")
   grep -F "$bytes bytes sent" "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }

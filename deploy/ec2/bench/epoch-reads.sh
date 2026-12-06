@@ -11,7 +11,9 @@
 # directory, on the disk to be measured (the store is made there). Defaults: 300,000 stake accounts over 646
 # validators, 4,000 bytes between them, 5 rounds (A B A B ...: cold, then warm). From the environment: CPUS
 # (default 1-3) that the runs are held to, DEVICE (e.g. nvme0n1: its reads a second, wait and queue are noted,
-# by iostat), BALLAST (MB of memory the process holds first, default 0). Dropping the page cache needs
+# by iostat), BALLAST (MB of memory the process holds first, default 0), A_WORKERS and B_WORKERS (processes that
+# work out each build's turn, as `replay --reward-workers`; default 0: the turn's own process, with 32 reading ahead;
+# each build's own epoch_turn.lean, which takes it from this branch on). Dropping the page cache needs
 # `sudo -n` (each cold run says if it could not). Run it with no network, e.g. on the dev box:
 #   ~/off.sh sh -c 'cd ~/w/b && DEVICE=nvme0n1 sh deploy/ec2/bench/epoch-reads.sh ~/w/a ~/w/b ~/scratch/reads'
 #
@@ -20,13 +22,14 @@
 set -u
 A=$1 B=$2 W=$3
 S=${4:-300000} SPREAD=${5:-4000} ROUNDS=${6:-5}
-CPUS=${CPUS:-1-3} DEVICE=${DEVICE:-} BALLAST=${BALLAST:-0}
+CPUS=${CPUS:-1-3} DEVICE=${DEVICE:-} BALLAST=${BALLAST:-0} A_WORKERS=${A_WORKERS:-0} B_WORKERS=${B_WORKERS:-0}
 mkdir -p "$W/runs" || exit 1
 SUM=$W/summary.txt
 : > "$SUM"
 say() { echo "$*" | tee -a "$SUM"; }
 end() { say "$*"; say EPOCH-READS-END; exit 1; }
 BENCH=$(cd "$B" && pwd)/deploy/ec2/bench
+BENCH_A=$(cd "$A" && pwd)/deploy/ec2/bench
 
 # ---- the tools: the ledger tool (B's), and the turn by each build
 if [ ! -x "$W/ledger" ]; then
@@ -34,8 +37,8 @@ if [ ! -x "$W/ledger" ]; then
     || end "the ledger tool does not build: $(tail -3 "$W/ledger.build.log")"
 fi
 for t in A B; do
-  tree=$A; [ $t = B ] && tree=$B
-  (cd "$tree" && taskset -c "$CPUS" build/leanc -I rt -I lib -I client -o "$W/turn-$t" "$BENCH/epoch_turn.lean") > "$W/turn-$t.build.log" 2>&1 \
+  tree=$A bench=$BENCH_A; [ $t = B ] && tree=$B bench=$BENCH
+  (cd "$tree" && taskset -c "$CPUS" build/leanc -I rt -I lib -I client -o "$W/turn-$t" "$bench/epoch_turn.lean") > "$W/turn-$t.build.log" 2>&1 \
     || end "epoch_turn does not build against $tree: $(tail -3 "$W/turn-$t.build.log")"
 done
 # ---- the store: snapshot-444's, and the stake accounts
@@ -57,13 +60,15 @@ run() {  # run NAME BUILD cold|warm
     sudo -n sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches' 2>/dev/null || dropped=" (the page cache could NOT be dropped)"
   fi
   [ -n "$DEVICE" ] && { iostat -x -y -d "$DEVICE" 1 > "$out.iostat" 2>&1 & ip=$!; }
-  taskset -c "$CPUS" "$W/turn-$build" "$W/store" "$out.d" turn "$BALLAST" > "$out.out" 2>&1
+  workers=$A_WORKERS; [ "$build" = B ] && workers=$B_WORKERS
+  taskset -c "$CPUS" "$W/turn-$build" "$W/store" "$out.d" turn "$BALLAST" "$workers" > "$out.out" 2>&1
   code=$?
   [ -n "$DEVICE" ] && kill "$ip"
   disk=""
   [ -n "$DEVICE" ] && disk=$(awk -v d="$DEVICE" '$1 == d { if ($2 > 100) { n++; r += $2; aw += $6; q += $(NF-1) } }
     END { if (n) printf "; disk: %.0f reads/s, r_await %.2f ms, queue %.1f (%d s)", r/n, aw/n, q/n, n }' "$out.iostat")
   say "$name: exit $code, $(sed -n 's/^turn: epoch [0-9]*: //p' "$out.out")$disk$dropped"
+  grep '^timing: ' "$out.out" | sed 's/^/    /' | tee -a "$SUM"
 }
 r=1
 while [ "$r" -le "$ROUNDS" ]; do
