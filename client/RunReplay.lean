@@ -1536,7 +1536,8 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
     if why == "" then
       return out
     IO.println s!"slot {slot}: epoch {epoch}: its stake rewards could not be worked out in {workers} processes ({why}): worked out here instead"
-  let started ← Sys.monoMs
+  -- (the clock is read only with `timing`: `Sys.nowUs` exists as machine code only, not to the official interpreter)
+  let started ← if timing then Sys.monoMs else pure 0
   let ended := epoch - 1
   let oldHistory ← world.get Sbpf.stakeHistorySysvar
   -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
@@ -1563,7 +1564,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
         validators := validators.push (← world.get d.voter)
       stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
   stopReading reading
-  let doneA ← Sys.monoMs
+  let doneA ← if timing then Sys.monoMs else pure 0
   -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
   -- the stake delegated to each validator in the epoch that ended, and in the new one
   let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
@@ -1575,7 +1576,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
       let (e, _, _) := Epoch.status s.delegation epoch history
       before := before.set v (before[v] + s.effective)
       after := after.set v (after[v] + e)
-  let doneB ← Sys.monoMs
+  let doneB ← if timing then Sys.monoMs else pure 0
   -- ---- the validators admitted to the epoch after this one, and every stake account's reward, and what its
   -- validator keeps of it
   let (admitted, isAdmitted, terms) := admission machine manifest ended epoch validators after
@@ -1592,7 +1593,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
         rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (s.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
         stakeRewards := stakeRewards + r.staker
         kept := kept.set v (kept[v] + r.commission)
-  let doneC ← Sys.monoMs
+  let doneC ← if timing then Sys.monoMs else pure 0
   let out ← turnClose world machine manifest epoch supply height blockhash perBlock oldHistory history validators before after kept
     admitted rows ByteArray.empty stakeRewards stakes.size
   if timing then
