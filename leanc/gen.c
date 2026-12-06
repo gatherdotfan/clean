@@ -1514,15 +1514,36 @@ static void gen_op(Expr *e) {
     return;
   }
   case OP_FE25519: {
-    // A new field element (tag 0, five words), then the routine: rdi = it, rsi and rdx = the operands
-    // (borrowed); it gives rdi back in rax.
+    // The result goes into the first operand this owns that nothing else holds (the routine reads all of
+    // its operands before it writes), or else into a new field element (tag 0, five words); then the routine:
+    // rdi = the result, rsi and rdx = the operands. It gives rdi back in rax. The operands it owns are let go
+    // of after it, all but the one that became the result. (A variable that is still used after this is read
+    // as it is, without a reference taken and given back: it cannot be the result.)
     op_modes(e, modes);
+    for (int i = 0; i < n; i++)
+      if (e->args[i]->kind == E_LOCAL && !e->args[i]->move) modes[i] = 'b';
     gen_operands(e->args, n, modes, temps); // [rsp + 8i]
+    int unique[2], nunique = 0;
+    for (int i = 0; i < n; i++)
+      if (modes[i] == 'o') {
+        mov_rm(RAX, RSP, 8 * i);
+        cmp_mem_imm8(RAX, 0, 1);
+        unique[nunique++] = jcc8(CC_E);
+      }
     gen_alloc_obj(5, 0);
+    for (int i = 0; i < nunique; i++) patch8(unique[i]);
     mov_rr(RDI, RAX);
     mov_rm(RSI, RSP, 0);
     if (n == 2) mov_rm(RDX, RSP, 8);
     call(fe_routine((int)e->num2));
+    for (int i = 0; i < n; i++)
+      if (modes[i] == 'o') {
+        mov_rm(RCX, RSP, 8 * i);
+        alu_rr(ALU_CMP, RCX, RAX);
+        int same = jcc8(CC_E);
+        release(RCX, e->args[i]->type, true);
+        patch8(same);
+      }
     release_temps(e->args, n, temps);
     alu_ri(ALU_ADD, RSP, 8 * n);
     return;
