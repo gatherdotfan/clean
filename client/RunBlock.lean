@@ -131,23 +131,39 @@ def findAt (b needle : ByteArray) (from_ : Nat) : Nat := Id.run do
         return i
   return b.size
 
-/-- The text after `"name": ` at or after `from_`, up to the next quote, comma or newline. -/
+private def jsonSpace (c : UInt8) : Bool :=
+  c == 32 || c == 9 || c == 10 || c == 13
+
+private def skipJsonSpace (b : ByteArray) (start : Nat) : Nat := Id.run do
+  for h : i in [start:b.size] do
+    if !jsonSpace (b[i]'h.upper) then return i
+  return b.size
+
+/-- The text of a scalar field at or after `from_`, without its surrounding quotes or whitespace. -/
 def jsonField (b : ByteArray) (name : String) (from_ : Nat) : String := Id.run do
-  let key := s!"\"{name}\": ".toUTF8
-  let at_ := findAt b key from_
-  if at_ == b.size then
-    return ""
-  let mut start := at_ + key.size
-  if h : start < b.size then
-    if b[start] == 34 then
-      start := start + 1
-  let mut stop := start
-  for h : k in [start:b.size] do
-    let c := b[k]'h.upper
-    if c == 34 || c == 44 || c == 10 || c == 125 then
-      break
-    stop := k + 1
-  return String.fromUTF8! (b.extract start stop)
+  let key := s!"\"{name}\"".toUTF8
+  let mut at_ := findAt b key from_
+  while at_ < b.size do
+    let sep := skipJsonSpace b (at_ + key.size)
+    if h : sep < b.size then
+      if b[sep] == 58 then
+        let value := skipJsonSpace b (sep + 1)
+        if hv : value < b.size then
+          let quoted := b[value] == 34
+          let start := if quoted then value + 1 else value
+          let mut stop := start
+          let mut escaped := false
+          for hk : k in [start:b.size] do
+            let c := b[k]'hk.upper
+            if quoted then
+              if !escaped && c == 34 then break
+              escaped := !escaped && c == 92
+            else if jsonSpace c || c == 44 || c == 125 || c == 93 then break
+            stop := k + 1
+          return String.fromUTF8! (b.extract start stop)
+        return ""
+    at_ := findAt b key (at_ + key.size)
+  return ""
 
 def number (s : String) : UInt64 :=
   match RunProgram.number s with
