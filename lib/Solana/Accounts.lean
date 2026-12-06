@@ -162,6 +162,16 @@ def recExecutable (r : ByteArray) : Bool := recFlags r &&& 1 == 1
 /-- Bytes of a record after its 88-byte header: the rent epoch if present, and the data as stored. -/
 def recRest (r : ByteArray) : Nat := (if recFlags r &&& 2 != 0 then 8 else 0) + (Wire.u32 r 84).toNat
 def recRentEpoch (r : ByteArray) : UInt64 := if recFlags r &&& 2 != 0 then Wire.u64 r headerSize else noRent
+/-- The most data an account can have (10 MiB, the chain's limit): the store holds no longer one. -/
+def maxData : Nat := 10485760
+
+/-- Whether the lengths in a record's header (`head`, at least `headerSize` bytes) are any the store writes: the data
+as stored no longer than the data (`recordFrom` stores it as it is where counting its zeros would not make it
+shorter), and the data at most `maxData`; so that what follows the header (`recRest`) is at most `maxData` + 8. A
+damaged header can say up to 4 GB, which no read may ask for. -/
+def recLengthsHold (head : ByteArray) : Bool :=
+  (Wire.u32 head 84).toNat <= recDataLen head && recDataLen head <= maxData
+
 /-- The account's data. Shorter than `recDataLen` only if the record is damaged. -/
 def recData (r : ByteArray) : ByteArray :=
   let body := headerSize + (if recFlags r &&& 2 != 0 then 8 else 0)
@@ -236,10 +246,18 @@ def bytesAt (s : Shard) (pending : ByteArray) (loc : UInt64) (len : Nat) : IO By
     return if o < pending.size then pending.extract o (o + len) else ByteArray.empty
   Sys.readAt s.fd loc len
 
-/-- The whole record at `loc`; empty if the log cannot be read (`fault` says why). -/
+/-- Whether the record at `loc` whose header is `head` can be read: lengths the store writes (`recLengthsHold`), and
+an end within the log (`flushed` bytes on disk, `pending` after them). A record that cannot is not read at all: its
+length, from the disk, is not to be trusted with an allocation. -/
+def holds (s : Shard) (pending : ByteArray) (loc : UInt64) (head : ByteArray) : Bool :=
+  let size := s.flushed + pending.size.toUInt64
+  recLengthsHold head && loc <= size && (headerSize + recRest head).toUInt64 <= size - loc
+
+/-- The whole record at `loc`; empty if the log cannot be read, or the record is not one the store writes or does not
+fit in the log (`holds`; `fault` says why). -/
 def recordAt (s : Shard) (pending : ByteArray) (loc : UInt64) : IO ByteArray := do
   let head ← s.bytesAt pending loc headerSize
-  if head.size < headerSize then
+  if head.size < headerSize || !(s.holds pending loc head) then
     return ByteArray.empty
   let rest := recRest head
   if rest == 0 then
@@ -298,7 +316,7 @@ def find (s : Shard) (pending : ByteArray) (key : ByteArray) : IO (UInt64 × UIn
       if first.size < 32 then
         return (0, loc, ByteArray.empty)
       if Wire.eqAt first 0 key 0 32 then
-        if first.size < headerSize then
+        if first.size < headerSize || !(s.holds pending loc first) then
           return (entry, loc, ByteArray.empty)
         let rest := recRest first
         if headerSize + rest <= first.size then
@@ -316,6 +334,10 @@ an empty record), for a message: the log's file, and where reading the record st
 it reads the record again. -/
 def fault (s : Shard) (pending : ByteArray) (loc : UInt64) : IO String := do
   let head ← s.bytesAt pending loc headerSize
+  if head.size == headerSize && !(recLengthsHold head) then
+    return s!"{← Sys.fdPath s.fd}: the record at offset {loc} that its index points to cannot be read (its header says {recDataLen head} bytes of data, {Wire.u32 head 84} of them stored: no record the store writes says that)"
+  if head.size == headerSize && !(s.holds pending loc head) then
+    return s!"{← Sys.fdPath s.fd}: the record at offset {loc} that its index points to cannot be read (its header says it is {headerSize + recRest head} bytes long, which runs past the log's end at {s.flushed + pending.size.toUInt64})"
   let tail ← if head.size == headerSize then s.bytesAt pending (loc + headerSize.toUInt64) (recRest head) else pure ByteArray.empty
   let stop := loc + head.size.toUInt64 + tail.size.toUInt64
   let whole := head.size == headerSize && tail.size == recRest head
@@ -427,7 +449,10 @@ def reopen (dir : String) (id : Nat) (seed length : UInt64) (filling : Bool) : I
   let mut loc : UInt64 := 0
   while loc < length && !s.failed do
     let head ← Sys.readAt fd loc headerSize
-    let (entry, found) ← if head.size == headerSize then s.locate ByteArray.empty head 0 else pure (0, none_)
+    -- (a header whose lengths the store does not write, or whose record runs past `length`, is damage: what follows
+    -- it cannot be found)
+    let whole := head.size == headerSize && recLengthsHold head && (headerSize + recRest head).toUInt64 <= length - loc
+    let (entry, found) ← if whole then s.locate ByteArray.empty head 0 else pure (0, none_)
     if entry == 0 then
       s := { s with failed := true }
     else

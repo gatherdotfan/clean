@@ -1,0 +1,8 @@
+account 0: read whole (188 bytes), by recordAt, find and fromStoreOr
+account 1: cannot be read, by recordAt, find or fromStoreOr; fault says its header's lengths are none the store writes
+account 2: cannot be read, by recordAt, find or fromStoreOr; fault says its header's lengths are none the store writes
+account 3: cannot be read, by recordAt, find or fromStoreOr; fault says it would run past the log's end
+account 4: read whole (388 bytes), by recordAt, find and fromStoreOr
+memory: the most it held grew by less than 64 MB
+a read that must have account 1: the run stops (exit 1)
+the damaged log opened again: refused
