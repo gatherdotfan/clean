@@ -25,7 +25,7 @@ fi
 index=0
 # Tests that use raw syscalls only exist as machine code: the official
 # interpreter has no implementation of the leanc_* intrinsics.
-NATIVE_ONLY="ipc net_out panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals follow_stakes_retry free_space read_file fetch_deadline follow_repair fetch_asking clocks inplace_tracker inplace_links worker_exit spool_unwritable store_read_error save_unreadable_log spool_writers"
+NATIVE_ONLY="ipc net_out repair_responder panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals follow_stakes_retry free_space read_file fetch_deadline follow_repair fetch_asking clocks inplace_tracker inplace_links worker_exit spool_unwritable store_read_error save_unreadable_log spool_writers"
 # Code in which leanc must prove every runtime check away (the compile fails otherwise).
 PROVEN="--proven Voter. --proven VoteGuard. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
 mkdir -p build/tests
