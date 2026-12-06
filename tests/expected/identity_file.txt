@@ -6,3 +6,5 @@ the first kept: true; no temporary file left: true
 unreadable: told apart from missing: true
 with a link where the temporary file goes: made true, the link's target written: false
 and the file is the new key: true
+new marker published intact: true
+the other pending marker is intact: true

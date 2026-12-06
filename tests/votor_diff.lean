@@ -11,7 +11,8 @@ the step (`=`): the votes it cast and the root it took. This test plays the even
 compares, step by step, the votes it casts and the roots it takes with Agave's. Where they differ, the
 scenario is listed with the first step that differs and played no further (what follows depends on the
 votes cast). A difference is a bug unless it is one of the departures the README names; on these
-scenarios there is none. -/
+scenarios there is none. In the random run, `end N` gives the generator's step count for the
+scenario and `expect N` gives the number of scenarios requested by the caller. -/
 
 open Voter
 
@@ -141,15 +142,36 @@ def main : IO Unit := do
   let mut seen := 0
   let mut event : Array String := #[]
   let mut off := false
+  let mut stepsAtStart := 0
+  let mut comparedScenarios := 0
+  let mut completed := 0
   for w in lines do
-    if w[0]! == "S" then
+    if w[0]! == "expect" then
+      let requested := (num w 1).toNat
+      if completed != requested || t.scenarios != requested then
+        IO.println s!"incomplete voting trace: completed {completed} of {requested} requested scenarios"
+        IO.Process.exit 1
+    else if w[0]! == "S" then
+      stepsAtStart := t.steps
+      event := #[]
       t := { t with scenarios := t.scenarios + 1 }
       name := joined (after w 1)
       off := false
       seen := 0
+    else if w[0]! == "end" then
+      let count := t.steps - stepsAtStart
+      if completed + 1 != t.scenarios || (!off && (count == 0 || count != (num w 1).toNat)) then
+        IO.println s!"incomplete voting scenario {name}: steps compared {count}, expected {w[1]!}"
+        IO.Process.exit 1
+      completed := completed + 1
     else if off then
       continue
     else if w[0]! == "=" then
+      if t.scenarios == 0 || event.isEmpty then
+        IO.println "incomplete voting trace: comparison without an event"
+        IO.Process.exit 1
+      if t.steps == stepsAtStart then
+        comparedScenarios := comparedScenarios + 1
       let mut ours : Array UInt64 := #[]
       let mut roots := 0
       for k in [seen:st.acts.size] do
@@ -167,12 +189,16 @@ def main : IO Unit := do
       else
         t := { t with differing := t.differing.push s!"{name}: at \"{joined event}\" Agave [{texts agave}], Voter [{texts ours}]" }
         off := true
+      event := #[]
     else
       if w[0]! != "+W" then
         event := w
       if w[0]! == "T" || w[0]! == "start" then
         now := num w 1
       st := play st now w
+  if comparedScenarios == 0 || comparedScenarios != t.scenarios then
+    IO.println s!"incomplete voting trace: scenarios with comparisons {comparedScenarios} of {t.scenarios}"
+    IO.Process.exit 1
   IO.println s!"scenarios: {t.scenarios}"
   IO.println s!"steps compared: {t.steps}"
   IO.println s!"votes the same: {t.votes}, roots the same: {t.roots}"

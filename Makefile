@@ -135,10 +135,12 @@ votor-diff: $(LEANC)
 	cargo build --release --quiet --manifest-path tests/votor-diff/Cargo.toml --target-dir $(VD)/target
 	$(VD)/target/release/votor-diff fixture > $(VD)/fixture.txt
 	cmp $(VD)/fixture.txt tests/votor/agave.txt
-	$(VD)/target/release/votor-diff random 100001 $(VOTOR_DIFF_COUNT) 100 > $(VD)/trace.txt
+	$(VD)/target/release/votor-diff random 100001 $(VOTOR_DIFF_COUNT) 100 --counts > $(VD)/trace.txt
+	@echo "expect $(VOTOR_DIFF_COUNT)" >> $(VD)/trace.txt
 	sed 's|"tests/votor/agave.txt"|"$(VD)/trace.txt"|' tests/votor_diff.lean > $(VD)/votor_diff_all.lean
 	$(LEANC) --proven Voter. -I rt -I lib -o $(VD)/votor_diff_all $(VD)/votor_diff_all.lean
-	$(VD)/votor_diff_all | tee $(VD)/report.txt
+	$(VD)/votor_diff_all > $(VD)/report.txt || { cat $(VD)/report.txt; exit 1; }
+	@cat $(VD)/report.txt
 	@grep -q '^scenarios that differ: 0$$' $(VD)/report.txt && echo "Agave's votor and Voter cast the same votes on every scenario"
 
 # Optional: the execution model against the fixtures Agave and Firedancer share
@@ -153,7 +155,8 @@ build/image: $(LEANC) $(LEAN_SRC) conformance/Image.lean
 	$(LEANC) -v --whole $(PROVEN) $(INCLUDE) -o $@ conformance/Image.lean
 
 conformance: build/conformance
-	find $(VECTORS)/instr/fixtures -name '*.fix' | sort > build/conformance-list.txt
+	find "$(VECTORS)/instr/fixtures" -name '*.fix' > build/conformance-list.txt
+	sort -o build/conformance-list.txt build/conformance-list.txt
 	build/conformance build/conformance-list.txt $(FEATURES)
 
 # Optional: have the official Lean toolchain type-check every Lean file here

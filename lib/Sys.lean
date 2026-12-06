@@ -161,11 +161,11 @@ def readFile (path : String) (max : Nat) : IO ByteArray := do
   return data
 
 /-- Puts `data` at `path` only if nothing is there, never replacing what is: the bytes go to a new
-`path.tmp` (opened with O_EXCL and O_NOFOLLOW, so with `mode` and not through a link; one left over
-from an earlier attempt is removed first), are synced to the disk, and are then linked in at `path`,
+`path.PID.tmp` private to this process (opened with O_EXCL and O_NOFOLLOW, so with `mode` and not
+through a link). They are synced to disk and then linked in at `path`,
 which fails if a file has appeared there meanwhile. False if anything fails, with `path` untouched. -/
 def createFileNew (path : String) (data : ByteArray) (mode : UInt64) : IO Bool := do
-  let tmp := (path ++ ".tmp").toUTF8.push 0
+  let tmp := s!"{path}.{← syscall 39 0 0 0 0 0 0}.tmp".toUTF8.push 0
   let tp := Unsafe.addr tmp + 24
   let _ ← syscall 87 tp 0 0 0 0 0
   -- O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
@@ -974,9 +974,13 @@ of the disk's): what was written then cannot be counted on, even if it reads bac
 def sync (fd : UInt64) : IO Bool := do
   return !(isErr (← syscall 74 fd 0 0 0 0 0))
 
+/-- Cuts a file to `length` bytes; false if the kernel refuses. -/
+def cutTo (fd length : UInt64) : IO Bool := do
+  return !(isErr (← syscall 77 fd length 0 0 0 0))
+
 /-- Cuts a file to `length` bytes. -/
 def truncate (fd length : UInt64) : IO Unit := do
-  let _ ← syscall 77 fd length 0 0 0 0
+  let _ ← cutTo fd length
   pure ()
 
 /-- The unit statfs counts blocks in: the fragment size `f_frsize`, or `f_bsize` where the filesystem
