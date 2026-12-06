@@ -704,10 +704,58 @@ static void release_temps(Expr **args, int n, bool *temps) {
     }
 }
 
-static void gen_alloc_obj(int nfields, int tag) {
-  push_imm((u32)(16 + 8 * nfields));
+// ------------------------------------------------------------- allocation
+//
+// rt/Rt.lean's allocator keeps a free list for each 16-byte class up to 1 KiB, its head at
+// FREE_LISTS + 8 * class (`Rt.freeLists + (sz >>> 1)` for `sz` rounded up to 16), each free block's first word
+// the next. Taking a block from a list that has one, and giving one back, is what `Rt.alloc` and `Rt.free` do
+// first; for a size known here it is emitted in place (six instructions, not a call), and the call is left for
+// the rest: an empty list, a larger block, a size known only when the code runs.
+#define FREE_LISTS (BSS_BASE + 0x100) // `Rt.freeLists`
+#define SMALL_MOST 1024u              // the largest request with a 16-byte class
+
+static u64 free_list(u32 size) { return FREE_LISTS + (((u64)size + 15) >> 4 << 3); }
+
+// rax <- a block of `size` bytes (a constant), as `Rt.alloc size` gives it. Clobbers rcx and rdx.
+static void alloc_const(u32 size) {
+  if (size > SMALL_MOST) {
+    push_imm(size);
+    call(rt_label("Rt.alloc"));
+    pop_r(RCX);
+    return;
+  }
+  mov_ri(RDX, free_list(size));
+  mov_rm(RAX, RDX, 0);
+  test_rr(RAX, RAX);
+  int empty = jcc8(CC_E);
+  mov_rm(RCX, RAX, 0);
+  mov_mr(RDX, 0, RCX);
+  int done = jmp8();
+  patch8(empty);
+  push_imm(size);
   call(rt_label("Rt.alloc"));
   pop_r(RCX);
+  patch8(done);
+}
+
+// Gives back the block at `reg` (not rcx or rdx), of `size` bytes (a constant), as `Rt.free` does. Clobbers
+// rcx and rdx; a large block goes through the call, which clobbers everything.
+static void free_const(int reg, u32 size) {
+  if (size > SMALL_MOST) {
+    push_imm(size);
+    push_r(reg);
+    call(rt_label("Rt.free"));
+    alu_ri(ALU_ADD, RSP, 16);
+    return;
+  }
+  mov_ri(RDX, free_list(size));
+  mov_rm(RCX, RDX, 0);
+  mov_mr(reg, 0, RCX);
+  mov_mr(RDX, 0, reg);
+}
+
+static void gen_alloc_obj(int nfields, int tag) {
+  alloc_const((u32)(16 + 8 * nfields));
   store_imm(RAX, 0, 1);
   store_imm(RAX, 8, (u32)tag);
 }
@@ -1438,10 +1486,7 @@ static void gen_match(Expr *e) {
             mov_rm(RCX, RAX, 16 + 8 * k);
             store_var(p->sub[k]->var, RCX);
           }
-        push_imm((u32)(16 + 8 * p->nsub));
-        push_r(RAX);
-        call(rt_label("Rt.free"));
-        alu_ri(ALU_ADD, RSP, 16);
+        free_const(RAX, (u32)(16 + 8 * p->nsub));
         store_imm(RBP, disp(root), 0);
         jmp(bound);
         place(shared);
@@ -1845,9 +1890,23 @@ static void gen_drop(Type *t) {
     mov_rm(RCX, RAX, 16); // capacity
     if (t->kind == K_ARRAY) shift_ri(1, 4, RCX, 3);
     alu_ri(ALU_ADD, RCX, 24);
+    // (a small one back to the head of its class's list, as `Rt.free` would put it)
+    alu_ri(ALU_CMP, RCX, SMALL_MOST);
+    int large = jcc8(CC_A);
+    alu_ri(ALU_ADD, RCX, 15);
+    shift_ri(1, 5, RCX, 4);
+    shift_ri(1, 4, RCX, 3);
+    mov_ri(RDX, FREE_LISTS);
+    alu_rr(ALU_ADD, RDX, RCX);
+    mov_rm(RCX, RDX, 0);
+    mov_mr(RAX, 0, RCX);
+    mov_mr(RDX, 0, RAX);
+    int done = jmp8();
+    patch8(large);
     push_r(RCX);
     push_r(RAX);
     call(free_fn);
+    patch8(done);
   } else {
     int nc = ty_nctors(t);
     int done = new_label();
@@ -1867,10 +1926,8 @@ static void gen_drop(Type *t) {
         mov_rm(RAX, RAX, 16 + 8 * i);
         release(RAX, ft, false);
       }
-      push_imm((u32)(16 + 8 * nf));
       mov_rm(RAX, RBP, 16);
-      push_r(RAX);
-      call(free_fn);
+      free_const(RAX, (u32)(16 + 8 * nf));
       jmp(done);
       place(next);
     }
