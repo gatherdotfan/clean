@@ -21,11 +21,12 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
-      - name: compare both transaction parsers on the native fixture suite
+      - name: compare transaction and vote-state parsers on the native fixture suite
         run: |
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           python3 tests/tx_reference/prepare.py "$work"
+          python3 tests/vote_reference/prepare.py "$work"
           cd "$work"
           sh tests/run.sh
       - name: step-2 run review summarizes the recorded logs
