@@ -14,6 +14,7 @@ At the end it prints the median wall time of each workload.
 import json
 import os
 import resource
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -33,21 +34,31 @@ WORKLOADS = [
      " --accounts {W}/snap-{rep}-w16 --workers 16", "= the hash the snapshot is named after", "{W}/snap-{rep}-w16"),
     ("snapshot_w1", "build/leansol snapshot --file " + SNAP +
      " --accounts {W}/snap-{rep}-w1 --workers 1", "= the hash the snapshot is named after", "{W}/snap-{rep}-w1"),
-    ("account_lookup_x10", "for i in 1 2 3 4 5 6 7 8 9 10; do build/leansol account "
-     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA --accounts {W}/acct; done", "lamports     1141440", None),
+    ("account_lookup_x10", "build/leansol account "
+     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA --accounts {W}/acct", "lamports     1141440", None),
     ("tx_example", "sh examples/transaction.sh", "fee          5,120 lamports", None),
     ("amm_example", "sh examples/amm.sh", "4,690 of 200,000", None),
 ]
 
 
-def run_one(cmd):
+def run_one(cmd, expect, calls):
+    outputs = []
+    rc = 0
+    ok = True
     r0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     t0 = time.perf_counter()
-    p = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for _ in range(calls):
+        p = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = p.stdout.decode(errors="replace")
+        outputs.append(output)
+        if p.returncode:
+            rc = p.returncode
+        if p.returncode or expect not in output:
+            ok = False
     t1 = time.perf_counter()
     r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
     return (t1 - t0, r1.ru_utime - r0.ru_utime, r1.ru_stime - r0.ru_stime, r1.ru_maxrss,
-            p.returncode, p.stdout.decode(errors="replace"))
+            rc, "".join(outputs), ok)
 
 
 def main():
@@ -56,16 +67,18 @@ def main():
     # The account lookups need a store: load the test snapshot into one first (not timed).
     acct = os.path.join(work, "acct")
     if not os.path.isdir(acct):
-        subprocess.run(f"build/leansol snapshot --file {SNAP} --accounts {acct} --workers 4",
-                       shell=True, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["build/leansol", "snapshot", "--file", SNAP, "--accounts", acct, "--workers", "4"],
+                       check=True, stdout=subprocess.DEVNULL)
+    all_ok = True
     walls = {}
     with open(out, "a") as f:
         for name, tmpl, expect, store in WORKLOADS:
+            calls = 10 if name == "account_lookup_x10" else 1
             for rep in range(reps):
                 if store:
                     shutil.rmtree(store.format(W=work, rep=rep), ignore_errors=True)
-                wall, user, sys_, rss, rc, so = run_one(tmpl.format(W=work, rep=rep))
-                ok = rc == 0 and expect in so
+                wall, user, sys_, rss, rc, so, ok = run_one(tmpl.format(W=shlex.quote(work), rep=rep), expect, calls)
+                all_ok = all_ok and ok
                 f.write(json.dumps(dict(name=name, rep=rep, wall=wall, user=user, sys=sys_,
                                         maxrss_kib=rss, rc=rc, ok=ok, tail=so[-400:])) + "\n")
                 f.flush()
@@ -79,6 +92,8 @@ def main():
         print(f"  {name:20s} " + (f"{statistics.median(w):8.3f}s  ({len(w)}/{reps} ok)" if w
                                     else f"   none ok (0/{reps})"))
 
+    return 0 if all_ok else 1
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
