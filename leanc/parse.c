@@ -507,8 +507,17 @@ static Node *parse_primary(P *p) {
           n->a = parse_expr(p, 0);
           expect_kw(p, "with");
         }
+        // Official Lean parses the fields with `sepByIndent` (Lean/Parser/Term.lean, `structInst`): the position
+        // is saved where the first field starts (`withPosition`), and each field must start at a column at or
+        // right of it (`checkColGe`, columns in code points as the lexer counts them).
+        Token *first = peek(p);
         while (!is_sym(p, "}")) {
           Token *ft = peek(p);
+          if (ft->col < first->col)
+            fatal_at(p->file, ft->line, ft->col,
+                     "this field starts at column %d, left of the first field's (column %d, line %d): official Lean "
+                     "requires every field of a structure instance to start at or right of the first field's column",
+                     ft->col, first->col, first->line);
           Node *f = mk(p, N_FIELDINIT, ft);
           f->name = expect_ident(p);
           if (accept_sym(p, ":=")) {
