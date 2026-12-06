@@ -1,0 +1,5 @@
+mainnet block 474319150: 183 transactions, the longest run waiting one on another 28: all 48 runs as one after another
+one chain: 40 transactions, the longest run waiting one on another 40: all 48 runs as one after another
+busy accounts: 300 transactions, the longest run waiting one on another 26: all 48 runs as one after another
+reads and writes: 200 transactions, the longest run waiting one on another 29: all 48 runs as one after another
+address tables written: 150 transactions, the longest run waiting one on another 23: all 48 runs as one after another

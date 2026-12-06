@@ -1037,4 +1037,131 @@ def offer (chained0 : Array (Array Nat)) (waiting : Array Nat) (deps : Array (Ar
         chained := chained.set f (insertSorted chained[f] v) hc
   return chained
 
+-- ------------------------------------------------------------------------- whom to send to next
+
+/-! How the executor picks what to send next, and where (`choose`), by a policy (`leansol replay --dispatch N`, the
+sum of these bits; 0, the default, is how it always picked):
+- `queueReady`: a transaction free to go may also wait in a worker's ring behind what it has in hand, when no
+  worker is empty: to the one with the fewest in hand. A worker then has its next transaction there when it sends
+  an answer, instead of waiting for the executor to take the answer in and send it one;
+- `byChain`: those free to go go longest chain first (`chainLengths`: the most transactions that wait one on
+  another from it), not first in the block first;
+- `deeper`: a worker may have `deepDepth` transactions in hand, not `depth`, so that a longer run of transactions
+  that wait one on another may follow on it (`follows`); its rings have `deepSlots` slots.
+None of them changes what a transaction is run on: only when and where it runs. -/
+
+def queueReady : Nat := 1
+def byChain : Nat := 2
+def deeper : Nat := 4
+
+/-- The most transactions a worker has in hand with `deeper`, and the slots of its rings then (one more, for the
+block's message). -/
+def deepDepth : Nat := 7
+def deepSlots : UInt64 := 8
+
+/-- The most transactions a worker has in hand, by policy. -/
+def depthOf (policy : Nat) : Nat := if policy &&& deeper != 0 then deepDepth else depth
+
+/-- The slots of a worker's rings, by policy. -/
+def slotsOf (policy : Nat) : UInt64 := if policy &&& deeper != 0 then deepSlots else 4
+
+/-- For each transaction, the most transactions in a run of them that wait one on another starting from it, itself
+counted (`unlocks`, as `order` gives it: each frees only later ones). -/
+def chainLengths (unlocks : Array (Array Nat)) : Array Nat := Id.run do
+  let n := unlocks.size
+  let mut lengths : Array Nat := Array.replicate n 1
+  for k in [0:n] do
+    let i := n - 1 - k
+    let mut most := 0
+    for j in (if h : i < unlocks.size then unlocks[i] else Array.emptyWithCapacity 0) do
+      let l := if h : j < lengths.size then lengths[j] else 0
+      if l > most then
+        most := l
+    if h : i < lengths.size then
+      lengths := lengths.set i (most.toUInt64 + 1).toNat h
+  return lengths
+
+/-- The longest of `chainLengths` (0 for none). -/
+def longestChain (lengths : Array Nat) : Nat := Id.run do
+  let mut most := 0
+  for l in lengths do
+    if l > most then
+      most := l
+  return most
+
+/-- `xs` (in order: the longest `rank` first, then the first in the block) with `x` put in its place; with no
+`rank`, `insertSorted`. -/
+def insertRanked (xs : Array Nat) (x : Nat) (rank : Array Nat) : Array Nat := Id.run do
+  if rank.size == 0 then
+    return insertSorted xs x
+  let rx := if h : x < rank.size then rank[x] else 0
+  let mut out : Array Nat := Array.emptyWithCapacity (xs.size + 1)
+  let mut placed := false
+  for y in xs do
+    let ry := if h : y < rank.size then rank[y] else 0
+    if !placed && (rx > ry || (rx == ry && x < y)) then
+      out := out.push x
+      placed := true
+    out := out.push y
+  if !placed then
+    out := out.push x
+  return out
+
+/-- `xs` in the order `insertRanked` keeps. -/
+def ranked (xs : Array Nat) (rank : Array Nat) : Array Nat := Id.run do
+  if rank.size == 0 then
+    return xs
+  let mut out : Array Nat := Array.emptyWithCapacity xs.size
+  for x in xs do
+    out := insertRanked out x rank
+  return out
+
+/-- The first of `list` not sent yet (`onWorker`), and the list without it and those before it. -/
+def firstIdle (list0 : Array Nat) (onWorker : Array Nat) : Nat × Array Nat := Id.run do
+  let mut list := list0
+  while list.size != 0 do
+    let x := if hl : 0 < list.size then list[0] else 0
+    list := removeAt list 0
+    if (if ho : x < onWorker.size then onWorker[x] else 0) == idle then
+      return (x, list)
+  return (idle, list)
+
+/-- What to send next under `policy`, looking at the workers from `from_` on (of the first `workers`, with
+`inHand` transactions in hand each): to the first that has fewer than its most in hand, one that may follow what
+it has (`chained`), or, if it has none in hand, the first free to go (`ready`); with `queueReady`, if no worker
+took one, the first free to go to the worker with the fewest in hand, if one has room. Returns the worker and the
+transaction (`idle`, `idle` for none), and `chained` and `ready` without those passed over, already sent. -/
+def choose (policy from_ workers : Nat) (inHand : Array Nat) (chained0 : Array (Array Nat)) (ready0 : Array Nat)
+    (onWorker : Array Nat) : Nat × Nat × Array (Array Nat) × Array Nat := Id.run do
+  let most := depthOf policy
+  let mut chained := chained0
+  let mut ready := ready0
+  for wi in [from_:workers] do
+    let held := if h : wi < inHand.size then inHand[wi] else most
+    if held < most then
+      let (u, list) := firstIdle (if hc : wi < chained.size then chained[wi] else Array.emptyWithCapacity 0) onWorker
+      if hc : wi < chained.size then
+        chained := chained.set wi list hc
+      if u != idle then
+        return (wi, u, chained, ready)
+      if held == 0 then
+        let (v, rest) := firstIdle ready onWorker
+        ready := rest
+        if v != idle then
+          return (wi, v, chained, ready)
+  if policy &&& queueReady != 0 && ready.size != 0 then
+    let mut best := idle
+    let mut fewest := most
+    for wi in [0:workers] do
+      let held := if h : wi < inHand.size then inHand[wi] else most
+      if held < fewest then
+        best := wi
+        fewest := held
+    if best != idle then
+      let (v, rest) := firstIdle ready onWorker
+      ready := rest
+      if v != idle then
+        return (best, v, chained, ready)
+  return (idle, idle, chained, ready)
+
 end Parallel
