@@ -456,10 +456,44 @@ cmd_watch() {
   done
 }
 
+# The executor's checkpoint advances beyond state.json's original snapshot.
+# Periodic saves omit their hash from replay.log; bank.bin records it atomically.
+saved_state() {
+  local bank="$STATE/live/bank.bin" saved
+  if [ -e "$bank" ]; then
+    python3 - "$bank" <<'PY'
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open('rb') as f:
+    data = f.read(16385)
+size = {b'LSBANK01': 2152, b'LSBANK02': 2168}.get(data[:8])
+if size is None or not size <= len(data) <= 16384 or (len(data) - size) % 32:
+    sys.exit('invalid executor checkpoint')
+raw = data[24:56]
+n = int.from_bytes(raw, 'big')
+digits = ''
+while n:
+    n, digit = divmod(n, 58)
+    digits = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'[digit] + digits
+bank_hash = '1' * (len(raw) - len(raw.lstrip(bytes(1)))) + digits
+print(f"saved at slot {int.from_bytes(data[8:16], 'little')}, bank hash {bank_hash}")
+PY
+    return
+  fi
+  saved=$(awk '$1 == "state" && $2 == "saved" && $3 == "at" && $4 == "slot" {
+    sub(/[,:]$/, "", $5)
+    if ($5 ~ /^[0-9]+$/) last = "saved at slot " $5 ", bank hash " ($6 == "bank" && $7 == "hash" && NF >= 8 ? $8 : "unknown")
+  } END {print last}' "$RUN/replay.log" 2>/dev/null)
+  echo "${saved:-no executor save recorded}"
+}
+
 cmd_status() {
   if alive node; then n=running; else n=stopped; fi
   if alive replay; then r=running; else r=stopped; fi
-  echo "node $n, executor $r"
+  local saved
+  saved=$(saved_state) || saved="executor checkpoint unreadable"
+  echo "node $n, executor $r · $saved"
   [ -f "$RUN/t0" ] && { sample; [ -z "$why" ] || echo "stop condition: $why"; }
   # (the watcher's last machine sample: status takes none of its own)
   if [ -s "$RUN/machine.last" ]; then cat "$RUN/machine.last"; else echo "machine: no sample yet (the watcher writes one each minute)"; fi
@@ -567,7 +601,9 @@ cmd_copy_state() {  # copy-state NAME: a copy of the saved state in $DATA/state-
   if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (the executor saves its state as it stops)"; exit 1; fi
   [ -n "$(ls -A "$STATE" 2>/dev/null)" ] || { echo "step2: no state in $STATE"; exit 1; }
   [ -e "$to" ] && { echo "step2: $to is there already"; exit 1; }
-  say "copy-state: copying $STATE ($(du -sh "$STATE" | cut -f1)) to $to, at slot $(grep -oE '"slot": [0-9]+' "$STATE/state.json" 2>/dev/null | grep -oE '[0-9]+')"
+  local saved
+  saved=$(saved_state) || saved="executor checkpoint unreadable"
+  say "copy-state: copying $STATE ($(du -sh "$STATE" | cut -f1)) to $to · $saved"
   local t=$SECONDS
   if ! cp -a --reflink=auto "$STATE" "$to.part"; then say "copy-state: the copy failed (the partial one is $to.part)"; exit 1; fi
   mv "$to.part" "$to"
