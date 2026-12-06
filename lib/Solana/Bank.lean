@@ -598,6 +598,24 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
       || msg.readonlySigned >= msg.signers || msg.readonlyUnsigned + msg.signers > msg.keys.size
       || msg.blockhash.size != 32 then
     return refuse bank "SanitizeFailure"
+  -- A message is sanitized before anything is loaded (`VersionedMessage::sanitize`, solana-message 4.5
+  -- src/versions/v0/mod.rs:126-201, and src/legacy.rs:166-190): every table it names gives at least one
+  -- account, it has at most 256 accounts in all, each instruction's program is one of its own keys (not one
+  -- a table gives, so that what it runs is known without loading anything) and not the payer, and each
+  -- account an instruction names is among them all.
+  let mut total : UInt64 := msg.keys.size.toUInt64
+  for l in msg.lookups do
+    if l.writable.size == 0 && l.readonly.size == 0 then
+      return refuse bank "SanitizeFailure"
+    total := total + l.writable.size.toUInt64 + l.readonly.size.toUInt64
+  if total > 256 then
+    return refuse bank "SanitizeFailure"
+  for ix in msg.instructions do
+    if ix.program >= msg.keys.size || ix.program == 0 then
+      return refuse bank "SanitizeFailure"
+    for index in ix.accounts do
+      if index.toUInt64 >= total then
+        return refuse bank "SanitizeFailure"
   if verify && !tx.verify then
     return refuse bank "SignatureFailure"
   -- the accounts of the message: its own keys, then those it takes from address tables
@@ -635,8 +653,6 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
           return refuse bank "InvalidAddressLookupTableIndex"
         keys := keys.push (table.data.extract at_ (at_ + 32))
         writable := writable.push (pass == 0)
-  if keys.size > 256 then
-    return refuse bank "SanitizeFailure"
   for hi : i in [0:keys.size] do
     for hj : j in [0:i] do
       have : j < keys.size := Nat.lt_trans hj.upper hi.upper
@@ -648,11 +664,6 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
       loaderPresent := true
   -- an account is writable only if the message says so and the runtime allows it
   for ix in msg.instructions do
-    if ix.program >= keys.size || ix.program == 0 then
-      return refuse bank "SanitizeFailure"
-    for index in ix.accounts do
-      if index.toNat >= keys.size then
-        return refuse bank "SanitizeFailure"
     if h : !loaderPresent ∧ ix.program < writable.size then
       writable := writable.set ix.program false h.2
   for hi : i in [0:keys.size] do
