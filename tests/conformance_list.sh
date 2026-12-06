@@ -11,18 +11,32 @@ trap 'rm -rf "$work"' EXIT
 failed=0
 reject() {
   label=$1
-  shift
+  expected=$2
+  shift 2
   if "$@" > "$work/output" 2>&1; then
     echo "FAIL  $label exited 0"
-    cat "$work/output"
-    failed=1
+  elif grep -Fq -- "$expected" "$work/output"; then
+    return 0
+  else
+    echo "FAIL  $label did not report '$expected'"
   fi
+  cat "$work/output"
+  return 1
 }
 
-reject "missing fixture list" build/conformance "$work/missing" "$work/features"
-reject "unreadable fixture list" build/conformance "$work" "$work/features"
-reject "empty fixture list" build/conformance "$work/empty" "$work/features"
-reject "missing fixture directory" make -s conformance VECTORS="$work" FEATURES="$work/features"
+# A command that fails for an unrelated reason must not satisfy a rejection case.
+if (reject control 'expected diagnostic' sh -c 'echo unrelated >&2; exit 1') > "$work/control" 2>&1; then
+  echo 'FAIL  reject accepted an unrelated diagnostic'
+  exit 1
+fi
+reject "missing fixture list" "cannot read fixture list $work/missing (error 2)" \
+  build/conformance "$work/missing" "$work/features" || failed=1
+reject "unreadable fixture list" "cannot read fixture list $work (error 21)" \
+  build/conformance "$work" "$work/features" || failed=1
+reject "empty fixture list" "fixture list $work/empty contains no paths" \
+  build/conformance "$work/empty" "$work/features" || failed=1
+reject "missing fixture directory" "No such file or directory" \
+  env LC_ALL=C make -s conformance VECTORS="$work" FEATURES="$work/features" || failed=1
 
 mkdir -p "$work/instr/fixtures"
 # A fixture expecting failure from an unavailable program.
@@ -38,9 +52,11 @@ mkdir "$work/bin"
 cat > "$work/bin/find" <<'SH'
 #!/bin/sh
 echo "$1/one.fix"
+echo "could not finish the fixture search" >&2
 exit 1
 SH
 chmod +x "$work/bin/find"
-reject "failed search that listed one fixture" env PATH="$PWD/$work/bin:$PATH" make -s conformance VECTORS="$work" FEATURES="$work/features"
+reject "failed search that listed one fixture" "could not finish the fixture search" \
+  env PATH="$PWD/$work/bin:$PATH" make -s conformance VECTORS="$work" FEATURES="$work/features" || failed=1
 [ "$failed" -eq 0 ]
 echo "ok    conformance requires a complete search and a readable nonempty fixture list"
