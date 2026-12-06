@@ -185,16 +185,23 @@ def size (c : Cache) : UInt64 × Nat := Id.run do
 
 -- ------------------------------------------------------------------ replay's own, saved with its state
 
-/-- Replay's status cache (`Chain.processed`: of each of the last 151 blocks, oldest first, two words a
-transaction) as `checkpoint` saves it (`processed.bin`): the count of blocks, then of each its count of words and
-the words, 8 bytes each. -/
-def save (processed : Array (Array UInt64)) : ByteArray := Id.run do
-  let mut b := Wire.putU64 (ByteArray.emptyWithCapacity 1024) processed.size.toUInt64
-  for words in processed do
+/-- `b` and then blocks `first` to `stop` of `processed` as `save` writes each (its count of words, and the words): a
+save done in slices (replay's `Saving`) writes the file a few blocks at a time. -/
+def saveBlocks (b0 : ByteArray) (processed : Array (Array UInt64)) (first stop : Nat) : ByteArray := Id.run do
+  let mut b := b0
+  for h : k in [first:min stop processed.size] do
+    have : k < processed.size := Nat.lt_of_lt_of_le h.upper (Nat.min_le_right _ _)
+    let words := processed[k]
     b := Wire.putU64 b words.size.toUInt64
     for w in words do
       b := Wire.putU64 b w
   return b
+
+/-- Replay's status cache (`Chain.processed`: of each of the last 151 blocks, oldest first, two words a
+transaction) as `checkpoint` saves it (`processed.bin`): the count of blocks, then of each its count of words and
+the words, 8 bytes each. -/
+def save (processed : Array (Array UInt64)) : ByteArray :=
+  saveBlocks (Wire.putU64 (ByteArray.emptyWithCapacity 1024) processed.size.toUInt64) processed 0 processed.size
 
 /-- Replay's status cache from `processed.bin` (`save`): what is wrong with it ("" if nothing), and the cache. It
 holds at most 151 blocks, an even count of words each. -/
