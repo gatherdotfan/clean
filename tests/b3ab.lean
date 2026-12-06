@@ -28,8 +28,8 @@ def fastHashes (part : Array ByteArray) : ByteArray := Id.run do
 /-- Inputs `part` by the plain path (one block at a time), Fast's, and both kernels: how many differ. -/
 def compareAll (c s : UInt64) (part : Array ByteArray) : Nat := Id.run do
   let f := fastHashes part
-  let x := Parallel.kernelHashes c part
-  let y := Parallel.kernelHashes s part
+  let x := Parallel.kernelHashes c part false
+  let y := Parallel.kernelHashes s part false
   let z := Parallel.kernelHashes s part true
   let mut bad := if f.size != 2048 * part.size || x.size != f.size || y.size != f.size || z.size != f.size then 1000000 else 0
   let mut k := 0
@@ -87,8 +87,8 @@ def synthetic : IO Unit := do
   for _ in [0:20000] do
     let n := (Fast.le32 prev 0).toNat % 2049
     let input := prev.extract 4 (4 + n)
-    let x := Parallel.kernelHashes c #[input]
-    let y := Parallel.kernelHashes s #[input]
+    let x := Parallel.kernelHashes c #[input] false
+    let y := Parallel.kernelHashes s #[input] false
     let z := Parallel.kernelHashes s #[input] true
     let f := fastHashes #[input]
     if !(Fast.sameAt x 0 f 0 2048) || !(Fast.sameAt y 0 f 0 2048) || !(Fast.sameAt z 0 f 0 2048) then
@@ -127,15 +127,15 @@ def main : IO Unit := do
     if mode == 1 then
       fold := fold + Fast.le64 (fastHashes b) 0
     else if mode == 2 then
-      fold := fold + Fast.le64 (Parallel.kernelHashes c b) 0
+      fold := fold + Fast.le64 (Parallel.kernelHashes c b false) 0
     else if mode == 3 then
-      fold := fold + Fast.le64 (Parallel.kernelHashes s b) 0
+      fold := fold + Fast.le64 (Parallel.kernelHashes s b false) 0
     else if mode == 5 then
       fold := fold + Fast.le64 (Parallel.kernelHashes s b true) 0
     else if mode == 4 then
       let f := fastHashes b
-      let x := Parallel.kernelHashes c b
-      let y := Parallel.kernelHashes s b
+      let x := Parallel.kernelHashes c b false
+      let y := Parallel.kernelHashes s b false
       let z := Parallel.kernelHashes s b true
       for k in [0:b.size] do
         checked := checked + 1

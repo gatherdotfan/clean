@@ -583,7 +583,7 @@ def kernelLoad (which : UInt64) : IO UInt64 := do
   return Fast.remember kernelKey base
 
 /-- `hashes` by the kernel at `entry`. -/
-def kernelHashes (entry : UInt64) (part : Array ByteArray) (batched : Bool := false) : ByteArray := Id.run do
+def kernelHashes (entry : UInt64) (part : Array ByteArray) (batched : Bool) : ByteArray := Id.run do
   let mut cpu : Array UInt64 := Array.emptyWithCapacity (1 + 2 * part.size)
   cpu := cpu.push part.size.toUInt64
   for b in part do
