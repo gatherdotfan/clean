@@ -1,0 +1,20 @@
+valid: success; codes 0 -; given 0 -; the same
+not of the message claimed: InstructionError(0, Custom(2)); codes 3 -; given 3 -; the same
+signature offset past the end: InstructionError(0, Custom(3)); codes 4 -; given 4 -; the same
+message offset past the end: InstructionError(0, Custom(3)); codes 4 -; given 4 -; the same
+an instruction that is not there: InstructionError(0, Custom(3)); codes 4 -; given 4 -; the same
+top bits of the signature set: InstructionError(0, Custom(2)); codes 3 -; given 3 -; the same
+a key that is not a point: InstructionError(0, Custom(0)); codes 1 -; given 1 -; the same
+two signatures, both valid: success; codes 0; given 0; the same
+two signatures, the second not: InstructionError(0, Custom(2)); codes 3; given 3; the same
+two instructions, the second not: InstructionError(2, Custom(2)); codes 0 - 3; given 0 - 3; the same
+no signature-checking instruction: success; codes none; given none; the same
+a garbled secp256k1 instruction: InstructionError(0, Custom(4)); codes 5; given 5; the same
+a garbled secp256r1 instruction: InstructionError(0, Custom(4)); codes 5; given 5; the same
+one block, three checkers: 13 of 13 given what is worked out here, 13 run the same
+the answer less its last 1 bytes: 11 transactions given codes, 13 of 13 run the same
+the answer less its last 9 bytes: 11 transactions given codes, 13 of 13 run the same
+the answer less its last 24 bytes: 11 transactions given codes, 13 of 13 run the same
+the answer less its last 100 bytes: 9 transactions given codes, 13 of 13 run the same
+an answer worked out for other transactions: 0 transactions given codes
+given 0 for the signature that does not verify: success

@@ -97,8 +97,12 @@ def usage : String :=
   "  --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and\n" ++
   "                 go on executing blocks meanwhile (by default the loop checks each before it goes on)\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
-  "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
-  "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
+  "                 certificate (default 3; 0 = not at all). With --live, whose blocks were verified by\n" ++
+  "                 whoever saved them and whose certificates are checked as they are relied on, the N\n" ++
+  "                 processes only work out what the signature-checking programs' instructions find\n" ++
+  "                 (`Bank.precompileCodes`), which they do in either case without --workers, a block ahead\n" ++
+  "  --check-precompiles  work out what the signature checkers send for those instructions here too, and\n" ++
+  "                 stop at the first difference\n" ++
   "  --trace N      print the log of transaction N of the first block\n" ++
   "  --account-cache GB  keep accounts read from the store decoded in memory, up to GB GiB (0: not at all;\n" ++
   "                 default: a third of the memory available at the start less 8, at most 64; at most half\n" ++
@@ -865,21 +869,87 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
     if !(← Sys.writeFully done (Asking.report slot me outcome)) then
       break
 
-/-- A process that checks signatures. For every slot number it is sent it reads that block and checks the
-signatures of its share of the transactions (every `workers`-th), and answers with how many did not
-verify. Executing a block does not depend on its signatures, so this is done beside it, on other cores. -/
-def signatureWorker (blocksDir : String) (share workers : Nat) (requests answers : UInt64) : IO Unit := do
+/-- An answer of a signature checker: the slot it is for, which part (`codesPart` or `badPart`), its length,
+and what it says. -/
+def checkerAnswer (slot part : UInt64) (body : ByteArray) : ByteArray :=
+  u64 slot ++ u64 part ++ u64 body.size.toUInt64 ++ body
+
+/-- The part of a checker's answer with the codes of the signature-checking programs' instructions
+(`Bank.codesAnswer`), sent first, as they are needed before the block runs. -/
+def codesPart : UInt64 := 1
+/-- The part with how many of the transactions' signatures did not verify, 8 bytes. -/
+def badPart : UInt64 := 2
+
+/-- A process that checks signatures. For every slot number it is sent it reads that block and works out
+what the signature-checking programs' instructions of its share of the transactions (every `workers`-th)
+find (`Bank.codesAnswer`), and answers with that (nothing without `codes`: with workers, the transactions
+run on them, which work those out as they go); then, with `signatures`, it checks the signatures of the
+same share, and answers with how many did not verify (0 without). Executing a block does not depend on its
+signatures, and those instructions depend on nothing but their own bytes, so this is done beside it, on
+other cores. -/
+def signatureWorker (blocksDir : String) (share workers : Nat) (codes signatures : Bool) (requests answers : UInt64) : IO Unit := do
   repeat
     let request ← Sys.read requests 8
     if request.size != 8 then
       break
-    let block := (← savedBlock blocksDir (Wire.u64 request 0)).block
-    let mut bad : UInt64 := if block.error != "" then 0xFFFFFFFF else 0
-    for h : t in [0:block.transactions.size] do
-      if t % workers == share && !(block.transactions[t].verify) then
-        bad := bad + 1
-    if !(← Sys.writeFully answers (u64 bad)) then
+    let slot := Wire.u64 request 0
+    let block := (← savedBlock blocksDir slot).block
+    let found := if codes then Bank.codesAnswer block.transactions share workers else ByteArray.empty
+    if !(← Sys.writeFully answers (checkerAnswer slot codesPart found)) then
       break
+    let mut bad : UInt64 := if block.error != "" && signatures then 0xFFFFFFFF else 0
+    if signatures then
+      for h : t in [0:block.transactions.size] do
+        if t % workers == share && !(block.transactions[t].verify) then
+          bad := bad + 1
+    if !(← Sys.writeFully answers (checkerAnswer slot badPart (u64 bad))) then
+      break
+
+/-- Reads exactly `n` bytes from `fd`, or fewer at its end or on an error. -/
+def readExactly (fd : UInt64) (n : Nat) : IO ByteArray := do
+  let mut out := ByteArray.emptyWithCapacity n
+  while out.size < n do
+    let more ← Sys.read fd (n - out.size)
+    if more.size == 0 then
+      return out
+    out := out ++ more
+  return out
+
+/-- Part `part` of a signature checker's answer for `slot`, read from `fd`: the answers before it, for
+blocks asked of it and not executed (or executed without reading them), are passed over. `none` if the
+checker stopped answering. Only asked for a slot that was asked of the checker, and not yet read. -/
+def hearPart (fd slot part : UInt64) : IO (Option ByteArray) := do
+  repeat
+    let head ← readExactly fd 24
+    if head.size != 24 then
+      return none
+    let n := (Wire.u64 head 16).toNat
+    if n > 0x10000000 then
+      return none
+    let body ← readExactly fd n
+    if body.size != n then
+      return none
+    if Wire.u64 head 0 == slot && Wire.u64 head 8 == part then
+      return some body
+  return none
+
+/-- Asks the signature checkers for block `w` (unless `asked`, the slot already asked of them ahead, is
+its), and ahead for `next`, the block expected after it, if any: they work on it while `w` runs. Returns
+the slot asked ahead (0 for none). -/
+def askChecks (askChecker : Array UInt64) (asked : UInt64) (w : Waiting) (next : Option Waiting) : IO UInt64 := do
+  if askChecker.size == 0 then
+    return 0
+  if asked != w.slot then
+    for fd in askChecker do
+      let _ ← Sys.writeFully fd (u64 w.slot)
+  match next with
+  | some x =>
+    if x.slot != w.slot then
+      for fd in askChecker do
+        let _ ← Sys.writeFully fd (u64 x.slot)
+      return x.slot
+    return 0
+  | none => return 0
 
 def delegatedStakesAccount : ByteArray := (Sbpf.findProgramAddress #["reward_epoch_delegated_stakes".toUTF8] alpenglowFeature).1
 
@@ -1807,6 +1877,9 @@ structure Options where
   programCache : UInt64
   /-- how many processes work out an epoch's stake rewards at its first block (`turnWith`; `--reward-workers`, 0: this one) -/
   rewardWorkers : Nat
+  /-- work out here too what the signature checkers send for the signature-checking programs' instructions,
+  and stop at the first difference (`--check-precompiles`) -/
+  checkCodes : Bool
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -3237,11 +3310,12 @@ def drainMissed (pool : Array Parallel.Worker) (missed : Nat) (onWorker : Array 
 
 set_option maxHeartbeats 400000 in
 /-- Executes block `w` on its parent's chain `c`, over the final world, which it only reads. The chain it
-leaves has one layer more: what the block changed. The signature checkers, if any, check the block's
-signatures meanwhile. As a leader (`Options.choose`, and `stream0`), the block's transactions are those of
-`stream0.offered` that may go in, and more as they come until the stream's deadline; they go out in batches
-as they are chosen, and the block's blockhash and time are the stream's. With workers (`pool0`), the
-transactions run on them (`Parallel`); what was worked out ahead for this block is `ahead0` (`Ahead`), and
+leaves has one layer more: what the block changed. The signature checkers, if any, asked of the block by
+the caller (`askChecks`), check the block's signatures meanwhile, after what its signature-checking
+programs' instructions find, which is read before its transactions run. As a leader (`Options.choose`, and
+`stream0`), the block's transactions are those of `stream0.offered` that may go in, and more as they come
+until the stream's deadline; they go out in batches as they are chosen, and the block's blockhash and time
+are the stream's. With workers (`pool0`), the transactions run on them (`Parallel`); what was worked out ahead for this block is `ahead0` (`Ahead`), and
 while they run, what can be for the block expected next, `following` (returned in `Executed.ahead`).
 `keepLayer` builds the lookup filter when descendants may use this layer. -/
 def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bool) (askChecker hearChecker : Array UInt64)
@@ -3288,11 +3362,33 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         if StatusCache.has o.snapshot tx.message.blockhash (StatusCache.messageHash tx.signed) then
           return ⟨c, s!"transaction {t} was processed already, before the snapshot (AlreadyProcessed)", 0, 0,
             Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
-  -- (the signature checkers start on the block at once, each reading it for itself)
-  for fd in askChecker do
-    let _ ← Sys.writeFully fd (u64 slot)
-  let started ← Sys.monoMs
   us ← Phase.lap us Phase.cache
+  -- what the signature-checking programs' instructions find, as the signature checkers worked it out (asked
+  -- by the caller, `askChecks`, usually while the block before ran): what they did not send, or sent for
+  -- transactions other than this block's, is worked out as each runs (`Bank.takeCodes`)
+  -- (a block without such instructions does not wait for them, nor one run on workers, which work them out:
+  -- what the checkers send is passed over later)
+  let mut precompiled : Array (Array UInt64) := Array.emptyWithCapacity 0
+  if !o.choose && askChecker.size != 0 && pool0.size == 0 && Bank.anyPrecompile block.transactions then
+    precompiled := Array.replicate block.transactions.size (Array.emptyWithCapacity 0)
+    for fd in hearChecker do
+      match ← hearPart fd slot codesPart with
+      | some answer => precompiled := Bank.takeCodes precompiled block.transactions answer
+      | none => pure ()
+    if o.checkCodes then
+      for h : t in [0:block.transactions.size] do
+        let mine := Bank.precompileCodes block.transactions[t]
+        let theirs := if hc : t < precompiled.size then precompiled[t] else Array.emptyWithCapacity 0
+        let mut same := theirs.size == mine.size
+        for k in [0:min theirs.size mine.size] do
+          if hk : k < theirs.size ∧ k < mine.size then
+            if theirs[k]'hk.1 != mine[k]'hk.2 then
+              same := false
+        if theirs.size != 0 && !same then
+          stopAt o.stopFile slot s!"slot {slot}: the signature checkers' codes for transaction {t} differ from those worked out here"
+          return ⟨c, s!"the signature checkers' codes for transaction {t} differ", 0, 0, Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
+  us ← Phase.lap us Phase.checks
+  let started ← Sys.monoMs
   -- every account this block changes, as it was before the block (its table grows as it fills: a block
   -- may change more accounts than it first has room for)
   let mut touched : Array Sbpf.Account := Array.emptyWithCapacity 4096
@@ -3739,7 +3835,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       let drained ← drainMissed pool t onWorker registeredWith arrived answers o.stopFile slot
       return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us, Ahead.none⟩
     -- (the machine as it is now: programs were registered while others were sent out)
-    let receipt := if answered.size != 0 then Parallel.receiptOf answered { bank with machine := machine } else bank.process tx false
+    let receipt := if answered.size != 0 then Parallel.receiptOf answered { bank with machine := machine }
+      else bank.processGiven tx false (if hc : t < precompiled.size then precompiled[t] else Array.emptyWithCapacity 0)
     -- (as a leader: only what is charged, and fits in what is left of the block's limits; its estimated cost
     -- counts until it has run, its actual cost after)
     if o.choose then
@@ -4092,8 +4189,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   us ← Phase.lap us Phase.close
   let mut bad : UInt64 := 0
   for fd in hearChecker do
-    let answer ← Sys.read fd 8
-    bad := bad + (if answer.size == 8 then Wire.u64 answer 0 else 0xFFFFFFFF)
+    let answer ← hearPart fd slot badPart
+    bad := bad + (match answer with | some b => (if b.size == 8 then Wire.u64 b 0 else 0xFFFFFFFF) | none => 0xFFFFFFFF)
   us ← Phase.lap us Phase.checks
   if o.timing then
     IO.println s!"timing: slot {slot}: {← world.cache.line}"
@@ -4108,7 +4205,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     if o.lines then
       IO.println s!"footer: final slot {certs.finalSlot} ({certs.finalBits.size} bitmaps), reward slot {certs.rewardSlot} ({certs.rewardBits.size} bitmaps), leader reward {leaderReward} to {leaderCredited}, migration epoch {migrationEpoch}"
     IO.println s!"  bank hash  {Base58.encode bankHash}"
-    IO.println s!"  the block's {Base58.encode block.bankHash}  {if bankHash == block.bankHash then "MATCH" else "(differs)"}{if hearChecker.size == 0 then "" else if bad == 0 then " · signatures valid" else s!" · {bad} SIGNATURES DO NOT VERIFY"}"
+    IO.println s!"  the block's {Base58.encode block.bankHash}  {if bankHash == block.bankHash then "MATCH" else "(differs)"}{if hearChecker.size == 0 || o.live then "" else if bad == 0 then " · signatures valid" else s!" · {bad} SIGNATURES DO NOT VERIFY"}"
     -- (following the chain, a block shows up here only if its bank hash differs: then what went into it, as
     -- Agave logs a bank it freezes, and every account the block changed, as `--lines` shows them, to compare)
     if o.live then
@@ -4376,6 +4473,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   -- say where each block's time went
   let mut timing := false
   let mut interpret := false
+  let mut checkCodes := false
   let mut checkers := 3
   -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
   let mut certsAside := false
@@ -4411,6 +4509,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--interpret" then
       interpret := true
+      i := i + 1
+    else if a == "--check-precompiles" then
+      checkCodes := true
       i := i + 1
     else if a == "--live" then
       live := true
@@ -4523,7 +4624,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     trace := trace, traceSlot := traceSlot, cap := cap, choose := false,
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
-    dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers }
+    dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers, checkCodes := checkCodes }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
@@ -4566,9 +4667,10 @@ def run (opts : ReplayOptions) : IO Unit := do
       return
     genesisTicks := ticks
     genesis := r
-  if live then
-    checkers := 0
-  else if count == 0 then
+  -- (with --live the blocks' signatures were checked by whoever saved them: the checkers only work out what
+  -- the signature-checking programs' instructions find)
+  let checkSignatures := !live && checkers != 0
+  if !live && count == 0 then
     count := 1
   -- (with --live, a stop is said where the node finds the executor's status, with its reason)
   let stopFile := opts.block.stopFile
@@ -4580,6 +4682,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- ---- the processes that check signatures, started before there is much to copy
   let mut askChecker : Array UInt64 := Array.emptyWithCapacity checkers
   let mut hearChecker : Array UInt64 := Array.emptyWithCapacity checkers
+  -- (the slot the checkers were last asked of ahead, `askChecks`: 0 for none)
+  let mut checksAsked : UInt64 := 0
   if checkers > 16 then
     checkers := 16
   if checkers != 0 then
@@ -4594,7 +4698,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         Sys.close hear
         for fd in askChecker do
           Sys.close fd
-        signatureWorker blocksDir w checkers requests answers
+        signatureWorker blocksDir w checkers (workerCount == 0) checkSignatures requests answers
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to check signatures"
@@ -5256,7 +5360,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         if hc : chosen < waiting.size then
           -- (a block whose certificate does not hold is no block; checked with the signatures)
           let w := waiting[chosen]'hc
-          if checkers != 0 && w.final.finalSlot != 0 then
+          if checkSignatures && w.final.finalSlot != 0 then
             signers := signersFor final.manifest signers w.final.finalSlot
             if !(Alpenglow.finalProven w.final signers w.version) then
               stopAt stopFile w.slot s!"slot {w.slot}: its certificate that slot {w.final.finalSlot} is final does not hold"
@@ -5311,6 +5415,7 @@ def run (opts : ReplayOptions) : IO Unit := do
             false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0) Ahead.none none false
           pure (some (lr, (Block.verify lr.stream.data leadKey 0 final.latest (Sbpf.zeros ByteArray.empty 32)).error, replayed, again_))
         phases ← Phase.lap phases Phase.lead
+        checksAsked ← askChecks askChecker checksAsked w (nextOn waiting w)
         let r ← step world final w o (n == 0) askChecker hearChecker noStream workers ahead (nextOn waiting w) false
         phases ← Phase.ofStep phases r.phases
         workers := r.workers
@@ -5325,7 +5430,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           let same := lr.chain.bankHash == replayed.chain.bankHash && replayed.kept.size == lr.kept.size
           IO.println s!"slot {w.slot}: led again from its {w.block.transactions.size} transactions and the previous block's, most fee first: {lr.kept.size.toUInt64 - again_} of its own went in, {again_} of the others{if again_ == 0 then "" else " (ALREADY PROCESSED)"}, in {lr.stream.count} shreds; executed as made, {if same then "the bank hash it states" else "A DIFFERENT BANK HASH"}; {if lr.error != "" then lr.error else if lc.2.1 != "" then lc.2.1 else "the block is valid"}{rewarded}"
         signaturesBad := signaturesBad + r.bad
-        if checkers != 0 then
+        if checkSignatures then
           signaturesChecked := signaturesChecked + r.signatures
         if r.error != "" then
           stopAt stopFile w.slot s!"slot {w.slot}: {r.error}"
@@ -5423,6 +5528,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       waiting := waiting.set best { x with executed := true } hb
       let p := chainAt tree x.parent x.block.parentId
       phases ← Phase.lap phases Phase.certs
+      checksAsked ← askChecks askChecker checksAsked x (nextOn waiting x)
       let r ← step world (if hp : p < tree.size then tree[p]'hp else final) x o false askChecker hearChecker noStream workers ahead
         (nextOn waiting x) true
       phases ← Phase.ofStep phases r.phases
@@ -5500,7 +5606,7 @@ def run (opts : ReplayOptions) : IO Unit := do
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"
   for fd in askChecker do
     Sys.close fd
-  if checkers != 0 then
+  if checkSignatures then
     IO.println s!"signatures   {Fmt.thousands signaturesChecked} checked in {checkers} processes, {signaturesBad} did not verify"
 
 /-- The replay command. -/
