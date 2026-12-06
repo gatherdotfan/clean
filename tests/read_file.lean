@@ -30,10 +30,38 @@ def rest (path : String) (data : ByteArray) (room max : Nat) : IO String := do
   Sys.close fd
   return s!"{f.size} bytes, the file's first: {f == data.extract 0 f.size}"
 
+/-- The first part is available immediately, with the rest of the same program arriving later. -/
+def streamedProgram : IO Unit := do
+  let program ← IO.FS.readBinFile "tests/programs/noop.so"
+  let first := program.extract 0 32
+  let (rd, wr) ← Sys.pipe
+  let _ ← Sys.writeFully wr first
+  let pid ← Sys.fork
+  if pid == 0 then
+    IO.sleep 200
+    let _ ← Sys.writeFully wr (program.extract 32 program.size)
+    Sys.exit 0
+  Sys.close wr
+  let got ← Sys.readFile s!"/proc/self/fd/{rd}" (program.size + 1)
+  let _ ← Sys.waitChild
+  Sys.close rd
+  IO.println s!"two writes: {got.size} bytes, whole program: {got == program}"
+  -- Preserve the distinct error contracts when a nonblocking pipe has only its prefix available.
+  let (rd, wr) ← Sys.pipe
+  Sys.setNonBlocking rd
+  let _ ← Sys.writeFully wr first
+  let prefix ← Sys.readFrom rd first.size program.size
+  let _ ← Sys.writeFully wr first
+  let (why, discarded) ← Sys.readAllFrom rd first.size program.size
+  Sys.close wr
+  Sys.close rd
+  IO.println s!"after EAGAIN: readFrom kept the prefix: {prefix == first}, readAllFrom errno {why}, {discarded.size} bytes"
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
   Sys.mkdir dir
+  streamedProgram
   let path := dir ++ "/a-block"
   let data := bytes 100000
   let _ ← Sys.writeFileAtomic path data
@@ -48,7 +76,7 @@ def main : IO Unit := do
   let (why, g) ← Sys.readFileOrWhy path 100001
   IO.println s!"readFileOrWhy, a byte more than its size allowed: errno {why}, {g.size} bytes"
   -- (a file that holds more than the room it was said to need: the room grows, twice over each time,
-  -- up to the most allowed; and readFile's one more read takes the rest)
+  -- up to the most allowed)
   IO.println s!"readAllFrom, room 7, 128 MiB allowed: {← grown path data 7 0x8000000}"
   IO.println s!"readAllFrom, room 7, 50000 allowed: {← grown path data 7 50000}"
   IO.println s!"readAllFrom, room 7, 100000 allowed: {← grown path data 7 100000}"
