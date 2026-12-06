@@ -165,7 +165,8 @@ def State.check (p : State) (slot : UInt64) (id : ByteArray) (version epoch : UI
   if !(← p.ask.push 0 message) then
     return p
   let now ← Sys.monoMs
-  return { p with out := true, outSlot := slot, outId := id, outAt := now,
+  return { p with
+    out := true, outSlot := slot, outId := id, outAt := now,
     sentEpoch := if fresh then epoch else p.sentEpoch, sentAny := if fresh then voters.size != 0 else p.sentAny }
 
 /-- How long a request may be out before the process is taken to be stuck (ms). -/
