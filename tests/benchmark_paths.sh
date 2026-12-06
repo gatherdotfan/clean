@@ -18,7 +18,24 @@ CMD
 chmod +x build/leansol
 echo "echo 'fee          5,120 lamports'" > examples/transaction.sh
 echo "echo '4,690 of 200,000'" > examples/amm.sh
-python3 "$bench" 1 results.jsonl 'work dir' > benchmark.log
+python3 - "$bench" 1 results.jsonl 'work dir' > benchmark.log <<'AUDIT'
+import runpy
+import sys
+
+lookups = []
+def record(event, args):
+    if event == 'subprocess.Popen' and args[0] == 'build/leansol' and args[1][1:2] == ['account']:
+        lookups.append(args[1])
+
+sys.addaudithook(record)
+del sys.argv[0]
+if runpy.run_path(sys.argv[0])['main']() != 0:
+    raise SystemExit('benchmark failed')
+expected = ['build/leansol', 'account', 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+            '--accounts', 'work dir/acct']
+if lookups != [expected] * 10:
+    raise SystemExit(f'expected ten direct account invocations, observed {len(lookups)}')
+AUDIT
 python3 - <<'PY'
 from collections import Counter
 from pathlib import Path
