@@ -204,12 +204,12 @@ def sq (a : Fe) : Fe :=
   let d2 := a2 * 2
   let d3 := a3 * 2
   let d4 := a4 * 2
-  let a1t := a1 * 19
-  let a2t := a2 * 19
+  let _a1t := a1 * 19
+  let _a2t := a2 * 19
   let a3t := a3 * 19
   let a4t := a4 * 19
-  let d1t := a1 * 38
-  let d2t := a2 * 38
+  let _d1t := a1 * 38
+  let _d2t := a2 * 38
   let d3t := a3 * 38
   let d4t := a4 * 38
   -- column 0

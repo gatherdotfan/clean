@@ -1,14 +1,15 @@
 import Crypto.Ed25519
 
 /-! The machine code `leanc` puts in the place of `Ed25519.Fe.Machine.mul`, `.sq`, `.add` and `.sub`
-(leanc/code/fe25519.py) against the Lean it stands for (`Ed25519.Fe.Ref`), and against the field arithmetic
-as it was written before it was moved into `Ref` (copied below, as it was). Field elements are compared limb
-for limb, not modulo p: the three must give the same five words. On the numbers at the edges (0, 1, p − 1, p,
-2p, 2²⁵⁵ − 1, single bits and their complements, and limbs at and past the bounds the arithmetic keeps them
-under, up to 2⁶⁴ − 1, where the Lean lets words wrap around), on every pair of them, on 20000 random pairs in
-each range a limb can be in (reduced, under the bound the arithmetic keeps, under 2⁶², any 64 bits), on numbers
-that are p, 2p or 2²⁵⁵ more than they need to be, and on a chain of 100000 steps fed back into itself before
-it is reduced. Native only: under the official toolchain `Machine`'s and `Ref`'s are one definition. -/
+(leanc/code/fe25519.py) against the Lean it stands for (`Ed25519.Fe.Ref`), and against the field arithmetic as it
+was written before it was moved into `Ref` (copied below, as it was, but for the four names of `sq` that it never
+used, which have a `_` in front, as in `Ref.sq`). Field elements are compared limb for limb, not modulo p: the three
+must give the same five words. On the numbers at the edges (0, 1, p − 1, p, 2p, 2²⁵⁵ − 1, single bits and their
+complements, and limbs at and past the bounds the arithmetic keeps them under, up to 2⁶⁴ − 1, where the Lean lets
+words wrap around), on every pair of them, on 20000 random pairs in each range a limb can be in (reduced, under the
+bound the arithmetic keeps, under 2⁶², any 64 bits), on numbers that are p, 2p or 2²⁵⁵ more than they need to be,
+and on a chain of 100000 steps fed back into itself before it is reduced. Native only: under the official toolchain
+`Machine`'s and `Ref`'s are one definition. -/
 
 open Ed25519
 
@@ -175,12 +176,12 @@ def sq (a : Fe) : Fe :=
   let d2 := a2 * 2
   let d3 := a3 * 2
   let d4 := a4 * 2
-  let a1t := a1 * 19
-  let a2t := a2 * 19
+  let _a1t := a1 * 19
+  let _a2t := a2 * 19
   let a3t := a3 * 19
   let a4t := a4 * 19
-  let d1t := a1 * 38
-  let d2t := a2 * 38
+  let _d1t := a1 * 38
+  let _d2t := a2 * 38
   let d3t := a3 * 38
   let d4t := a4 * 38
   -- column 0
