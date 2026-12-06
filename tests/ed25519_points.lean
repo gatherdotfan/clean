@@ -91,11 +91,16 @@ def againstOwned (w0 w1 w2 w3 v0 v1 v2 v3 : Fe) (shared : Nat) : Nat := Id.run d
     let cs := #[(⟨fresh w0, fresh w1, fresh w2, fresh w3⟩ : Completed)]
     let js := #[(⟨fresh w0, fresh w1, fresh w2⟩ : Proj)]
     let ps := #[(⟨fresh w0, fresh w1, fresh w2, fresh w3⟩ : Point)]
-    if sameC js[0]!.dbl (Old.dbl j) then n := n + 1
-    if sameJ cs[0]!.toProj (Old.toProj c) then n := n + 1
-    if sameP cs[0]!.toPoint (Old.toPoint c) then n := n + 1
-    if sameC (ps[0]!.addCached q) (Old.addCached p q) then n := n + 1
-    if sameC (ps[0]!.subCached q) (Old.subCached p q) then n := n + 1
+    let c1 := if h : 0 < cs.size then cs[0] else c
+    let j1 := if h : 0 < js.size then js[0] else j
+    let p1 := if h : 0 < ps.size then ps[0] else p
+    if sameC j1.dbl (Old.dbl j) then n := n + 1
+    if sameJ c1.toProj (Old.toProj c) then n := n + 1
+    if sameP c1.toPoint (Old.toPoint c) then n := n + 1
+    if sameC (p1.addCached q) (Old.addCached p q) then n := n + 1
+    if sameC (p1.subCached q) (Old.subCached p q) then n := n + 1
+    -- (the arrays still hold the operands after the operations)
+    n := n + cs.size + js.size + ps.size - 3
   else
     if sameC (Proj.dbl ⟨first, fresh w1, fresh w2⟩) (Old.dbl j) then n := n + 1
     if sameJ (Completed.toProj ⟨first, fresh w1, fresh w2, fresh w3⟩) (Old.toProj c) then n := n + 1
