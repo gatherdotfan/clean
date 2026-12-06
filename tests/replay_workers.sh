@@ -6,7 +6,8 @@
 #    another (each transfer waits for the one before);
 #  - then blocks of transfers among those accounts, a quarter of them to one of four busy accounts, so that
 #    some wait for others and some are sent ahead to the worker those went to.
-# Run again with `--worker-spin-us 0` (workers that sleep between transactions), the hashes must be the same.
+# Run again with `--worker-spin-us 0` (workers that sleep between transactions), and with `--dispatch 7` (every
+# way of picking what to send next: `Parallel.choose`): the hashes must be the same.
 # No signature is made (`--signatures 0`). With three workers every transaction is answered once, and was
 # sent either behind others or to an empty worker: the answers add up to what `phases` says ran on the
 # workers. The bank hashes must be those of the same blocks executed with no workers.
@@ -123,6 +124,8 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --work
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --timing --signatures 0 > $W/w0.out 2>&1
 # (and with workers that sleep as soon as they have nothing to do: each transaction wakes its worker)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --worker-spin-us 0 --signatures 0 > $W/w3s.out 2>&1
+# (and with every way of picking what to send next turned on: `--dispatch 7`)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --dispatch 7 --timing --signatures 0 > $W/w3d.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -134,6 +137,9 @@ check "the blocks are executed, none failing (with workers: $(grep -c '^slot' $W
   [ "$(grep -cE '^slot [0-9]+: [0-9]+ transactions \(0 failed\)' $W/w3.out)" = $BLOCKS ]
 check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/w3.out)" = "$(hashes $W/w0.out)" ]
 check "and so are those with workers that sleep at once (--worker-spin-us 0)" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
+check "and those with --dispatch 7" [ "$(hashes $W/w3d.out)" = "$(hashes $W/w0.out)" ]
+check "with --timing, each block says its longest run of transactions waiting one on another" \
+  [ "$(grep -cE '^timing: slot [0-9]+: dispatch 7: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)
 workers=$(grep '^workers ' $W/w3.out | tail -n 1)
 F='[0-9]+\.[0-9]'
@@ -165,6 +171,11 @@ check "every block says whether its footer was worked out ahead, and if not why 
   [ "$ahead" -gt 0 -a "$ahead" = "$(grep -c ': footer worked out ahead ' $W/w3.out)" -a "$ahead" = "$(grep -c '^slot' $W/w3.out)" ]
 # without workers there is no such line
 check "no workers line without workers" [ "$(grep -c '^workers ' $W/w0.out)" = 0 ]
+# a value these options do not take is refused, before anything is read
+refused() { ! timeout 60 $B replay --state $W/no-such-store --blocks $W/blocks "$@" > $W/refused.out 2>&1 && grep -q -- "$1 takes" $W/refused.out; }
+check "--dispatch 8 is refused" refused --dispatch 8
+check "--dispatch x is refused" refused --dispatch x
+check "--worker-spin-us abc is refused" refused --worker-spin-us abc
 
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]
