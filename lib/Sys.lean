@@ -1114,6 +1114,75 @@ def unmap (addr len : UInt64) : IO Unit := do
   let _ ← syscall 11 addr len 0 0 0 0
   pure ()
 
+-- ------------------------------------------------------------ directories watched
+
+/-- A descriptor that tells of files arriving in the directories it watches (`inotify_init1`; its reads do not
+block, and it is closed on exec), or an error (`isErr`). -/
+def watchInit : IO UInt64 := syscall 294 0x80800 0 0 0 0 0
+
+/-- Watches `dir` on `fd` (`watchInit`) for files renamed into it or closed after being written (IN_MOVED_TO,
+IN_CLOSE_WRITE). False if it cannot be watched. -/
+def watchDir (fd : UInt64) (dir : String) : IO Bool := do
+  let name := dir.toUTF8.push 0
+  let r ← syscall 254 fd (Unsafe.addr name + 24) 0x88 0 0 0
+  return !(isErr r)
+
+/-- The 4-byte little-endian number at `o` in `b` (0 for bytes past its end). -/
+def le32 (b : ByteArray) (o : UInt64) : UInt64 :=
+  b[o.toNat]!.toUInt64 ||| (b[(o + 1).toNat]!.toUInt64 <<< 8) ||| (b[(o + 2).toNat]!.toUInt64 <<< 16) |||
+    (b[(o + 3).toNat]!.toUInt64 <<< 24)
+
+/-- The names of the files `fd` (`watchInit`) has told of since it was last asked, in the order they came; and
+whether the kernel dropped some (IN_Q_OVERFLOW: its queue was full). -/
+def watched (fd : UInt64) : IO (Array ByteArray × Bool) := do
+  let mut names : Array ByteArray := Array.emptyWithCapacity 8
+  let mut lost := false
+  repeat
+    let b ← read fd 4096
+    if b.size < 16 then
+      break
+    -- (each event: its watch, mask, cookie and the length of its name, 4 bytes each; then the name, padded with zeros)
+    let size := b.size.toUInt64
+    let mut o : UInt64 := 0
+    while o + 16 <= size do
+      let mask := le32 b (o + 4)
+      let len := le32 b (o + 12)
+      if mask &&& 0x4000 != 0 then
+        lost := true
+      let mut name := ByteArray.emptyWithCapacity 32
+      let mut k : UInt64 := o + 16
+      while k < o + 16 + len && k < size && b[k.toNat]! != 0 do
+        name := name.push b[k.toNat]!
+        k := k + 1
+      if name.size != 0 then
+        names := names.push name
+      o := o + 16 + len
+  return (names, lost)
+
+/-- Waits up to `ms` milliseconds for `fd` to have something to read (`poll`). True if it has. -/
+def waitReadable (fd ms : UInt64) : IO Bool := do
+  let pfd := scratch 8
+  let p := Unsafe.addr pfd + 24
+  Mem.store32 p fd
+  -- (POLLIN; what came back, zeroed)
+  Mem.store16 (p + 4) 1
+  Mem.store16 (p + 6) 0
+  let r ← syscall 7 p 1 ms 0 0 0
+  return !(isErr r) && r != 0
+
+/-- When the file at `path` was last written (its mtime), in milliseconds since the Unix epoch as `nowMs` counts
+them; 0 if it cannot be looked at. -/
+def writtenMs (path : String) : IO UInt64 := do
+  let name := path.toUTF8.push 0
+  let st := scratch 144
+  let p := Unsafe.addr st + 24
+  let r ← syscall 4 (Unsafe.addr name + 24) p 0 0 0 0  -- stat
+  if isErr r then
+    return 0
+  let sec ← Mem.load64 (p + 88)
+  let nsec ← Mem.load64 (p + 96)
+  return sec * 1000 + nsec / 1000000
+
 /-- Waits for a child to exit. Returns its pid and how it ended (0 = normally, with success), or pid 0 if there are no children. -/
 def waitChild : IO (UInt64 × UInt64) := do
   let st := scratch 8

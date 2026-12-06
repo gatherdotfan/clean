@@ -21,6 +21,7 @@ import Solana.StatusCache
 import Ipc
 import Parallel
 import Prover
+import BlockWatch
 import RunBlock
 import Asking
 import AccountCache
@@ -93,6 +94,9 @@ def usage : String :=
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
   "  --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and\n" ++
   "                 go on executing blocks meanwhile (by default the loop checks each before it goes on)\n" ++
+  "  --block-watch  with --live: watch the blocks directory, reading only the files that arrive and waking as\n" ++
+  "                 they do (by default each pass looks for the next 256 slots' files, and sleeps 20 ms\n" ++
+  "                 when there is nothing to do); every slot is still looked for once a second\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
@@ -3852,6 +3856,8 @@ def main : IO Unit := do
   let mut checkers := 3
   -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
   let mut certsAside := false
+  -- (with --live: the blocks directory watched, `BlockWatch`)
+  let mut blockWatch := false
   let mut workerCount := 0
   let mut workerSpinUs := Parallel.spinDefault
   let mut dispatch := 0
@@ -3895,6 +3901,9 @@ def main : IO Unit := do
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
+      i := i + 1
+    else if a == "--block-watch" then
+      blockWatch := true
       i := i + 1
     else if a == "--help" then
       IO.print usage
@@ -4063,6 +4072,12 @@ def main : IO Unit := do
     prover ← Prover.start 16777216
     if !prover.on then
       fail "cannot start a process to check certificates"
+  -- ---- with --live --block-watch: the blocks directory watched (`BlockWatch`)
+  let mut watch := BlockWatch.off
+  if live && blockWatch then
+    watch ← BlockWatch.start blocksDir
+    if !watch.on then
+      IO.println s!"cannot watch {blocksDir}: its blocks are looked for as without --block-watch"
   let mut signaturesChecked : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state
@@ -4553,12 +4568,29 @@ def main : IO Unit := do
     if live then
       -- what has arrived in the directory since
       phases ← Phase.lap phases Phase.loop
-      for s in [1:257] do
-        let sl := final.slot + s.toUInt64
+      -- (the next 256 slots' files; with --block-watch, those named as arrived since, and all once a second)
+      watch ← watch.take final.slot
+      let lookAt ← Sys.monoMs
+      let every := watch.all lookAt
+      let mut looks : Array UInt64 := Array.emptyWithCapacity (if every then 256 else 0)
+      if every then
+        watch := watch.lookedFor lookAt final.slot 256
+        for s in [1:257] do
+          looks := looks.push (final.slot + s.toUInt64)
+      else
+        let (rest, due) := watch.due final.slot 256
+        watch := rest
+        looks := due
+      for sl in looks do
         if waitingAt waiting sl == Sbpf.notFound then
           let w ← savedBlock blocksDir sl
           if w.block.error == "" then
             waiting := waiting.push w
+            -- (with --timing: how long after its file was written it was found, and how)
+            if timing then
+              let written ← Sys.writtenMs s!"{blocksDir}/{sl}.block"
+              let nowWall ← Sys.nowMs
+              IO.println s!"timing: slot {sl}: found {if written != 0 && nowWall >= written then nowWall - written else 0} ms after its file was written, {if !watch.on then "looked for" else if every then "looked for with the others (each second)" else "named by the watch"}"
             -- (found: when it was asked for, if it was, for the `fetch` line)
             let wasAsked := askSlot[sl.toNat % 4096]'(by omega) == sl
             let first := askFirst[sl.toNat % 4096]'(by omega)
@@ -4907,8 +4939,12 @@ def main : IO Unit := do
         phases := Phase.restart phases
         sinceN := n
       phases ← Phase.lap phases Phase.loop
-    -- (or until the answer about a certificate comes, if one was asked for)
-    prover ← prover.wait 20
+    -- (or until the answer about a certificate comes, if one was asked for; with --block-watch, or until a
+    -- file arrives, if no answer is to come: one that is waits on its ring, 5 ms at a time)
+    if watch.on && !(prover.on && prover.out) then
+      watch.wait 20
+    else
+      prover ← prover.wait (if watch.on then 5 else 20)
     phases ← Phase.lap phases Phase.sleep
   if live || timing then
     phases ← Phase.lap phases Phase.loop
