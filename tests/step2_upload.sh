@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 . "$(dirname "$0")/step2_fixture.sh"
-export STUB_LOG="$tmp/writes" DEST='s3://fixture/run'
+export STUB_LOG="$tmp/writes" S3_LOG="$tmp/s3-upload.log" DEST='s3://fixture/run'
 mkdir -p "$DATA/state-pre" "$DATA/state-partial.part" "$DATA/state" "$DATA/step2/blocks"
 printf aaa > "$DATA/state-pre/ok"
 printf bbbbb > "$DATA/state-pre/failed"
@@ -16,6 +16,11 @@ import os, sys
 args = sys.argv[1:]
 if args[:2] != ['s3', 'cp']:
     sys.exit('AccessDenied: only PutObject is granted')
+excluded = None
+if '--exclude' in args:
+    index = args.index('--exclude')
+    excluded = args[index + 1]
+    del args[index:index + 2]
 paths = [a for a in args[2:] if not a.startswith('--')]
 source, target = Path(paths[0]), paths[1]
 assert target.startswith(os.environ['DEST'] + '/')
@@ -24,28 +29,51 @@ files = sorted(p for p in source.rglob('*') if p.is_file()) if source.is_dir() e
 failed = False
 with open(os.environ['STUB_LOG'], 'a') as log:
     for f in files:
+        if source.is_dir() and str(f.relative_to(source)) == excluded:
+            continue
         dest = target.rstrip('/') + '/' + str(f.relative_to(source)) if source.is_dir() else target
-        if os.environ.get('FAIL_ONE') and f.name == 'failed':
+        if f.name == os.environ.get('FAIL_ONE'):
             print('upload failed: ' + str(f) + ' to ' + dest, file=sys.stderr)
             failed = True
         else:
+            if dest == os.environ['DEST'] + '/step2/upload.log':
+                Path(os.environ['S3_LOG']).write_bytes(f.read_bytes())
             print(f'{f.stat().st_size} {dest}', file=log)
             if '--only-show-errors' not in args:
                 print(f'upload: {os.path.relpath(f)} to {dest}')
 sys.exit(int(failed))
 STUB
 (cd "$DATA" && sha256sum 'step2/blocks/a block' state*/[!w]* > "$tmp/before")
-for FAIL_ONE in yes ''; do
+for FAIL_ONE in failed '' upload.log; do
   export FAIL_ONE
   : > "$STUB_LOG"
+  rm -f "$S3_LOG"
+  if [ -z "$FAIL_ONE" ]; then
+    rm -f "$DATA/step2/upload.log"
+  else
+    printf 'earlier run\n' > "$DATA/step2/upload.log"
+  fi
   rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
   if [ -n "$FAIL_ONE" ]; then
-    [ "$rc" != 0 ] && grep -F 'FAILED in part' "$tmp/out" >/dev/null
+    [ "$rc" = 1 ] || { cat "$tmp/out"; exit 1; }
+    grep -F 'FAILED in part' "$tmp/out" >/dev/null
     grep -F 'upload failed:' "$DATA/step2/upload.log" >/dev/null ||
       { echo 'the failed object was not reported'; cat "$DATA/step2/upload.log"; exit 1; }
   else
     [ "$rc" = 0 ] || { cat "$tmp/out"; exit 1; }
     grep -F '5 s3://fixture/run/state-pre/failed' "$STUB_LOG" >/dev/null
+  fi
+  if [ "$FAIL_ONE" = upload.log ]; then
+    [ ! -e "$S3_LOG" ] || { echo 'unexpected earlier upload of upload.log'; exit 1; }
+  else
+    [ "$(tail -1 "$STUB_LOG" | cut -d' ' -f2-)" = "$DEST/step2/upload.log" ] ||
+      { echo 'upload.log was not uploaded last'; exit 1; }
+    [ "$(grep -Fc " $DEST/step2/upload.log" "$STUB_LOG")" = 1 ]
+    grep -F " to $DEST/state-final/state.json" "$S3_LOG" >/dev/null
+    if [ "$FAIL_ONE" = failed ]; then
+      grep -Fx 'earlier run' "$S3_LOG" >/dev/null
+      grep -F 'upload failed:' "$S3_LOG" >/dev/null
+    fi
   fi
   grep -F '7 s3://fixture/run/step2/blocks/a block' "$STUB_LOG" >/dev/null
   grep -F '3 s3://fixture/run/state-pre/ok' "$STUB_LOG" >/dev/null
