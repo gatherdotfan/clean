@@ -54,6 +54,7 @@ network: outside a loopback-only namespace it re-runs itself in one (`sudo unsha
 | deltas-check | `--lattice-deltas --lattice-deltas-check` | every block's lattice also worked out here and compared |
 | fork-0, fork-3584, fork-13312 | bench, 16 processes | fork cost at 0, 3.5 GB (mainnet's node), 13 GB (run 4's executor) resident |
 | turn-3584 | bench, one process | the reference for the fork cells |
+| memory-off, memory-deltas | `--workers 7`, and `--lattice-deltas` | memory over the whole run 4 range (below) |
 
 A cell whose option the binary does not list (`replay --help`) is skipped and said so: build the combination
 the bed is for (main, which has #285 since 88a61af, with #273 and #290).
@@ -63,6 +64,29 @@ control (payout `lattice`, `hashed_end`, `new_bank`; `counted_here` 0); deltas-c
 `started_ms` against ballast; `leftover` 0 everywhere. VmHWM includes the account cache: on the scale store
 the measured process peaked at 6.8 GB in control and 1.3 GB with `--lattice-deltas`, its cache holding the
 same 1,201,177 accounts in 2,869 MB and 525 MB.
+
+## Memory cells
+
+memory-off and memory-deltas replay every saved block of run 4 from state-pre (about 88,000 blocks, the boundary
+and its payout among them) with `--timing` and `--workers 7`, the second adding `--lattice-deltas`; they
+decide whether deltas also cures run 4's growth of main by ~1.8 GB/h (main kept each account's 2 KB lattice
+contribution in its account cache). For a fair comparison both start alike: from a fresh copy of state-pre,
+with the page cache dropped (cold), the account cache at its default, one after the other, after every other
+cell. Every 30 s (`--sample-every`) a row of the cell's `memory-NAME.tsv`: seconds, slot, blocks executed,
+main's RSS and VmHWM, the sum over every process of the binary of RSS (a page shared after a fork counted in
+each) and of PSS (counted once), the number of processes, and the account cache's accounts and MB (from the last
+`timing:` line that says it). Their `epoch.tsv` rows add: blocks executed, last slot, RSS and PSS at the end,
+main's growth per hour and per 1,000 blocks and the PSS sum's per 1,000 blocks (least squares over the samples
+after the first fifth), the cache at the end, VmHWM of every process (replay-cpu.py). Per 1,000 blocks is the
+figure to set beside run 4 (which executed ~18,600 blocks an hour at the tip, so 1.8 GB/h is ~97 MB per 1,000).
+The identity gates: every block MATCHes, the run reaches the end of the saved blocks, and both cells execute the
+same slots to the same last bank hash. Each may take `--memory-timeout` (8 h).
+
+## Duration
+
+About 1.5–2 h for the epoch cells (prep 30–60 min; 8 replay cells of ~5 min; 4 turn cells of ~2 min), then
+about 2.5 h for each memory cell (run 4 caught up at ~10 blocks/s after its restart; ~88,000 blocks), so about
+7 h in all; the memory cells' logs are a few hundred MB each. `--only` runs a subset.
 
 ## Dry run
 
@@ -79,3 +103,5 @@ over). Medians, ms: the turn 3,317 / 3,741 (control), 1,126 / 1,278 (rw8), 1,030
 6-8 ms; payout blocks' lattice hash 14-17 (control), 4 (deltas, all 659 blocks sent, 0 counted here), 24
 (deltas-check); hashed at the end 4,850 accounts (control) and 621 (deltas); the bench's fork cost 5 ms
 from 0.4 GB and 55 ms from 4 GB resident.
+
+The memory cells, on the same store (708 blocks, `--sample-every 5`): see the PR.

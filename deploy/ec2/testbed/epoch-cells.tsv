@@ -11,10 +11,12 @@
 #   name     the cell's name (results: epoch.tsv, cell-NNNN-NAME-rR/)
 #   kind     replay: `leansol replay --resume --count N --timing` over the boundary and the whole payout;
 #            turn: the turn alone (deploy/ec2/bench/epoch_turn.lean) on state-pre's store, the process first
-#            holding BALLAST_MB of memory written to, so that its fork copies page tables of that size
+#            holding BALLAST_MB of memory written to, so that its fork copies page tables of that size;
+#            memory: `leansol replay --timing` from state-pre over every saved block of run 4 (~88,000, hours),
+#            memory sampled every 30 s into memory-NAME.tsv in the cell's directory; these run last
 #   rounds   how many times it runs; rounds interleave (control, rw8, rw16, control, rw8, rw16, ...)
 #   needs    the option the binary must list in `replay --help` (or the bench argument), else SKIP; - for none
-#   args     replay: options added to the control's; turn: BALLAST_MB WORKERS
+#   args     replay and memory: the options; turn: BALLAST_MB WORKERS
 #   what     what it measures
 #
 # name	kind	rounds	needs	args	what
@@ -27,3 +29,5 @@ fork-0	turn	1	WORKERS	0 16	the turn in 16 processes from a process holding nothi
 fork-3584	turn	1	WORKERS	3584 16	fork cost at 3.5 GB resident (mainnet's node at epoch 1107)
 fork-13312	turn	1	WORKERS	13312 16	fork cost at 13 GB resident (run 4's executor: 13,449 MB its own)
 turn-3584	turn	1	-	3584 0	the turn in one process at 3.5 GB: the bench's reference for the three above (turn.bin must be the same file in all four)
+memory-off	memory	1	-	--workers 7	memory over the whole run 4 range, deltas off: main's RSS and VmHWM, the sum over every leansol process (RSS, PSS), the account cache's size, every 30 s; growth per hour and per 1,000 blocks (run 4's main grew ~1.8 GB/h)
+memory-deltas	memory	1	--lattice-deltas	--workers 7 --lattice-deltas	the same with --lattice-deltas: whether main still keeps each account's 2 KB lattice contribution (2,869 vs 525 MB of cache for the same accounts on the scale store)

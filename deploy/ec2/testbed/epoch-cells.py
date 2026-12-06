@@ -39,7 +39,10 @@ EPOCH_COLUMNS = ["cell", "name", "round", "kind", "args", "status", "cold", "sec
                  "new_bank_p50", "new_bank_p90", "new_bank_max", "lattice_p50", "lattice_p90", "lattice_max",
                  "hashed_end_p50", "hashed_end_p90", "hashed_end_max", "sent_blocks", "counted_here",
                  "main_vmhwm_kib", "other_vmhwm_max_kib", "vmhwm_sum_kib", "processes", "leftover",
-                 "rewards_sha256", "stakes_sha256", "turn_bin_sha256", "final_hash"]
+                 "rewards_sha256", "stakes_sha256", "turn_bin_sha256", "final_hash",
+                 "executed", "last_slot", "slots_sha256", "mem_samples", "mem_main_rss_end_kib", "mem_main_gb_per_h",
+                 "mem_main_mb_per_1000_blocks", "mem_sum_rss_end_kib", "mem_sum_pss_end_kib",
+                 "mem_sum_pss_mb_per_1000_blocks", "mem_cache_mb_end", "mem_cache_accounts_end"]
 SLOT_FILE = re.compile(r"(0|[1-9][0-9]*)\.block")
 
 
@@ -65,6 +68,8 @@ def arguments():
     p.add_argument("--prep-stall", type=int, default=900, help="seconds the checkpoint may go without executing a block")
     p.add_argument("--fallback-factor", type=int, default=4, help="without a checkpoint (the prep failed), each cell "
                    "may take this many times --timeout")
+    p.add_argument("--memory-timeout", type=int, default=28800, help="seconds a memory cell may take (the whole range)")
+    p.add_argument("--sample-every", type=int, default=30, help="seconds between a memory cell's samples")
     p.add_argument("--warm", action="store_true", help="do not drop the page cache before each cell")
     p.add_argument("--allow-slow-copy", action="store_true", help="full state copies if reflink fails")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the commands; run nothing")
@@ -82,7 +87,7 @@ def read_cells(path, only):
         if not line.strip() or line.startswith("#"):
             continue
         name, kind, rounds, needs, cargs, what = line.split("\t")
-        if kind not in ("replay", "turn") or not re.fullmatch(r"[a-z0-9-]+", name):
+        if kind not in ("replay", "turn", "memory") or not re.fullmatch(r"[a-z0-9-]+", name):
             raise ValueError(f"{path}: bad cell {line!r}")
         cells.append(dict(name=name, kind=kind, rounds=int(rounds), needs=needs, args=shlex.split(cargs), what=what))
     if only:
@@ -95,11 +100,12 @@ def read_cells(path, only):
 
 
 def schedule(cells):
-    """Rounds interleave: every cell's first round, then every second round, ..."""
+    """Rounds interleave: every cell's first round, then every second round, ...; the memory cells (hours each)
+    come last."""
     out = []
     for r in range(max((c["rounds"] for c in cells), default=0)):
         out += [(c, r + 1) for c in cells if c["rounds"] > r]
-    return out
+    return [x for x in out if x[0]["kind"] != "memory"] + [x for x in out if x[0]["kind"] == "memory"]
 
 
 def replay_options(binary):
@@ -329,6 +335,124 @@ def run_turn(bench, state, cell, cargs, exes, timeout):
     return rc, digest
 
 
+DETAIL = re.compile(r"^slot (\d+): \d+ transactions \(\d+ failed\), .* · \d+ ms$")
+VERDICT = re.compile(r"^\s*the block's (\S+)\s+(MATCH|\(differs\))(?=\s|$)")
+CACHE = re.compile(r"the cache holds (\d+) accounts, (\d+) MB of \d+")
+RAN_OUT = re.compile(r"^leansol replay: no block is saved for the slots after (\d+)")
+
+
+def kib(pid, field):
+    v = proc_field(pid, field)
+    return int(v.split()[0]) if v else 0
+
+
+def pss(pid):
+    try:
+        for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+            if line.startswith("Pss:"):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+
+def slope(xs, ys):
+    """Least squares: how much y grows per unit of x (over the samples after the first fifth: the start's loading
+    and the cache's first filling left out)."""
+    k = len(xs) // 5
+    xs, ys = xs[k:], ys[k:]
+    if len(xs) < 2 or max(xs) == min(xs):
+        return ""
+    mx, my = statistics.fmean(xs), statistics.fmean(ys)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs)
+
+
+def run_memory(args, state, blocks, count, resume, flags, cell, exes, timeout, name):
+    """One replay over the whole range (`--timing`, under replay-cpu.py for VmHWM at the end), its memory sampled
+    every --sample-every seconds into memory-NAME.tsv: the measured process's RSS and VmHWM, the sum over every
+    process of the binary (RSS, and PSS, which counts a page shared after a fork once), the account cache's size
+    from the last `timing:` line that says it. The run ends where the saved blocks do."""
+    argv = [str(args.binary), "replay", "--state", str(state), "--blocks", str(blocks), "--count", str(count),
+            "--timing"] + (["--resume"] if resume else []) + flags
+    cmd = [sys.executable, str(EC2 / "replay-cpu.py"), str(cell / "cpu.tsv"), "--", *argv]
+    seen = dict(slot="", executed=0, cache_accounts="", cache_mb="")
+    samples = []
+    done = threading.Event()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                            start_new_session=True)
+    start = time.monotonic()
+    state_ = dict(timed_out=False)
+
+    def sample():
+        with (cell / f"memory-{name}.tsv").open("x") as f:
+            out = csv.writer(f, delimiter="\t", lineterminator="\n")
+            out.writerow(["seconds", "slot", "executed", "main_rss_kib", "main_hwm_kib", "sum_rss_kib", "sum_pss_kib",
+                          "processes", "cache_accounts", "cache_mb"])
+            while not done.wait(args.sample_every):
+                pids = [p for p in ours(exes)]
+                roots = [p for p in pids if proc_field(p, "PPid") == str(proc.pid)]
+                if not roots:
+                    continue
+                row = [round(time.monotonic() - start), seen["slot"], seen["executed"], kib(roots[0], "VmRSS"),
+                       kib(roots[0], "VmHWM"), sum(kib(p, "VmRSS") for p in pids), sum(pss(p) for p in pids),
+                       len(pids), seen["cache_accounts"], seen["cache_mb"]]
+                samples.append(row)
+                out.writerow(row)
+                f.flush()
+                if time.monotonic() - start > timeout and not state_["timed_out"]:
+                    state_["timed_out"] = True
+                    proc.send_signal(signal.SIGTERM)  # replay-cpu.py stops the replay, then writes cpu.tsv
+
+    thread = threading.Thread(target=sample, daemon=True)
+    thread.start()
+    slots, matches, final_hash, problem, ran_out = [], 0, "", "", None
+    with (cell / "replay.log").open("x") as log:
+        for line in proc.stdout:
+            log.write(line)
+            if found := DETAIL.match(line):
+                slots.append(int(found[1]))
+                seen["slot"], seen["executed"] = int(found[1]), len(slots)
+            elif found := VERDICT.match(line):
+                if found[2] == "(differs)" and not problem:
+                    problem = f"bank hash differs at slot {slots[-1] if slots else '?'}"
+                    proc.send_signal(signal.SIGUSR1)
+                elif found[2] == "MATCH":
+                    matches += 1
+                    final_hash = found[1]
+            elif found := RAN_OUT.match(line):
+                ran_out = int(found[1])
+            elif found := CACHE.search(line):
+                seen["cache_accounts"], seen["cache_mb"] = int(found[1]), int(found[2])
+            elif line.startswith("leansol replay: ") and not problem:
+                problem = line.strip()
+    rc = proc.wait()
+    done.set()
+    thread.join()
+    last = max((int(p.name.split(".")[0]) for p in blocks.iterdir() if SLOT_FILE.fullmatch(p.name)), default=0)
+    if state_["timed_out"]:
+        problem = f"timeout after {timeout} s"
+    elif not problem and not (rc == 0 or (ran_out is not None and ran_out + 64 >= last)):
+        problem = f"replay exit {rc}" + (f", out of blocks at slot {ran_out} of {last}" if ran_out is not None else "")
+    if not problem and (not slots or matches != len(slots)):
+        problem = "a block without its MATCH"
+    t = [r[0] for r in samples]
+    n = [r[2] for r in samples]
+    main = [r[3] for r in samples]
+    total_pss = [r[6] for r in samples]
+    g_h = slope(t, main)
+    mb_k = slope(n, main)
+    pss_k = slope(n, total_pss)
+    end = samples[-1] if samples else [""] * 10
+    return problem or "ok", dict(
+        executed=len(slots), last_slot=slots[-1] if slots else "", final_hash=final_hash,
+        slots_sha256=hashlib.sha256(" ".join(map(str, slots)).encode()).hexdigest()[:16], mem_samples=len(samples),
+        mem_main_rss_end_kib=end[3], mem_main_gb_per_h=round(g_h * 3600 / 1048576, 3) if g_h != "" else "",
+        mem_main_mb_per_1000_blocks=round(mb_k * 1000 / 1024, 1) if mb_k != "" else "",
+        mem_sum_rss_end_kib=end[5], mem_sum_pss_end_kib=end[6],
+        mem_sum_pss_mb_per_1000_blocks=round(pss_k * 1000 / 1024, 1) if pss_k != "" else "",
+        mem_cache_mb_end=seen["cache_mb"], mem_cache_accounts_end=seen["cache_accounts"])
+
+
 def prep(args, source, out, mode):
     """The checkpoint: state-pre copied, then `replay --live --until` over the saved blocks to just before the
     boundary (no node: --fetchers 0, --node on a closed port of 127.0.0.1)."""
@@ -385,7 +509,9 @@ def staged(job):
     exes = {str(args.binary)}
     mode = copy_mode(source / "state-pre", out, args.allow_slow_copy)
     timeout = args.timeout
-    if args.no_checkpoint:
+    if not any(c["kind"] == "replay" for c, _ in job["plan"]):
+        start = source / "state-pre"
+    elif args.no_checkpoint:
         start = source / "state-pre"
     elif args.checkpoint:
         start = args.checkpoint
@@ -408,6 +534,18 @@ def staged(job):
     count = min(ahead + args.after, have)
     say(f"cells: from slot {low} ({'checkpoint, --resume' if resume else 'the store as loaded'}), {count} blocks "
         f"({ahead} before the boundary, {have} saved)")
+    # (the memory cells: from state-pre, over every saved block after it)
+    pre = source / "state-pre"
+    pre_slot = bank_slot(pre)
+    pre_resume = pre_slot is not None
+    if pre_slot is None:
+        pre_slot = json.loads((pre / "state.json").read_text()).get("slot", 0) if (pre / "state.json").is_file() else 0
+    all_blocks, all_count = None, 0
+    if any(c["kind"] == "memory" for c, _ in job["plan"]):
+        all_blocks = out / "blocks-all"
+        all_count = link_blocks(source, all_blocks, pre_slot, 2 ** 64)
+        say(f"memory cells: from state-pre (slot {pre_slot}), over {all_count} saved blocks")
+    memory_ref = None
     bench = None
     if any(c["kind"] == "turn" for c, _ in job["plan"]):
         bench = out / "epoch_turn"
@@ -458,6 +596,20 @@ def staged(job):
                     reference["rewards"] = reference["rewards"] or row["rewards_sha256"]
                 elif status == "ok" and row["stakes_sha256"] != reference.get("stakes"):
                     status = "next epoch's stakes differ from the first cell's"
+            elif c["kind"] == "memory":
+                flags = c["args"] + shlex.split(args.base)
+                with tempfile.TemporaryDirectory(prefix="work-", dir=out) as work:
+                    state = Path(work) / "state"
+                    subprocess.run(["cp", "-aL", mode, "--", str(pre), str(state)], check=True)
+                    with Watch(str(cell / "cpu.tsv").encode(), exes, before, args.memory_timeout + 600) as watch:
+                        status, m = run_memory(args, state, all_blocks, all_count, pre_resume, flags, cell, exes,
+                                               args.memory_timeout, c["name"])
+                row.update(epoch_metrics(cell / "replay.log", args.boundary), **m)
+                if status == "ok":
+                    mine = (m["slots_sha256"], m["final_hash"])
+                    memory_ref = memory_ref or mine
+                    if mine != memory_ref:
+                        status = "slots or last bank hash differ from the first memory cell's"
             else:
                 if bench is None:
                     raise ValueError("no bench")
@@ -482,7 +634,10 @@ def staged(job):
             say(f"cell {number} {c['name']} r{rnd}: {status}, {row['seconds']} s; turn {row.get('turn_ms', '')} ms "
                 f"(started {row.get('started_ms', '')} ms); payout {row.get('payout_blocks', '')} blocks, lattice p50 "
                 f"{row.get('lattice_p50', '')} ms, hashed at the end p50 {row.get('hashed_end_p50', '')}; main VmHWM "
-                f"{main} KiB, {nproc} processes, {len(watch.leftover)} left over")
+                f"{main} KiB, {nproc} processes, {len(watch.leftover)} left over"
+                + (f"; {row.get('executed')} blocks to slot {row.get('last_slot')}, main RSS {row.get('mem_main_rss_end_kib')} "
+                   f"KiB at the end, growing {row.get('mem_main_gb_per_h')} GB/h, {row.get('mem_main_mb_per_1000_blocks')} "
+                   f"MB per 1000 blocks; cache {row.get('mem_cache_mb_end')} MB" if c["kind"] == "memory" else ""))
     say("EPOCH-CELLS-END")
 
 
@@ -502,7 +657,10 @@ def main():
             print(f"SKIP {c['name']}: {c['needs']} absent from this build", file=sys.stderr)
     for number, (c, rnd) in enumerate(plan, start=1):
         line = (f"leansol replay --resume --count N --timing {shlex.join(c['args'] + shlex.split(args.base))}"
-                if c["kind"] == "replay" else f"epoch_turn STATE-PRE OUT turn {shlex.join(c['args'])}")
+                if c["kind"] == "replay" else
+                f"leansol replay (from state-pre, every saved block) --timing {shlex.join(c['args'] + shlex.split(args.base))}"
+                f"; memory every {args.sample_every} s" if c["kind"] == "memory" else
+                f"epoch_turn STATE-PRE OUT turn {shlex.join(c['args'])}")
         print(f"cell {number:2} {c['name']:<13} r{rnd}  {line}")
     if args.dry_run:
         return
