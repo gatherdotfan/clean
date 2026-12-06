@@ -1,0 +1,9 @@
+5 validators (one without a BLS key, one without a collector, one without either): 816 bytes
+as stakes-12.bin: whole
+read back: epoch 12, total 15000000, 5 validators
+  validator 0: as written (stake 1000000, commission 0, BLS key 48 bytes, collector 32 bytes)
+  validator 1: as written (stake 2000000, commission 100, BLS key 0 bytes, collector 32 bytes)
+  validator 2: as written (stake 3000000, commission 200, BLS key 48 bytes, collector 0 bytes)
+  validator 3: as written (stake 4000000, commission 300, BLS key 0 bytes, collector 0 bytes)
+  validator 4: as written (stake 5000000, commission 400, BLS key 48 bytes, collector 32 bytes)
+a file of before: reads as written; written again, the same bytes: true
