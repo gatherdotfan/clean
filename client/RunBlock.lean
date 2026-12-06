@@ -185,12 +185,14 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   let mut peers := peers0
   let mut shreds : Vector ByteArray Shred.maxData := Vector.replicate Shred.maxData ByteArray.empty
   let mut last := knownLast
+  let mut first := if knownLast < Shred.maxData && tail != 0 then knownLast + 1 - tail else 0
+  let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1 - first
   let mut have_ : UInt64 := 0
   -- shreds in hand before asking: only the others are requested
   for h : i in [0:already.size] do
     let p := already[i]'h.upper
     if h2 : i < Shred.maxData then
-      if p.size != 0 && i <= knownLast then
+      if p.size != 0 && first <= i && i <= knownLast then
         shreds := shreds.set i p h2
         have_ := have_ + 1
   let mut requests : UInt64 := 0
@@ -200,8 +202,6 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   let mut nonce : UInt64 := 1
   -- when each shred was last asked for
   let mut asked : Vector UInt64 Shred.maxData := Vector.replicate Shred.maxData 0
-  let mut first := 0
-  let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1
   let started ← Sys.monoMs
   let deadline := started + budgetMs
   let mut round : UInt64 := 0
@@ -283,7 +283,7 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
                 last := h.index.toNat
                 first := if tail != 0 && last + 1 > tail then last + 1 - tail else 0
                 wanted := last + 1 - first
-                have_ := if tail == 0 then countRange shreds first last else 0
+                have_ := countRange shreds first last
               if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (first <= h.index.toNat && h.index.toNat <= last) then
                 shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
