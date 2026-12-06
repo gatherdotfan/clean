@@ -1,2 +1,4 @@
 both responders got a request: true
 another candidate got the retry: true
+last candidate also got a retry with one responder: true
+both responders asked: true, silent peer asked: false

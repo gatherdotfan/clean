@@ -283,6 +283,11 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
           nonce := nonce + 1
           requests := requests + 1
     else
+      let mut responders := 0
+      for p in peers do
+        if p.state == 1 then
+          responders := responders + 1
+          if responders == 2 then break
       let mut sent := 0
       for h2 : i in [first:last + 1] do
         have hi : i < Shred.maxData := by have : i < last + 1 := h2.upper; omega
@@ -290,21 +295,19 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
         if shreds[i].size == 0 && sent < 400 && now - askedAt >= 200 then
           if peers.size == 0 || (← Sys.monoMs) >= deadline then
             break
-          let mut chosen := peers.size
-          if askedAt != 0 then
-            -- A retry for this position goes to the next candidate, even if it has yet to reply.
-            chosen := (previousPeer + 1) % peers.size
-          else
-            -- For a new position, rotate among peers that have replied, then fall back to the rest.
-            for _ in [0:peers.size] do
-              turn := (turn + 1) % peers.size.toUInt64
-              if h3 : turn.toNat < peers.size then
-                if (peers[turn.toNat]'h3).state == 1 then
-                  chosen := turn.toNat
-                  break
-            if chosen >= peers.size then
-              turn := (turn + 1) % peers.size.toUInt64
-              chosen := turn.toNat
+          -- Prefer the next responder. With fewer than two, rotate retries through
+          -- every candidate so later peers also get a chance to answer.
+          let start := if askedAt == 0 then turn else previousPeer.toUInt64
+          let next := (start + 1) % peers.size.toUInt64
+          let mut chosen := next.toNat
+          let count := if askedAt == 0 then peers.size else if responders == 2 then peers.size - 1 else 0
+          for j in [0:count] do
+            let k := ((next + j.toUInt64) % peers.size.toUInt64).toNat
+            if hk : k < peers.size then
+              if peers[k].state == 1 then
+                chosen := k
+                break
+          if askedAt == 0 then turn := chosen.toUInt64
           if h3 : chosen < peers.size then
             asked := asked.set i (now, chosen)
             let p := peers[chosen]'h3
