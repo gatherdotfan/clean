@@ -1154,12 +1154,14 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
 /-- Pays the stake rewards `rows[from_, to)` of the epoch `ended` (see `turn`): each stake account gains
 its reward and takes on the stake and credits worked out for it, the stake no more than its balance can
 back. Returns the accounts as it leaves them, among them the record of what has been paid, which `last`
-closes; and the lamports created. -/
+closes; each of them as it found it, in the same order (so that the block need not read them again); and the
+lamports created. -/
 def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : Nat) (ended : UInt64) (last : Bool)
-    : IO (Array Sbpf.Account × UInt64) := do
+    : IO (Array Sbpf.Account × Array Sbpf.Account × UInt64) := do
   -- (no further than the rows there are)
   let stop := min to (rows.size / 56)
   let mut writes : Array Sbpf.Account := Array.emptyWithCapacity (stop - from_ + 1)
+  let mut found : Array Sbpf.Account := Array.emptyWithCapacity (stop - from_ + 1)
   let mut created : UInt64 := 0
   let mut owed : UInt64 := 0
   for k in [from_:stop] do
@@ -1175,30 +1177,32 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
       if stake == 0 && Wire.u64 rows (56 * k + 40) != 0 then
         data := Sbpf.storeAt data 172 8 ended
       writes := writes.push { a with lamports := a.lamports + reward, data := data }
+      found := found.push a
       created := created + reward
   -- (the record: what has been paid at 72, and whether payments go on at 80)
   let record ← world.get Sbpf.epochRewardsSysvar
   let mut data := if record.data.size >= 80 then Sbpf.storeAt record.data 72 8 (Wire.u64 record.data 72 + owed) else record.data
   if h : last ∧ data.size > 80 then
     data := data.set 80 0 h.right
-  return (writes.push { record with data := data }, created)
+  return (writes.push { record with data := data }, found.push record, created)
 
 /-- What the block at `height` of `epoch` (not its first) pays of the stake rewards being paid (`owing`, grouped
 by block as `owingFrom` says; see `turn`): its share (`pay`), from the height the EpochRewards sysvar records
 on. Returns the accounts as it leaves them, the lamports created, and what is owed after it. A payout goes on
 while `owingFrom` says it does, whether or not there are rewards: an epoch with none still pays over one block,
-which ends it (and sets the sysvar inactive), as Agave's `distribute_partitioned_epoch_rewards` does. -/
+which ends it (and sets the sysvar inactive), as Agave's `distribute_partitioned_epoch_rewards` does. With the
+accounts, each as it was found (`pay`). -/
 def payShare (world : World) (machine : Sbpf.Machine) (owing : ByteArray) (owingFrom : Array UInt64) (height epoch : UInt64)
-    : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64) := do
+    : IO (Array Sbpf.Account × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64) := do
   if owingFrom.size == 0 then
-    return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+    return (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, owing, owingFrom)
   let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
   let share := (height - first).toNat
   if hs : height >= first ∧ share < owingFrom.size ∧ share + 1 < owingFrom.size then
     let last := share + 2 == owingFrom.size
-    let (writes, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) last
-    return (writes, created, (if last then ByteArray.empty else owing), (if last then Array.emptyWithCapacity 0 else owingFrom))
-  return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+    let (writes, found, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) last
+    return (writes, found, created, (if last then ByteArray.empty else owing), (if last then Array.emptyWithCapacity 0 else owingFrom))
+  return (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, owing, owingFrom)
 
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
@@ -2865,6 +2869,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
   let mut opening : Array Sbpf.Account := Array.emptyWithCapacity 2
+  -- (the accounts of `opening` as a payout found them, where it did)
+  let mut openingFound : Array Sbpf.Account := Array.emptyWithCapacity 0
   if turning then
     -- (the stake rewards a block pays: by the slot params of this, the epoch's first block, the slot-time
     -- features just turned on included, as Agave sets them before it counts the blocks)
@@ -2885,18 +2891,24 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   else
     -- the blocks after it each pay a share of the stake rewards
     let payFrom ← Sys.monoMs
-    let (writes, created, owingNow, owingFromNow) ← payShare world machine owing owingFrom height epoch
+    let (writes, found, created, owingNow, owingFromNow) ← payShare world machine owing owingFrom height epoch
     if o.timing && owingFrom.size >= 2 then
       let took := (← Sys.monoMs) - payFrom
       let share := (height - Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0).toNat
       if h : share < owingFrom.size ∧ share + 1 < owingFrom.size then
         IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'h.2 - owingFrom[share]'h.1} accounts paid in {took} ms"
     opening := writes
+    openingFound := found
     supply := supply + created
     owing := owingNow
     owingFrom := owingFromNow
-  for a in (opening.push newHashes).push newClock do
-    let was ← world.get a.key
+  let openingAll := (opening.push newHashes).push newClock
+  for h : i in [0:openingAll.size] do
+    let a := openingAll[i]'h.upper
+    -- (a stake account a payout found is as it found it still, unless one before it here changed it)
+    let was ← if h2 : i < openingFound.size then
+        if Sbpf.accountAt touchedSlots touched a.key == Sbpf.notFound then pure (openingFound[i]'h2) else world.get a.key
+      else world.get a.key
     touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
     touched := touched.push was
     touchedHashes := touchedHashes.push (world.hashOf was.key)
