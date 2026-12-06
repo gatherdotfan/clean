@@ -540,7 +540,7 @@ record_profile() {  # PID SECONDS FILE: keep the sampled executable's hash besid
 }
 
 cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and its busiest worker, at once
-  local secs=${1:-60} pid w i=0 workers=() busiest stamp out p name jobs=() rc=0
+  local secs=${1:-60} pid w i=0 workers=() busiest stamp out p name jobs=() files=() recorded=() rc=0
   case "$secs" in ''|*[!0-9]*|0) echo "step2: profile [SECONDS], a whole number (60 if left out)"; exit 1 ;; esac
   alive replay || { echo "step2: the executor is not running"; exit 1; }
   command -v perf >/dev/null || { echo "step2: perf is not installed (deploy/ec2/setup.sh installs it)"; exit 1; }
@@ -565,8 +565,11 @@ cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and it
     if [ "$p" = "$pid" ]; then name=main; else name=worker-$p; fi
     record_profile "$p" "$secs" "$RUN/perf/$name-$stamp.data" > "$RUN/perf/$name-$stamp.log" 2>&1 &
     jobs+=("$!")
+    files+=("$RUN/perf/$name-$stamp.data")
   done
-  for p in "${jobs[@]}"; do wait "$p" || rc=1; done
+  for i in "${!jobs[@]}"; do
+    if wait "${jobs[i]}" && [ -s "${files[i]}" ]; then recorded+=("${files[i]}"); else rc=1; fi
+  done
   {
     echo "# perf, ${secs}s from $stamp; the data files are in $RUN/perf (kept: remove them when done)."
     echo "# On-CPU time only: time asleep waiting on disk or on another process is not here (see procs.log)."
@@ -587,6 +590,9 @@ cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and it
     done
   } > "$out"
   cat "$out"
+  if [ "${#recorded[@]}" -gt 0 ]; then
+    "$REPO/deploy/ec2/name-profile.sh" "${recorded[@]}" | tee -a "$out" || rc=1
+  fi
   return "$rc"
 }
 
