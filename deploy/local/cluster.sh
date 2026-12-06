@@ -203,12 +203,16 @@ cmd_status() {
 }
 
 cmd_stop() {  # TERM, to each one's process group: none handles INT, and a script's background jobs ignore it
-  local name pid
+  local name pid failed=0
   for name in vote replay node agave; do
     [ -f "$DATA/run/$name.pid" ] || continue
     pid=$(cat "$DATA/run/$name.pid")
-    if kill -0 "$pid" 2>/dev/null; then sudo kill -TERM -- "-$pid"; say "$name stopped"; fi
+    if kill -0 "$pid" 2>/dev/null; then
+      if sudo kill -TERM -- "-$pid"; then say "$name stopped"; else failed=1; fi
+    fi
   done
+  [ "$failed" -eq 0 ] || return 1
+  rm -f -- "$RING"
 }
 
 AGAVE_SRC=${AGAVE_SRC:-$(cd "$AGAVE/../../agave-4.3.2" 2>/dev/null && pwd)}
