@@ -57,7 +57,7 @@ def executor : IO Unit := do
       Sys.exit 0
     pids := pids.push pid
     pool := pool.push ⟨ask, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
-      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid⟩
+      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   -- the second worker dies before it answers
   Sys.kill pids[1]! 9
   waitFor pids[1]!

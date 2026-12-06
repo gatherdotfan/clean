@@ -1,0 +1,5 @@
+not tried: as a leader
+not begun: the block's loop never waited for an answer
+not begun: of the block's 12 waits for an answer, 9 found one there at once, 3 had a transaction to run here first
+its lamports alone changed: a reason not to take it ahead: false
+a vote account it read changed in the block (its data (3762 bytes, now 3731), its lamports), CX7Snfaxf1oVFyZPQpjgjMwhU8oyU9UYmRVtncw8hGP7
