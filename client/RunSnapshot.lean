@@ -740,19 +740,22 @@ def manifestWrong (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) 
   return ""
 
 /-- An update that fails puts the store back: each log cut back to its old length (the old index points into no
-more of it), the new files dropped, and state.json as it was. A log that cannot be opened or cut back is not
-as it was, nor then is the store: state.json is not written back, and the store is no store. Exits with
+more of it), the new files dropped, and state.json as it was. A regular log already at its old length needs
+no write access. If a log needs cutting back and cannot be restored, state.json is not written back, and the store is no store. Exits with
 status 2 when the store is not back as it was, so that whoever ran the update knows the directory holds no store. -/
 def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : IO Unit := do
   let mut lost := ""
   for h : id in [0:logLengths.size] do
-    let fd ← Sys.openFile (Accounts.Shard.path dir "accounts" id) 2
-    if Sys.isErr fd then
-      lost := if lost == "" then toString id else s!"{lost}, {id}"
-    else
-      if !(← Sys.cutTo fd (logLengths[id]'h.upper)) then
+    let path := Accounts.Shard.path dir "accounts" id
+    let original := logLengths[id]'h.upper
+    if !(← Sys.regularFileOfSize path original) then
+      let fd ← Sys.openFile path 2
+      let mut restored := false
+      if !(Sys.isErr fd) then
+        restored ← Sys.cutTo fd original
+        Sys.close fd
+      if !restored then
         lost := if lost == "" then toString id else s!"{lost}, {id}"
-      Sys.close fd
     Sys.unlink (newIndex dir id)
   Sys.unlink s!"{dir}/manifest.new"
   Sys.unlink s!"{dir}/status_cache.new"

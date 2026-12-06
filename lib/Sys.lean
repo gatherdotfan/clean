@@ -896,6 +896,18 @@ def sizeOrWhy (path : String) : IO (UInt64 × UInt64) := do
   close fd
   return r
 
+/-- True if `path` names a regular file of the given length, without opening it for writing. -/
+def regularFileOfSize (path : String) (length : UInt64) : IO Bool := do
+  let name := path.toUTF8.push 0
+  let st := scratch 144
+  let p := Unsafe.addr st + 24
+  let r ← syscall 4 (Unsafe.addr name + 24) p 0 0 0 0  -- stat
+  if isErr r then
+    return false
+  let mode ← Mem.load32 (p + 24)
+  let size ← Mem.load64 (p + 48)
+  return (mode &&& 0xf000) == 0x8000 && size == length
+
 /-- A pipe: what is written to the second descriptor is read from the first. -/
 def pipe : IO (UInt64 × UInt64) := do
   let fds := scratch 8

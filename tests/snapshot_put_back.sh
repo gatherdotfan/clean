@@ -22,6 +22,21 @@ for mode in "" --one-process; do
   s=$W/store$mode
   $B snapshot --file $FULL --accounts $s --workers 4 --nodes 127.0.0.1:9 > $W/load.txt 2>&1 ||
     { bad "full snapshot of slot 520"; tail -3 $W/load.txt; continue; }
+  # A worker cannot append to a read-only log. Its original bytes need no truncation.
+  if [ "$(id -u)" -ne 0 ]; then
+    r=$W/read-only$mode
+    cp -R "$s" "$r" || exit 1
+    chmod 444 "$r/accounts-02.bin" || exit 1
+    $B snapshot $mode --incremental-file "$I736" --accounts "$r" --nodes 127.0.0.1:9 > "$W/readonly.txt" 2>&1
+    code=$?
+    if [ "$code" -eq 1 ] && grep -q 'is back as it was' "$W/readonly.txt" &&
+       cmp -s "$s/state.json" "$r/state.json" && cmp -s "$s/accounts-02.bin" "$r/accounts-02.bin"; then
+      ok "the unchanged read-only log and the original state are preserved${mode:+ ($mode)}"
+    else
+      bad "rollback of an unchanged read-only log: exit $code, expected 1 and the original store"
+      tail -3 "$W/readonly.txt"
+    fi
+  fi
   mv $s/accounts-02.bin $W/accounts-02$mode.bin
   mkdir $s/accounts-02.bin
   $B snapshot $mode --incremental-file $I736 --accounts $s --nodes 127.0.0.1:9 > $W/out.txt 2>&1
