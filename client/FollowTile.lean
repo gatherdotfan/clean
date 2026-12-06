@@ -324,6 +324,11 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (minFree : UIn
   m.add M.blockEntryTotal r.entries.toUInt64
   return closed
 
+/-- A repair-directory pass spreads its first picks while still visiting every row. -/
+def repairStride (count : Nat) : UInt64 :=
+  -- A directory cannot hold 61 × 67 × 71 rows, so one of these primes is coprime to its size.
+  if count % 61 != 0 then 61 else if count % 67 != 0 then 67 else 71
+
 end Follow
 
 /-- The nodes without stake that take shreds, by identity, in the order of Agave's retransmit list: the
@@ -429,8 +434,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
         let mut peers := repairPeers
         let mut at_ := turn * 257
         turn := turn + 1
-        -- A prime stride visits every row unless it divides the row count.
-        let stride : UInt64 := if snap.count % 61 == 0 then 1 else 61
+        let stride := repairStride snap.count
         for _ in [0:snap.count] do
           at_ := (at_ + stride) % snap.count.toUInt64
           let row := at_.toNat

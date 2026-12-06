@@ -47,9 +47,9 @@ structure Snapshot where
   keys : ByteArray
   info : ByteArray
 
-/-- Copies the latest completed publication. Retry if a newer one appeared during the copy. -/
+/-- Copies a completed publication. If four copies race a new generation, leave this poll empty. -/
 def read (base : UInt64) : IO Snapshot := do
-  repeat
+  for _ in [0:4] do
     let generation := (← Mem.load64 base) / 2
     let src := bank base generation
     let n ← Mem.load64 (src + 8)
