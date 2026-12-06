@@ -102,7 +102,12 @@ EOF
     echo "on chain:    $b"
     [ "$a" = "$b" ] || fail "the program at $2 is not this build"
     d=$(digest || true)
-    if [ -n "$d" ]; then image=$IMAGE@$d; else image=$IMAGE:$LEAN_VERSION; fi
+    if [ -n "$d" ]; then
+      image=$IMAGE@$d
+    else
+      image=$IMAGE:$LEAN_VERSION
+      echo "warning: could not resolve the image digest; using the tag $image" >&2
+    fi
     echo "the same program. To publish that (with the solana-verify CLI, as its upgrade authority):"
     echo "  solana-verify verify-from-repo --program-id $2 <repository URL> --library-name $(basename "$built" .so) \\"
     echo "    --workspace-path verify --base-image $image --keypair <upgrade authority keypair>"

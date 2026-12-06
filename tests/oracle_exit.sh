@@ -1,6 +1,7 @@
 #!/bin/sh
 # Exercise run.sh with one passing native test and a lake whose output and exit we control.
 set -eu
+unset SHARD
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

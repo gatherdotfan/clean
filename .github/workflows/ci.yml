@@ -194,7 +194,7 @@ jobs:
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
       - name: the suite catches a failing official Lean run even when its output matches
-        run: tests/oracle_exit.sh
+        run: SHARD=1/2 tests/oracle_exit.sh
       - run: make lean-gaps
       - run: make proofs
       - name: keep Lean's build of the library for the next pull requests
