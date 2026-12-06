@@ -33,6 +33,12 @@ want=$(grep -oE "sha256 [0-9a-f]+" $W/out.txt | cut -d' ' -f2)
 check "the data, to a directory that is not there: fails" nz "." $B account $TOKEN --accounts $W/store --data $W/none/token.bin
 mkdir -p $W/dir
 check "the data, to a directory's name: fails" nz "." $B account $TOKEN --accounts $W/store --data $W/dir
+# a misspelled option is refused, not dropped with its value by the address after it (it printed the account and
+# exited 0, with no file written); so is a second address
+check "a misspelled --data: fails" 1 "unknown option --dta" $B account --dta $W/typo.bin $TOKEN --accounts $W/store
+[ ! -e $W/typo.bin ] && { echo "ok    no file written"; pass=$((pass + 1)); } || { echo "FAIL  a file was written"; fail=$((fail + 1)); }
+check "two addresses: fails" 1 "give one address" $B account $TOKEN 11111111111111111111111111111111 --accounts $W/store
+check "--data with no file: fails" 1 "--data needs a value" $B account $TOKEN --accounts $W/store --data
 
 echo "account_data: $pass passed, $fail failed"
 [ $fail -eq 0 ]

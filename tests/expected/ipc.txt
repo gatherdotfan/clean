@@ -1,1 +1,4 @@
 sent 200000 messages, checksum match: true, order errors: 0, consumer done: true
+last publication during a write: 1 rows, client 9
+next publication: 1 rows, client 12
+empty publication: 0 rows

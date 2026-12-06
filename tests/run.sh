@@ -31,7 +31,7 @@ SHARD_TESTS=$(for src in tests/*.lean; do basename "$src" .lean; done |
   awk -v n="$SHARD_N" -v i="$SHARD_I" '{ b = 0; for (k = 1; k < n; k++) if (load[k] < load[b]) b = k; load[b] += $1; if (b == i) print $2 }')
 # Tests that use raw syscalls only exist as machine code: the official
 # interpreter has no implementation of the leanc_* intrinsics.
-NATIVE_ONLY="ipc block_sampler net_out panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals follow_stakes_retry free_space read_file fetch_deadline follow_repair fetch_asking clocks inplace_tracker inplace_links worker_exit spool_unwritable store_read_error save_unreadable_log spool_writers"
+NATIVE_ONLY="ipc block_sampler net_out panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals follow_stakes_retry free_space read_file fetch_deadline follow_repair fetch_asking clocks inplace_tracker inplace_links worker_exit spool_unwritable store_read_error save_unreadable_log spool_writers fetch_range fetch_tail fetch_responders block_http block_sample"
 # Code in which leanc must prove every runtime check away (the compile fails otherwise).
 PROVEN="--proven Voter. --proven VoteGuard. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
 mkdir -p build/tests
@@ -67,7 +67,13 @@ for src in tests/*.lean; do
     case " $NATIVE_ONLY " in
     *" $name "*) note=" (native only)" ;;
     *)
-      if lake env lean --run "$src" 2>/dev/null | cmp -s - tests/expected/$name.txt; then
+      lake env lean --run "$src" > "$bin.oracle.out" 2>/dev/null
+      code=$?
+      if [ "$code" -ne 0 ]; then
+        echo "FAIL  $name (official Lean exited $code)"
+        fail=$((fail + 1)); continue
+      fi
+      if cmp -s "$bin.oracle.out" "tests/expected/$name.txt"; then
         note=" (official Lean agrees)"
       else
         echo "FAIL  $name (official Lean output differs from tests/expected/$name.txt)"
