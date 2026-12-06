@@ -24,6 +24,8 @@ SELF="$REPO/deploy/ec2/step1-offline.sh"
 DATA=${DATA:-/var/lib/leansol}
 REPS=${REPS:-5}
 OUT=${OUT:-$DATA/results/step1-$(date -u +%Y%m%dT%H%M%SZ)}
+# OUT is relative to the caller, including after the restart and cd below.
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 
 if [ "${INSIDE_NETNS:-}" != 1 ]; then
   [ "$(id -u)" != 0 ] || { echo "step1: run as the test user, not as root"; exit 1; }
@@ -73,10 +75,12 @@ note ""
 } > "$OUT/system.log" 2>&1
 note "machine: $(lscpu | awk -F': *' '/^Model name/ {print $2; exit}'), $(nproc) threads, $(free -g | awk '/^Mem:/ {print $2}') GiB"
 
-[ -x build/ec2-cpu ] || build/leanc -I rt -I lib -o build/ec2-cpu deploy/ec2/bench/cpu.lean
-[ -x build/ec2-crypto ] || build/leanc -I rt -I lib -o build/ec2-crypto deploy/ec2/bench/crypto.lean
-[ -x build/ec2-snapload ] || build/leanc -I rt -I lib -o build/ec2-snapload deploy/ec2/bench/snapload.lean
-note "cpu: $(build/ec2-cpu)"
+# These probes include code from rt and lib and must match this checkout and compiler.
+for probe in cpu crypto snapload; do
+  build/leanc -I rt -I lib -o "build/ec2-$probe" "deploy/ec2/bench/$probe.lean" || exit 1
+done
+step cpu build/ec2-cpu
+note "cpu: $(cat "$OUT/cpu.log")"
 note ""
 
 step test       make test
