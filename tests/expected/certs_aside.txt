@@ -1,0 +1,15 @@
+validators through votersBytes and back: the same
+the process started: true
+all of them sign: here true, aside true
+the same, the validators not sent again: here true, aside true
+another shred version: here false, aside false
+three sign: here false, aside false
+all sign, checked with another epoch's validators: here false, aside false
+and with the first epoch's again: here true, aside true
+validators sent with the requests: yes no no no yes yes
+a request out: true, the second sent too: false
+its answer taken for another block: false, for its own: true; answers left: 1, once slot 5 is final: 0
+answers for the blocks waiting (another, it, one of its slot held no more): none true none; answers left: 0
+a request too large: checked here: true, the process still on: true
+a process that died: checked here: true, saying it was killed by signal 9: true, off: true
+a process stuck: asked first: true, then checked here: true, saying it did not answer: true, off: true, the process gone: true
