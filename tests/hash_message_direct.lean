@@ -95,3 +95,16 @@ def main : IO Unit := do
   for _ in [0:4] do
     if (← take a) == (← take b) then still := still + 1
   IO.println s!"what went is the same: {still} of 4"
+  -- a message of `messageMost` bytes or more is not sent, and is no drop: refused before the ring is asked, as
+  -- `Aside.send` and `hashAll` refused it before pushing (on rings whose slots would hold it)
+  let c ← Ipc.Ring.createLazy 2 (Parallel.messageMost + 4096) w
+  let d ← Ipc.Ring.createLazy 2 (Parallel.messageMost + 4096) w
+  let huge := Fast.zeroed (Parallel.messageMost.toNat - 32) (Parallel.messageMost.toNat - 32)
+  let hugeAccount : Sbpf.Account := ⟨bytesOf 32 400, bytesOf 32 401, 1, huge, false⟩
+  let old := Parallel.hashMessage (inputsOf #[hugeAccount]) 0 1
+  let oldSent ← if old.size.toUInt64 + 64 < Parallel.messageMost then d.push 0 old else pure false
+  let newSent ← Parallel.sendHashInputs c #[hugeAccount]
+  let old2 := Parallel.hashMessage #[huge] 0 1
+  let oldSent2 ← if old2.size.toUInt64 + 64 < Parallel.messageMost then d.push 0 old2 else pure false
+  let newSent2 ← Parallel.sendHashMessage c #[huge] 0 1
+  IO.println s!"a message of messageMost bytes or more: sent {newSent} and {newSent2} (before: {oldSent} and {oldSent2}); drops counted {← Mem.load64 (c.base + 128)} (before: {← Mem.load64 (d.base + 128)}); waiting {!(← c.isEmpty)}"
