@@ -460,14 +460,18 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
       if ip != 0 && port != 0 && jsonField listing "shredVersion" at_ == shredVersion then
         known := known.push ⟨key, ip, port, 0⟩
     at_ := findAt listing "\"identity\": ".toUTF8 (at_ + 1)
-  let random ← IO.getRandomBytes 8
-  let mut peers : Array Peer := Array.emptyWithCapacity want
-  -- every `stride`-th of them, from a random one of the first
-  let stride := if known.size > want then known.size / want else 1
-  let offset := (Wire.u64 random 0).toNat % stride
-  for h : j in [0:known.size] do
-    if j % stride == offset && peers.size < want then
-      peers := peers.push (known[j]'h.upper)
+  let count := min want known.size
+  let mut peers : Array Peer := Array.emptyWithCapacity count
+  if count == known.size then
+    peers := known
+  else if count != 0 then
+    -- Space the sample around the whole list and rotate it by a random offset.
+    let random ← IO.getRandomBytes 8
+    let offset := (Wire.u64 random 0).toNat % known.size
+    for j in [0:count] do
+      let i := (offset + j * known.size / count) % known.size
+      if h : i < known.size then
+        peers := peers.push (known[i]'h)
   return (number (jsonField summary "tipSlot" 0), candidates, peers, known.size)
 
 def main : IO Unit := do
