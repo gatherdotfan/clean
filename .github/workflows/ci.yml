@@ -35,6 +35,8 @@ jobs:
         run: tests/snapshot_load.sh
       - name: that test fails when the loads it compares fail, or when there is nothing to load
         run: tests/snapshot_load_control.sh
+      - name: an archive sent in HTTP chunks is refused, saying why, not passed on with the chunks' lengths in it
+        run: tests/snapshot_chunked.sh
       - name: replay --live with workers writes its report of program time without --votes
         run: tests/programs_report.sh
       - name: replay with workers says how they spent each interval, in a line that agrees with the phases line

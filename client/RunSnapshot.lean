@@ -68,16 +68,18 @@ def fail (message : String) : IO Unit := do
 
 -- ------------------------------------------------------------------- sources
 
-/-- A response's status, length and redirect target, and the start of its body. -/
+/-- A response's status, length and redirect target, and the start of its body; and the transfer coding the body
+is sent in ("" if none: the bytes are the file's). -/
 structure Response where
   fd : UInt64
   status : Nat
   length : UInt64
   location : String
   body : ByteArray
+  coding : String
   deriving Inhabited
 
-def noResponse : Response := ⟨0, 0, 0, "", ByteArray.empty⟩
+def noResponse : Response := ⟨0, 0, 0, "", ByteArray.empty, ""⟩
 
 /-- The value of header `name` (lower case) in the header block `head`, or "". -/
 def headerValue (head : ByteArray) (name : String) : String := Id.run do
@@ -129,7 +131,8 @@ def httpOpen (method : String) (ip : UInt32) (port : UInt16) (path : String) (fr
     -- "HTTP/1.1 200 OK"
     let status := ((head[9]'(by omega)).toNat - 48) * 100 + ((head[10]'(by omega)).toNat - 48) * 10 + ((head[11]'(by omega)).toNat - 48)
     let headers := head.extract 0 (at_ + 2)
-    return ⟨fd, status, RunBlock.number (headerValue headers "content-length"), headerValue headers "location", head.extract (at_ + 4) head.size⟩
+    return ⟨fd, status, RunBlock.number (headerValue headers "content-length"), headerValue headers "location", head.extract (at_ + 4) head.size,
+      headerValue headers "transfer-encoding"⟩
   else
     Sys.close fd
     return noResponse
@@ -925,6 +928,10 @@ def main : IO Unit := do
       hops := hops + 1
     if r.status != 200 then
       fail (if r.status == 0 then s!"{hostPort} does not answer" else s!"{hostPort} answers {r.status} for {path}")
+    -- (Agave's RPC sends the archive as it is, its length said; the bytes of one sent in chunks, or otherwise
+    -- encoded, are not the archive's, and would reach Zstandard with the chunks' lengths among them)
+    if r.coding != "" then
+      fail s!"{hostPort} sends {path} with Transfer-Encoding: {r.coding}, which this client does not undo"
     src := { src with http := true, fd := r.fd, ip := ip, port := port, path := path, total := r.length, early := r.body }
     name := archiveName path
   let (fullNamedSlot, fullNamedHash) := Snapshot.nameParts name
