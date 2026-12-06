@@ -59,6 +59,7 @@ step() {  # step NAME COMMAND...: run, log to $OUT/NAME.log, record the exit cod
   t1=$(date +%s)
   note "$(printf '%-14s rc=%-3s %6ss   %s' "$name" "$rc" "$((t1 - t0))" "$(tail -n 1 "$OUT/$name.log")")"
   [ "$rc" = 0 ] || failed=$((failed + 1))
+  return "$rc"
 }
 
 note "lean-solana-client, step 1 (offline), $(date -u +%FT%TZ)"
@@ -76,11 +77,13 @@ note ""
 note "machine: $(lscpu | awk -F': *' '/^Model name/ {print $2; exit}'), $(nproc) threads, $(free -g | awk '/^Mem:/ {print $2}') GiB"
 
 # These probes include code from rt and lib and must match this checkout and compiler.
-for probe in cpu crypto snapload; do
-  build/leanc -I rt -I lib -o "build/ec2-$probe" "deploy/ec2/bench/$probe.lean" || exit 1
-done
-step cpu build/ec2-cpu
-note "cpu: $(cat "$OUT/cpu.log")"
+build_probe() {
+  step "build-$1" build/leanc -I rt -I lib -o "build/ec2-$1" "deploy/ec2/bench/$1.lean"
+}
+if build_probe cpu; then
+  step cpu build/ec2-cpu
+  note "cpu: $(cat "$OUT/cpu.log")"
+fi
 note ""
 
 step test       make test
@@ -91,10 +94,14 @@ crypto() {
   local _
   for _ in $(seq 1 "$REPS"); do build/ec2-crypto || return 1; done
 }
-step crypto crypto
-note "$(sed 's/^/  crypto: /' "$OUT/crypto.log")"
-step snapload build/ec2-snapload tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst 20
-note "$(sed 's/^/  snapload: /' "$OUT/snapload.log")"
+if build_probe crypto; then
+  step crypto crypto
+  note "$(sed 's/^/  crypto: /' "$OUT/crypto.log")"
+fi
+if build_probe snapload; then
+  step snapload build/ec2-snapload tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst 20
+  note "$(sed 's/^/  snapload: /' "$OUT/snapload.log")"
+fi
 
 work="$DATA/bench/step1-$$"
 step bench python3 deploy/ec2/bench.py "$REPS" "$OUT/bench.jsonl" "$work"

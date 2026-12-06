@@ -28,4 +28,13 @@ second=$(ring_arg "$work/second cluster" node)
 [[ -n $first && -n $second && $first != "$second" ]] || { echo 'FAIL  independent DATA directories use the same transaction ring'; exit 1; }
 [[ $(ring_arg "$work/first cluster" replay) == "$first" ]]
 [[ $(ring_arg "$work/second cluster" replay) == "$second" ]]
+trap 'rm -f -- "$first" "$second"; rm -rf "$work"' EXIT
+printf 'first' > "$first"
+printf 'second' > "$second"
+DATA="$work/first cluster" bash "$launcher" stop
+if [[ -e $first || $(cat "$second") != second ]]; then
+  echo 'stop must remove only its own transaction ring'
+  exit 1
+fi
+DATA="$work/first cluster" bash "$launcher" stop
 echo 'shell checks passed'
