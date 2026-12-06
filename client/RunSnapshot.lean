@@ -262,6 +262,34 @@ structure Announced where
 def redirected (status : Nat) : Bool :=
   status == 303 || status == 302 || status == 301 || status == 307
 
+/-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server: its
+`location` may name a path from the root (as Agave's RPC does: `/snapshot-<slot>-<hash>.tar.zst`), a URL of the
+same server, or a path relative to `path`. "" if it names another server, or nothing. -/
+def redirectPath (ip : UInt32) (port : UInt16) (path location : String) : String := Id.run do
+  let b := location.toUTF8
+  if b.size == 0 then
+    return ""
+  -- a URL (or a reference that starts with the server, `//HOST:PORT/...`): the same server, or none
+  let hostAt := if Wire.eqAt b 0 "http://".toUTF8 0 7 then 7 else if Wire.eqAt b 0 "//".toUTF8 0 2 then 2 else 0
+  if hostAt != 0 then
+    let slash := RunBlock.findAt b "/".toUTF8 hostAt
+    let (toIp, toPort) := RunBlock.parseAddr (String.fromUTF8! (b.extract hostAt slash))
+    if toIp != ip || toPort != port then
+      return ""
+    return if slash == b.size then "/" else String.fromUTF8! (b.extract slash b.size)
+  -- (a URL of another scheme)
+  if RunBlock.findAt b "://".toUTF8 0 < RunBlock.findAt b "/".toUTF8 0 then
+    return ""
+  if Wire.u8 b 0 == 47 then
+    return location
+  -- relative to the last slash of `path`, its query aside
+  let p := path.toUTF8
+  let mut dirEnd := 0
+  for i in [0:RunBlock.findAt p "?".toUTF8 0] do
+    if Wire.u8 p i == 47 then
+      dirEnd := i + 1
+  return if dirEnd == 0 then "/" ++ location else String.fromUTF8! (p.extract 0 dirEnd) ++ location
+
 /-- How long each source of a snapshot is read from, to find the fastest. -/
 def probeMs : UInt64 := 3000
 
@@ -444,34 +472,37 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
         if r.fd != 0 then
           Sys.close r.fd
         if redirected r.status then
-          if baseName r.location == s!"snapshot-{e.name}.tar.zst" then
-            let file ← httpOpen "HEAD" ip port r.location 0 3000
+          -- (where it sends the request, on the same server: asked for as such, and shown as such)
+          let to := redirectPath ip port "/snapshot.tar.bz2" r.location
+          if to != "" && baseName to == s!"snapshot-{e.name}.tar.zst" then
+            let file ← httpOpen "HEAD" ip port to 0 3000
             if file.fd != 0 then
               Sys.close file.fd
             if file.status == 200 then
               serving := serving + 1
               serves := true
-              servers := servers.push (ip, port, r.location)
-              note := s!"serves it, {size file.length}:\n      leansol snapshot --url http://{source}{r.location}"
+              servers := servers.push (ip, port, to)
+              note := s!"serves it, {size file.length}:\n      leansol snapshot --url http://{source}{to}"
               -- and the newest incremental it has on it (Agave's RPC: on its newest full snapshot, this one)
               let ri ← httpOpen "HEAD" ip port "/incremental-snapshot.tar.bz2" 0 3000
               if ri.fd != 0 then
                 Sys.close ri.fd
-              let (incrBase, incrSlot, _) := Snapshot.incrementalParts (baseName ri.location)
+              let incrTo := redirectPath ip port "/incremental-snapshot.tar.bz2" ri.location
+              let (incrBase, incrSlot, _) := Snapshot.incrementalParts (baseName incrTo)
               if redirected ri.status && incrBase == bestSlot && incrSlot != 0 then
-                let fi ← httpOpen "HEAD" ip port ri.location 0 3000
+                let fi ← httpOpen "HEAD" ip port incrTo 0 3000
                 if fi.fd != 0 then
                   Sys.close fi.fd
                 if fi.status == 200 then
-                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.slotsAgo tip incrSlot}), {size fi.length}:\n      leansol snapshot --incremental-url http://{source}{ri.location}"
+                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.slotsAgo tip incrSlot}), {size fi.length}:\n      leansol snapshot --incremental-url http://{source}{incrTo}"
                 else
-                  note := note ++ s!"\n    (its incremental {baseName ri.location}: answers {fi.status})"
+                  note := note ++ s!"\n    (its incremental {baseName incrTo}: answers {fi.status})"
               else
                 note := note ++ s!"\n    (no incremental on it: {if ri.status == 0 then "no answer" else if redirected ri.status then baseName ri.location else s!"answers {ri.status}"})"
             else
               note := s!"answers {file.status}"
           else
-            note := s!"now serves another ({baseName r.location})"
+            note := if to == "" then s!"redirects to another server ({r.location})" else s!"now serves another ({baseName to})"
         else if r.status != 0 then
           note := s!"answers {r.status}"
         else
@@ -920,10 +951,11 @@ def main : IO Unit := do
     let mut hops := 0
     while (r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307) && hops < 3 do
       Sys.close r.fd
-      let to := r.location.toUTF8
-      if Wire.u8 to 0 != 47 then
+      -- (a path from the root, as Agave's RPC sends; one relative to the path asked for; or a URL of this server)
+      let to := redirectPath ip port path r.location
+      if to == "" then
         fail s!"{hostPort} redirects to another host ({r.location}); pass that with --url if it is wanted"
-      path := r.location
+      path := to
       r ← httpOpen "GET" ip port path 0 30000
       hops := hops + 1
     if r.status != 200 then
