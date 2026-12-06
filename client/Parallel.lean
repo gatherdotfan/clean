@@ -20,8 +20,9 @@ sent that may change it leaves it, and sends such an account by its address alon
 A worker keeps the programs it has registered, as the executor would. A program's code (its program data
 account) goes to a worker once for each version of it (the slot it was deployed at, and its size), and
 a program of the first two loaders (whose account is its code, and never changes) once at all. When a
-transaction kept changes a program, the executor registers it again, and each worker is sent it again.
-What a worker holds of the upgradeable loader's programs is bounded (`--program-cache`, `Worker.request`):
+transaction kept changes a program, the executor registers it again, and each worker is sent it again;
+a worker that held it, or ran the transaction (and registered it again itself), is told to forget what it
+held of it first (`Worker.dropFirst`). What a worker holds of the upgradeable loader's programs is bounded (`--program-cache`, `Worker.request`):
 beyond it, the executor tells it to forget those it was sent a transaction for least lately, and sends
 their code again when one is next called there. That costs only reading and verifying it again.
 
@@ -36,8 +37,9 @@ has registered (address, then from when each is callable and the size of its cod
 block a transaction that calls it was sent to it in: `versionOf`, then `stampAt`) and where each is
 (`index`, open-addressed, each a position plus one), the program accounts of the first two loaders it
 holds, the transactions it has in hand (in the order sent), whether it is to forget its programs before
-the next (a program changed since it was last sent one), and its process (a child of the executor's; 0 if
-not known). -/
+the next (a program changed since it was last sent one), its process (a child of the executor's; 0 if
+not known), and the programs it is to forget with its next transaction, whatever it holds of them (one of
+the upgradeable loader changed since it was registered there: `Worker.request`). -/
 structure Worker where
   ask : Ipc.Ring
   hear : Ipc.Ring
@@ -47,6 +49,7 @@ structure Worker where
   queue : Array Nat
   forget : Bool
   pid : UInt64
+  dropFirst : Array ByteArray
   deriving Inhabited
 
 /-- Where a transaction went: not sent yet (`idle`), run by the executor itself (`here`), kept (`kept`), or the
@@ -245,8 +248,10 @@ def stampAt (entry : ByteArray) : UInt64 := if entry.size >= 56 then Wire.u64 en
 /-- The bytes of code of a worker's program (an entry of `Worker.programs`: its size, in `versionOf`). -/
 def codeBytesAt (entry : ByteArray) : UInt64 := if entry.size >= 48 then Wire.u64 entry 40 else 0
 
-/-- How many bytes of the upgradeable loader's programs' code a worker holds, at most, by default (each
-holds about 1.2 to 4 times as much memory as its code once registered: deploy/ec2/bench/program_load.lean). -/
+/-- How many bytes of the upgradeable loader's programs' code a worker holds, at most, by default. Each program
+counts as its program data account's size (`codeBytesAt`: its code, and the room kept for it to grow, which
+its registration holds too); what a registration holds besides (its instructions read, its machine code)
+is not counted, so the memory bounded is about 1.2 to 4 times as much (deploy/ec2/bench/program_load.lean). -/
 def programCacheDefault : UInt64 := 1073741824
 
 /-- Of `programs` (a worker's, which hold `total` bytes of code), those to forget so that what is left holds
@@ -289,8 +294,9 @@ the versions the executor's machine `m` has; a program account of the first two 
 account it holds for the block (`holds`, for each of the declared), go by their addresses. The programs it
 holds that the transaction calls are noted as called in `slot`; and if those it holds come to more than
 `budget` bytes of code (0: no bound), it is to forget those called there least lately first (`evictions`),
-none called in this block, until they come to three quarters of it. Returns the worker as it will be, the
-accounts and how each goes, and the programs to forget, for `txMessage` (or `sendTx`, with `w.forget`). -/
+none called in this block, until they come to three quarters of it; and first, those it is to forget whatever
+it holds of them (`w.dropFirst`). Returns the worker as it will be, the accounts and how each goes, and the
+programs to forget, for `txMessage` (or `sendTx`, with `w.forget`). -/
 def Worker.request (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Account) (declared : Nat)
     (register : Array ByteArray) (holds : Array Bool) (budget slot : UInt64) :
     Worker × Array Sbpf.Account × ByteArray × Array ByteArray := Id.run do
@@ -334,8 +340,9 @@ def Worker.request (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Accoun
       if h : at_ < w2.programs.size then
         if stampAt w2.programs[at_] != slot then
           w2 := { w2 with programs := w2.programs.set at_ (Wire.putU64 (w2.programs[at_].extract 0 48) slot) h }
-  -- (beyond its bound, those called there least lately are forgotten: only when it registers more)
-  let mut drop : Array ByteArray := Array.emptyWithCapacity 0
+  -- (those changed since it registered them; then, beyond its bound, those called there least lately: only
+  -- when it registers more)
+  let mut drop : Array ByteArray := w.dropFirst
   if budget != 0 && register.size != 0 then
     let mut total : UInt64 := 0
     for p in w2.programs do
@@ -349,7 +356,7 @@ def Worker.request (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Accoun
         else
           kept := kept.push w2.programs[k]
       w2 := w2.withPrograms kept
-  return ({ w2 with held := held, forget := false }, out, how, drop)
+  return ({ w2 with held := held, forget := false, dropFirst := Array.emptyWithCapacity 0 }, out, how, drop)
 
 /-- Where the account at `key` is among `accounts`: at `hint` if it is there, as it nearly always is (an
 account stays where it was unless one before it closed), else wherever it is. -/

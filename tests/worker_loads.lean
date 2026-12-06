@@ -13,7 +13,10 @@ executor works out itself for the same transaction on the same accounts (`Parall
 
 The worker holds at most so much of programs' code (`--program-cache`): beyond it, it is told to forget those
 called there least lately (`Worker.request`, `Parallel.dropPrograms`), and is sent one's code again when it is
-next called there. The answers stay the executor's own. Native only: it forks. -/
+next called there. A program changed since the worker registered it (`RunReplay.step`, when a transaction it
+kept changed one of the upgradeable loader) is no longer counted as held there, and the worker is told to
+forget it with its next transaction (`Worker.dropFirst`), before it is sent its code again. The answers stay
+the executor's own. Native only: it forks. -/
 
 def key (name : String) : ByteArray := Sha256.hash name.toUTF8
 
@@ -54,7 +57,7 @@ def main : IO Unit := do
     Parallel.worker ask0 hear "build/tests/worker_loads-programs.bin"
     Sys.exit 0
   let mut worker : Parallel.Worker := ⟨ask0, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
-    Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid⟩
+    Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   let blockhash := key "blockhash"
   let mut m : Sbpf.Machine := { Sbpf.Machine.create ⟨slot, 0, 2, 2, 0⟩ 200000 with blockhash := blockhash }
   let _ ← ask0.push 0 (Parallel.blockMessage m)
@@ -66,10 +69,18 @@ def main : IO Unit := do
   let counted := key "counted"
   -- (the worker holds at most 1,500 bytes of programs' code: the counter's is 1,301, the no-op's 397. Three
   -- transactions call the counter in block 1000; then one the no-op in block 1001, and the counter is to be
-  -- forgotten; then one the counter in block 1002, which is sent its code again, and the no-op is forgotten)
-  let calls : Array (Bool × UInt64) := #[(true, 1000), (true, 1000), (true, 1000), (false, 1001), (true, 1002)]
+  -- forgotten; then one the counter in block 1002, which is sent its code again, and the no-op is forgotten;
+  -- then the counter is taken as changed, as `step` takes a program a transaction kept changed, and one calls
+  -- it in block 1003: the worker forgets what it held of it, and is sent its code again)
+  let calls : Array (Bool × UInt64) := #[(true, 1000), (true, 1000), (true, 1000), (false, 1001), (true, 1002), (true, 1003)]
   for hr : round in [0:calls.size] do
     let (isCounter, inSlot) := calls[round]
+    if round == 5 then
+      let mut others : Array ByteArray := Array.emptyWithCapacity 4
+      for p in worker.programs do
+        if p.extract 0 32 != counter then
+          others := others.push p
+      worker := { worker.withPrograms others with dropFirst := worker.dropFirst.push counter }
     let id := if isCounter then counter else noop
     let (program, holder) := if isCounter then (counterProgram, counterHolder) else (noopProgram, noopHolder)
     -- (the counter program adds one to the number its account holds; the no-op does nothing)

@@ -13,3 +13,6 @@ transaction 3 (block 1001, the no-op): ran, 2 units; the answer is the executor'
 transaction 4 (block 1002, the counter): ran, 50 units; the answer is the executor's own: true
   programs loaded 1 (the largest the counter, 1301 bytes: its code as stored), machine code grew: false
   told to forget 1 (the no-op); holds: the counter
+transaction 5 (block 1003, the counter): ran, 50 units; the answer is the executor's own: true
+  programs loaded 1 (the largest the counter, 1301 bytes: its code as stored), machine code grew: false
+  told to forget 1 (the counter); holds: the counter

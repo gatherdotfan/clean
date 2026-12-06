@@ -180,7 +180,7 @@ def main : IO Unit := do
       holdsOf := holdsOf.push holds
     -- (a first round, as the block's first: the worker is sent what it will hold; then the rounds timed)
     let mut worker : Parallel.Worker := ⟨ring, ring, Array.emptyWithCapacity 0, Array.replicate 64 0,
-      Array.emptyWithCapacity 64, Array.emptyWithCapacity 0, false, 0⟩
+      Array.emptyWithCapacity 64, Array.emptyWithCapacity 0, false, 0, Array.emptyWithCapacity 0⟩
     let mut perRound : Array UInt64 := Array.emptyWithCapacity rounds
     let mut popRound : Array UInt64 := Array.emptyWithCapacity rounds
     let mut bytes : Nat := 0

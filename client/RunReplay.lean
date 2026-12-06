@@ -74,7 +74,9 @@ def usage : String :=
   "  --workers N    run the transactions of each block on N processes, each as soon as those it depends on\n" ++
   "                 are kept (default 0: here, one after another)\n" ++
   "  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond\n" ++
-  "                 it, those called there least lately are forgotten, and read and verified again when next called\n" ++
+  "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
+  "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
+  "                 registered is about 1.2 to 4 times that\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -2778,7 +2780,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 let pushed ← Parallel.sendTx worker.ask pool[wi].forget other.serialize
                   (if known2 then other.message.blockhash else latest) out how lacking drop
                 if pushed then
-                  reads := { reads with evicted := reads.evicted + drop.size.toUInt64 }
+                  -- (of those it was told to forget, those changed came first: `Worker.dropFirst`)
+                  reads := { reads with evicted := reads.evicted + (drop.size - min drop.size pool[wi].dropFirst.size).toUInt64 }
                   pool := pool.set wi { worker with queue := worker.queue.push u } hw.1
                   if ho : u < onWorker.size then
                     onWorker := onWorker.set u wi ho
@@ -3011,26 +3014,47 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     -- `Bank.process` does, and every worker is sent it again before it next runs it. One of the older loaders'
     -- changed: every worker forgets every program before its next transaction, and is sent them again. What a
     -- worker is running does not use it, or it would have waited for this one.)
+    -- (a worker that held such a program, or ran the transaction and so registered it again itself, is told
+    -- with its next transaction to forget what it holds of it: `Worker.dropFirst`. It is sent the code again
+    -- when it next runs it, as one it never held.)
     if again then
       let (_, keysNow, accountsNow, _, _) ← gather world machine latest c.recent tx false
       machine := ((⟨machine, accountsNow, latest, c.lamportsPerSignature⟩ : Bank.Bank).withPrograms keysNow true).machine
+      let ranOn := if fromWorker then (if ho : t < onWorker.size then onWorker[t] else Parallel.idle) else Parallel.idle
       for wi in [0:pool.size] do
         if hw : wi < pool.size then
           let mut others : Array ByteArray := Array.emptyWithCapacity 64
+          let mut drops := pool[wi].dropFirst
           for p in pool[wi].programs do
             let mut named := false
             for key in keysNow do
               if p.extract 0 32 == key then
                 named := true
-            if !named then
+            if named then
+              drops := drops.push (p.extract 0 32)
+            else
               others := others.push p
-          pool := pool.set wi (pool[wi].withPrograms others) hw
+          if wi == ranOn then
+            for a in accountsNow do
+              if a.owner == Sbpf.loaderId && Sbpf.loaderKind a == 2 then
+                let mut named := false
+                for key in keysNow do
+                  if a.key == key then
+                    named := true
+                let mut listed := false
+                for d in drops do
+                  if d == a.key then
+                    listed := true
+                if named && !listed then
+                  drops := drops.push a.key
+          pool := pool.set wi { pool[wi].withPrograms others with dropFirst := drops } hw
     if forget then
       reads := { reads with forgets := reads.forgets + 1, forgetKey := forgetBy }
       machine := Parallel.forgetPrograms machine
       for wi in [0:pool.size] do
         if hw : wi < pool.size then
-          pool := pool.set wi { pool[wi].withPrograms (Array.emptyWithCapacity 64) with held := Array.emptyWithCapacity 64, forget := true } hw
+          let cleared : Array ByteArray := Array.emptyWithCapacity 0
+          pool := pool.set wi { pool[wi].withPrograms (Array.emptyWithCapacity 64) with held := Array.emptyWithCapacity 64, forget := true, dropFirst := cleared } hw
     us ← Phase.lap us Phase.keep
     if o.lines then
       IO.println s!"tx {t} {Base58.encode (if hs : tx.signatures.size ≠ 0 then tx.signatures[0]'(by omega) else ByteArray.empty)} err={if receipt.error == "" then "-" else receipt.error} charged={receipt.charged} fee={receipt.fee} cu={receipt.units} bal={balances}"
@@ -3646,7 +3670,7 @@ def main : IO Unit := do
         fail "cannot start a process to run transactions"
       workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
-        Array.emptyWithCapacity 4, false, pid⟩
+        Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   let mut signaturesChecked : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state

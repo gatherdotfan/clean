@@ -56,7 +56,7 @@ def run (elf : ByteArray) (programs : Nat) (budget : UInt64) : IO (ByteArray × 
     Parallel.worker ask0 hear "/dev/null"
     Sys.exit 0
   let mut worker : Parallel.Worker := ⟨ask0, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
-    Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid⟩
+    Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   let blockhash := key "blockhash"
   let mut m : Sbpf.Machine := { Sbpf.Machine.create ⟨100000, 0, 2, 2, 0⟩ 200000 with blockhash := blockhash }
   let _ ← ask0.push 0 (Parallel.blockMessage m)
