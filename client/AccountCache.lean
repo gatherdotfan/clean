@@ -21,6 +21,9 @@ above the position + 1. A table grows alone, so a cache of hundreds of millions 
 once. What is let go is chosen as a clock does: a hand goes round the positions; one marked used since it last passed
 is spared and its mark cleared, one not is let go. An account is marked used when it is put in again, at a save,
 which it is whenever a block read or changed it since the save before.
+
+The bound is the bytes counted, which the memory the machine has left can lower for a while: at each save, with less
+available than a floor (`floorOf`), the cache lets go of as much as is missing (`Cache.fitMemory`).
 -/
 
 namespace AccountCache
@@ -142,6 +145,8 @@ def cTimed : UInt64 := 6
 /-- since the start: entries put in at saves, entries let go -/
 def cPut : UInt64 := 7
 def cEvicted : UInt64 := 8
+/-- since the start: saves at which the machine's memory was short and the cache let go to make room (`fitMemory`) -/
+def cSqueezed : UInt64 := 9
 def counters : UInt64 := 16
 
 /-- The bytes an entry is counted as. -/
@@ -227,14 +232,14 @@ def Cache.drop (c : Cache) (at_ : Nat) : Cache := Id.run do
       (if bytes >= cost then bytes - cost else 0), most, hand, count - 1, stats, check⟩
   return ⟨parts0, accounts0, hashes0, marks0, free0, bytes, most, hand, count, stats, check⟩
 
-/-- Lets go of entries, by the clock, until the bytes are within the bound. -/
-def Cache.trim (c0 : Cache) : IO Cache := do
+/-- Lets go of entries, by the clock, until the bytes are at most `most`. -/
+def Cache.trimTo (c0 : Cache) (most : UInt64) : IO Cache := do
   let mut c := c0
   let mut evicted : UInt64 := 0
   -- (two rounds of the hand clear every mark, so this ends)
   let mut steps : UInt64 := 0
   let limit := 2 * c.marks.size.toUInt64 + 2
-  while c.bytes > c.most && c.count != 0 && steps < limit do
+  while c.bytes > most && c.count != 0 && steps < limit do
     steps := steps + 1
     let at_ := if c.hand < c.marks.size then c.hand else 0
     let next := (at_.toUInt64 + 1).toNat
@@ -250,6 +255,9 @@ def Cache.trim (c0 : Cache) : IO Cache := do
   if c.stats != 0 && evicted != 0 then
     Mem.store64 (c.stats + 8 * cEvicted) ((← Mem.load64 (c.stats + 8 * cEvicted)) + evicted)
   return c
+
+/-- Lets go of entries, by the clock, until the bytes are within the bound. -/
+def Cache.trim (c : Cache) : IO Cache := c.trimTo c.most
 
 /-- `c` with the account `a` as the store has it now, and what it adds to the lattice hash (2048 bytes, or empty if
 not known), marked used; what was here for its address is replaced. Not trimmed (`trim`). -/
@@ -321,12 +329,13 @@ def Cache.line (c : Cache) : IO String := do
   let snapshot ← c.counter cSnapshot
   let absent ← c.counter cAbsent
   let us ← c.counter cStoreUs
-  return s!"accounts not held {lookups}: from the cache {hits}, from the store {overlay + snapshot + absent} (a log {overlay}, the snapshot {snapshot}, none {absent}) in {us} us; the cache holds {c.count} accounts, {c.bytes / 1048576} MB of {c.most / 1048576}"
+  let squeezed ← c.counter cSqueezed
+  return s!"accounts not held {lookups}: from the cache {hits}, from the store {overlay + snapshot + absent} (a log {overlay}, the snapshot {snapshot}, none {absent}) in {us} us; the cache holds {c.count} accounts, {c.bytes / 1048576} MB of {c.most / 1048576}{if squeezed != 0 then s!", made smaller for memory at {squeezed} saves" else ""}"
 
-/-- The memory the system says is available (MemAvailable in /proc/meminfo), in bytes; 0 if it cannot say. -/
-def memAvailable : IO UInt64 := do
+/-- A line of /proc/meminfo (`name` with its colon), in bytes; 0 if it cannot say. -/
+def memField (field : String) : IO UInt64 := do
   let b ← Sys.readFile "/proc/meminfo" 65536
-  let name := "MemAvailable:".toUTF8
+  let name := field.toUTF8
   let mut i := 0
   while i + name.size <= b.size do
     if b.extract i (i + name.size) == name then
@@ -340,11 +349,45 @@ def memAvailable : IO UInt64 := do
     i := i + 1
   return 0
 
-/-- The default bound: a third of the memory available at the start, at most 64 GiB (on a machine of 256 GiB with
-~200 free, as the executor's runs have, 64 GiB; on a small one, a third of what it has). The rest stays for the
-workers and for the kernel's cache of the store's pages, which serves what this cache does not hold. -/
+/-- The memory the system says is available (MemAvailable), in bytes; 0 if it cannot say. -/
+def memAvailable : IO UInt64 := memField "MemAvailable:"
+
+/-- The machine's memory (MemTotal), in bytes; 0 if it cannot say. -/
+def memTotal : IO UInt64 := memField "MemTotal:"
+
+def gib : UInt64 := 1073741824
+
+/-- Memory kept back from the default bound for what the run makes after it is set: the fetchers, the vote
+service, the logs' indexes growing, the accounts `held` between saves (up to ~5 GB: `RunReplay.World.full`). -/
+def reserve : UInt64 := 8 * gib
+
+/-- The default bound for `available` bytes available at the start: a third of what is left after `reserve`, at most
+64 GiB (on a machine of 256 GiB with ~150 free, 47 GiB; on one of 16 GiB with ~14 free, 2 GiB; none on a smaller
+one). The rest stays for the workers and for the kernel's cache of the store's pages, which serves what this cache
+does not hold. -/
+def defaultFor (available : UInt64) : UInt64 :=
+  let third := (if available > reserve then available - reserve else 0) / 3
+  if third > 64 * gib then 64 * gib else third
+
 def defaultMost : IO UInt64 := do
-  let third := (← memAvailable) / 3
-  return if third > 64 * 1073741824 then 64 * 1073741824 else third
+  return defaultFor (← memAvailable)
+
+/-- The memory available below which the cache lets go (`fitMemory`): a sixteenth of the machine's, at least 2 GiB. -/
+def floorOf (total : UInt64) : UInt64 := if total / 16 > 2 * gib then total / 16 else 2 * gib
+
+/-- With `available` bytes available and `floor` the least there should be: `c`, having let go of as much as is
+missing (by the clock), if any is. The bound stays: the cache fills again as memory allows. -/
+def Cache.fitTo (c : Cache) (available floor : UInt64) : IO Cache := do
+  if c.most == 0 || available == 0 || available >= floor then
+    return c
+  let short := floor - available
+  c.bump cSqueezed 1
+  c.trimTo (if c.bytes > short then c.bytes - short else 0)
+
+/-- `fitTo` with what /proc/meminfo says now (at a save). -/
+def Cache.fitMemory (c : Cache) : IO Cache := do
+  if c.most == 0 then
+    return c
+  c.fitTo (← memAvailable) (floorOf (← memTotal))
 
 end AccountCache

@@ -18,6 +18,9 @@ are many), so that later blocks find them in the cache or the store. Every accou
 three worlds (a digest of all of them is compared), what each says an account adds to the lattice hash must be its
 own or not known, and the three logs of changes the saves wrote must be the same bytes.
 
+Then memory: the default bound for what is available, and a cache letting go of what is missing below the floor
+(`AccountCache.Cache.fitTo`).
+
 Last, two ways a run must stop rather than read an account older than it is: a save whose log of changes cannot be
 written (the cache then holds an account the store was to change), and a cache that does not hold what the store
 does, caught by the check.
@@ -197,6 +200,19 @@ def history (w0 : World) (keys : Array ByteArray) : IO (World × ByteArray × Na
         w := { w with held := Held.empty 1024 }
   return (w, digest, wrong, known)
 
+def memory : IO Unit := do
+  let gib : UInt64 := 1073741824
+  IO.println s!"the default bound: {AccountCache.defaultFor (150 * gib) / 1048576} MB with 150 GiB available, {AccountCache.defaultFor (14 * gib) / 1048576} MB with 14, {AccountCache.defaultFor (6 * gib)} with 6, {AccountCache.defaultFor (400 * gib) / gib} GiB with 400; the floor {AccountCache.floorOf (256 * gib) / gib} GiB of 256, {AccountCache.floorOf (16 * gib) / gib} of 16"
+  let mut c ← AccountCache.create 1073741824 false
+  for i in [0:400] do
+    c := c.put (accountOf (address i) (i.toUInt64 * 7 + 1)) ByteArray.empty
+  let before := c.bytes
+  let same1 ← c.fitTo (4 * gib) (2 * gib)
+  let same2 ← same1.fitTo 0 (2 * gib)
+  let squeezed ← same2.fitTo (2 * gib - 50000) (2 * gib)
+  let squeezed2 ← squeezed.fitTo (2 * gib - 50000) (2 * gib)
+  IO.println s!"memory short: {if same2.bytes == before then "with enough, or not known, nothing let go" else "LET GO WITH ENOUGH"}; 50000 bytes short: {if squeezed.bytes + 50000 <= before && squeezed.bytes + 50000 + 2000 > before then "as much let go" else s!"WRONG ({before} to {squeezed.bytes})"}, and again at the next save; the bound stays {if squeezed2.most == 1073741824 && squeezed2.bytes + 100000 <= before then "as it was" else "CHANGED"}"
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
@@ -221,6 +237,7 @@ def main : IO Unit := do
   IO.println s!"accounts read: {if smallDigest == offDigest && bigDigest == offDigest then "the same with every cache" else "DIFFERENT"}; from the cache, each checked against the store: {← smallW.cache.counter AccountCache.cHits} with the small one, {← bigW.cache.counter AccountCache.cHits} with the large one, of {← bigW.cache.counter AccountCache.cLookups} not held"
   IO.println s!"lattice hashes: {if offWrong + smallWrong + bigWrong == 0 then "every one known is right" else s!"{offWrong + smallWrong + bigWrong} WRONG"}; {if bigKnown > offKnown then "the large cache knew more of them than none" else "THE CACHE KNEW NO MORE"}"
   IO.println s!"logs of changes: {if offLog.size > 0 && smallLog == offLog && bigLog == offLog then "the same bytes" else "DIFFERENT"}"
+  memory
   -- a save whose log cannot be written: it stops, rather than let go of what it held and read the cache's older account
   let stale ← Sys.fork
   if stale == 0 then
