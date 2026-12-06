@@ -1879,6 +1879,27 @@ static void gen_drop(Type *t) {
   b1(0xC9), b1(0xC3);
 }
 
+typedef struct {
+  u64 at;
+  const char *name;
+} MapLine;
+
+// Sorts map lines by address (a merge sort: a few thousand lines; stable, so equal addresses keep their order).
+static void map_sort(MapLine *a, int n) {
+  if (n < 2) return;
+  MapLine *tmp = xalloc(sizeof(MapLine) * (u64)n);
+  for (int width = 1; width < n; width *= 2) {
+    for (int lo = 0; lo < n; lo += 2 * width) {
+      int mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+      int i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) tmp[k++] = a[j].at < a[i].at ? a[j++] : a[i++];
+      while (i < mid) tmp[k++] = a[i++];
+      while (j < hi) tmp[k++] = a[j++];
+    }
+    memcpy(a, tmp, sizeof(MapLine) * (u64)n);
+  }
+}
+
 void gen_program(Func *main_fn, Buf *out) {
   // reserve labels for constant initialisers
   global_labels = xalloc(sizeof(int) * (u64)(ngwork + 1));
@@ -1924,11 +1945,28 @@ void gen_program(Func *main_fn, Buf *out) {
 
   u64 code_base = TEXT_BASE + 0x1000;
   if (opt_map) {
-    // one line per function, in address order: where it starts, and its name
+    // One line per routine, in address order: where it starts, and its name. The routines are not emitted in
+    // that order (functions still called after their inlining come after the constants, the drop routines
+    // last), and a profile is named by a search that takes the lines as sorted, so they are sorted here.
+    int n = 0, cap = nwork + ngwork + ndrop;
+    MapLine *lines = xalloc(sizeof(MapLine) * (u64)(cap + 1));
     for (int i = 0; i < nwork; i++)
-      if (emitted[i]) buf_fmt(&map_out, "%lx %s\n", code_base + (u64)label_pos[work[i]->label - 1], work[i]->name);
+      if (emitted[i]) lines[n++] = (MapLine){(u64)label_pos[work[i]->label - 1], work[i]->name};
     for (int i = 0; i < ngwork; i++)
-      buf_fmt(&map_out, "%lx (constant %d)\n", code_base + (u64)label_pos[global_labels[gwork[i]->index] - 1], i);
+      lines[n++] = (MapLine){(u64)label_pos[global_labels[gwork[i]->index] - 1], fmt("(constant %d)", i)};
+    // (a drop routine frees an object of its type and releases what it holds; its name has no spaces, so that
+    // each line is an address and one word)
+    for (int i = 0; i < ndrop; i++) {
+      const char *t = ty_name(drop_queue[i]);
+      Buf b = {0};
+      buf_fmt(&b, "(drop %s)", t);
+      for (u64 k = 6; k + 1 < b.len; k++)
+        if (b.p[k] == ' ') b.p[k] = '_';
+      buf_u8(&b, 0);
+      lines[n++] = (MapLine){(u64)label_pos[drop_queue[i]->drop_label - 1], b.p};
+    }
+    map_sort(lines, n);
+    for (int i = 0; i < n; i++) buf_fmt(&map_out, "%lx %s\n", code_base + lines[i].at, lines[i].name);
     buf_fmt(&map_out, "%lx (end)\n", code_base + (u64)code.len);
   }
   for (int i = 0; i < nfixups; i++) {
