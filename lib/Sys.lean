@@ -161,6 +161,64 @@ def readFile (path : String) (max : Nat) : IO ByteArray := do
   close fd
   return data
 
+/-- The PID in an exact NAME.PID.tmp staging name, or zero for another entry. -/
+private def identityTempPid (name stem : ByteArray) : UInt64 := Id.run do
+  let stop := name.size - 4
+  if stop <= stem.size || stop - stem.size > 10 || name.extract 0 stem.size != stem ||
+      name.extract stop name.size != ".tmp".toUTF8 then
+    return 0
+  let mut pid : UInt64 := 0
+  for i in [stem.size:stop] do
+    if h : i < name.size then
+      let c := name[i]
+      if c < 48 || c > 57 || (i == stem.size && c == 48) then return 0
+      pid := pid * 10 + (c - 48).toUInt64
+  return if pid <= 0x7fffffff then pid else 0
+
+/-- At identity startup, remove unfinished staging files whose creator no longer exists.
+Only this identity's exact temporary names qualify. A permission error probing a PID leaves it alone. -/
+def cleanIdentityTemps (path : String) : IO Unit := do
+  let bytes := path.toUTF8
+  let mut start := 0
+  for h : i in [0:bytes.size] do
+    if bytes[i] == 47 then start := i + 1
+  if start == bytes.size then return
+  let parent := if start == 0 then ".".toUTF8 else bytes.extract 0 start
+  let dir := parent.push 0
+  let fd ← syscall 2 (Unsafe.addr dir + 24) 0x10000 0 0 0 0
+  if isErr fd then return
+  let stem := (bytes.extract start bytes.size).push 46
+  let buf := scratch 4096
+  let ptr := Unsafe.addr buf + 24
+  repeat
+    -- getdents64: each Linux record has a 16-bit length at +16 and a NUL-terminated name at +19.
+    let used ← syscall 217 fd ptr 4096 0 0 0
+    if isErr used && errno used == 4 then continue
+    if used == 0 || isErr used then break
+    let mut pos : UInt64 := 0
+    while pos + 19 < used do
+      let len ← Mem.load16 (ptr + pos + 16)
+      if len < 20 || pos + len > used then break
+      let addr := ptr + pos + 19
+      let mut name := ByteArray.empty
+      for j in [0:len.toNat - 19] do
+        let c ← Mem.load8 (addr + j.toUInt64)
+        if c == 0 then break
+        name := name.push c.toUInt8
+      let pid := identityTempPid name stem
+      if pid != 0 then
+        let check ← syscall 62 pid 0 0 0 0 0
+        if isErr check && errno check == 3 then
+          -- fstatat(AT_SYMLINK_NOFOLLOW): only our regular files can be abandoned keys.
+          let stat := scratch 144
+          let sp := Unsafe.addr stat + 24
+          let r ← syscall 262 fd addr sp 0x100 0 0
+          if !isErr r && (← Mem.load32 (sp + 24)) &&& 0xf000 == 0x8000 then
+            if (← Mem.load32 (sp + 28)) == (← syscall 107 0 0 0 0 0 0) then
+              let _ ← syscall 263 fd addr 0 0 0 0
+      pos := pos + len
+  close fd
+
 /-- Puts `data` at `path` only if nothing is there, never replacing what is: the bytes go to a new
 `path.PID.tmp` private to this process (opened with O_EXCL and O_NOFOLLOW, so with `mode` and not
 through a link). They are synced to disk and then linked in at `path`,
