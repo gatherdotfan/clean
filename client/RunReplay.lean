@@ -2407,6 +2407,37 @@ def nextOn (waiting : Array Waiting) (w : Waiting) : Option Waiting := Id.run do
   return found
 
 -- (the official compiler needs more than its default time for a function this long)
+/-- The workers once transaction `missed` was answered by its worker (`onWorker`) that it did not hold an
+account it was to hold, and the block is abandoned: what each still has in hand is waited for, so that the next
+block starts with nothing left; and the programs sent with `missed` (`registeredWith`), and with any other
+answered so (in hand, or come and not taken yet: `arrived`, `answers`), are not registered where it went
+(`Parallel.Worker.unregister`), as the worker takes them. -/
+def drainMissed (pool : Array Parallel.Worker) (missed : Nat) (onWorker : Array Nat) (registeredWith : Array (Array ByteArray))
+    (arrived : Array Nat) (answers : Array ByteArray) (stopFile : String) (slot : UInt64) : IO (Array Parallel.Worker) := do
+  let missedOn := if ho : missed < onWorker.size then onWorker[missed] else Parallel.idle
+  let mut drained : Array Parallel.Worker := Array.emptyWithCapacity pool.size
+  for hw : wi in [0:pool.size] do
+    let x := pool[wi]
+    let mut y := if wi == missedOn then x.unregister (if hr : missed < registeredWith.size then registeredWith[missed] else Array.emptyWithCapacity 0) else x
+    for v in arrived do
+      let a := if ha : v < answers.size then answers[v] else ByteArray.empty
+      if (if ho : v < onWorker.size then onWorker[v] else Parallel.idle) == wi && a.size != 0 && Wire.u8 a 0 == 2 then
+        y := y.unregister (if hr : v < registeredWith.size then registeredWith[v] else Array.emptyWithCapacity 0)
+    for v in x.queue do
+      let mut got : Option Ipc.Msg := none
+      let mut since : UInt64 := 0
+      while got.isNone do
+        got ← x.hear.recv 1000
+        if got.isNone then
+          since ← Parallel.timedOut pool since stopFile slot
+      match got with
+      | some m =>
+        if m.data.size != 0 && Wire.u8 m.data 0 == 2 then
+          y := y.unregister (if hr : v < registeredWith.size then registeredWith[v] else Array.emptyWithCapacity 0)
+      | none => pure ()
+    drained := drained.push { y with queue := Array.emptyWithCapacity 4 }
+  return drained
+
 set_option maxHeartbeats 400000 in
 /-- Executes block `w` on its parent's chain `c`, over the final world, which it only reads. The chain it
 leaves has one layer more: what the block changed. The signature checkers, if any, check the block's
@@ -2610,6 +2641,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut answers : Array ByteArray := Array.replicate n ByteArray.empty
   let mut holders : Array UInt64 := Array.replicate firsts.size 0
   let mut onWorker : Array Nat := Array.replicate n Parallel.idle
+  -- (the programs sent with each to its worker, registered there unless it answers that it did not hold an
+  -- account it was to hold: `Worker.unregister`)
+  let mut registeredWith : Array (Array ByteArray) := Array.replicate n (Array.emptyWithCapacity 0)
   let mut chained : Array (Array Nat) := Array.replicate pool.size (Array.emptyWithCapacity 0)
   -- (for the `workers` line, `Phase`: when each was sent (`Sys.nowUs`, with `Phase.behind` if its worker had
   -- others in hand), how many are not sent yet, and how many of those wait for others)
@@ -2785,6 +2819,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                   pool := pool.set wi { worker with queue := worker.queue.push u } hw.1
                   if ho : u < onWorker.size then
                     onWorker := onWorker.set u wi ho
+                  if hr : u < registeredWith.size then
+                    registeredWith := registeredWith.set u lacking hr
                   holders := Parallel.noteHolders holders mine owns uses aligned wi
                   -- (those that wait for it may follow it there)
                   chained := Parallel.offer chained (if hu : u < unlocks.size then unlocks[u] else Array.emptyWithCapacity 0) deps onWorker writesTable
@@ -2893,19 +2929,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     if o.choose && (keys.size > 64 || done.contains key || entryBytes + size > Leader.entryBytesMost) then
       continue
     if answered.size != 0 && Wire.u8 answered 0 == 2 then
-      -- (what the workers still have in hand is waited for, so that the next block starts with nothing left)
-      let mut drained : Array Parallel.Worker := Array.emptyWithCapacity pool.size
+      -- (what the workers still have in hand is waited for, so that the next block starts with nothing left;
+      -- the programs sent with this one, and with any other answered so, are not registered where it went)
       if hashing then
         aside ← aside.drain pool o.stopFile slot
-      for x in pool do
-        for _ in x.queue do
-          let mut got : Option Ipc.Msg := none
-          let mut since : UInt64 := 0
-          while got.isNone do
-            got ← x.hear.recv 1000
-            if got.isNone then
-              since ← Parallel.timedOut pool since o.stopFile slot
-        drained := drained.push { x with queue := Array.emptyWithCapacity 4 }
+      let drained ← drainMissed pool t onWorker registeredWith arrived answers o.stopFile slot
       return ⟨c, s!"transaction {t}: a worker did not hold an account it was to hold", 0, 0, Array.emptyWithCapacity 0, noStream, drained, us, Ahead.none⟩
     -- (the machine as it is now: programs were registered while others were sent out)
     let receipt := if answered.size != 0 then Parallel.receiptOf answered { bank with machine := machine } else bank.process tx false

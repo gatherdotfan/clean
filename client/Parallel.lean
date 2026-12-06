@@ -220,6 +220,27 @@ def indexOf (programs : Array ByteArray) : Array Nat := Id.run do
 def Worker.withPrograms (w : Worker) (programs : Array ByteArray) : Worker :=
   { w with programs := programs, index := indexOf programs }
 
+/-- Worker `w` as it is once it answered that it did not hold an account it was to hold for a transaction
+(`worker`): then it registers none of the programs sent with it (`register`, which `Worker.request` took as
+registered there), and forgets whatever it held of them. So they are not held there; and it is to forget
+them with its next transaction too (`dropFirst`), in case one it had in hand after that one registered one of
+them itself, without its code. -/
+def Worker.unregister (w : Worker) (register : Array ByteArray) : Worker := Id.run do
+  if register.size == 0 then
+    return w
+  let mut kept : Array ByteArray := Array.emptyWithCapacity w.programs.size
+  for p in w.programs do
+    let mut named := false
+    for key in register do
+      if p.extract 0 32 == key then
+        named := true
+    if !named then
+      kept := kept.push p
+  let mut drops := w.dropFirst
+  for key in register do
+    drops := drops.push key
+  return { w.withPrograms kept with dropFirst := drops }
+
 /-- Where among worker `w`'s programs this version of a program is (`versionOf`: the first 48 bytes of each),
 or `Sbpf.notFound`. -/
 def Worker.positionOf (w : Worker) (version : ByteArray) : Nat := Id.run do
@@ -1070,7 +1091,11 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
             drop := drop.push (b.extract (od + 4 + 32 * k.toUInt64).toNat (od + 36 + 32 * k.toUInt64).toNat)
           machine := dropPrograms machine drop
         if missing then
-          -- (an account it was to hold is not here: the executor is told, and nothing is run)
+          -- (an account it was to hold is not here: the executor is told, and nothing is run. The programs sent
+          -- with it are not registered, and whatever it held of them is forgotten, as the executor then takes
+          -- it: `Worker.unregister`)
+          if again.size != 0 then
+            machine := dropPrograms machine again
           send hear (ByteArray.empty.push 2)
         else
           let started ← Sys.nowUs
