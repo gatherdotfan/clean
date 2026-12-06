@@ -97,6 +97,10 @@ def preview (data : ByteArray) : String :=
   else if data.size <= 48 then Hex.encode data
   else s!"{Hex.encode (data.extract 0 48)}… ({data.size} bytes)"
 
+/-- Use the transaction simulator's names for returned program errors. -/
+def outcome (st : Sbpf.State) : String :=
+  if st.status == Sbpf.programFailed then Bank.programError st.r0 else Sbpf.outcome st
+
 def main : IO Unit := do
   let args ← args
   if args.size < 3 then
@@ -222,7 +226,7 @@ def main : IO Unit := do
   let before := accounts
   let st := Sbpf.process machine accounts programId metas data
   IO.println s!"program   {path} · {Fmt.thousands size.toUInt64} bytes · {Fmt.thousands count.toUInt64} instructions"
-  IO.println s!"result    {Sbpf.outcome st}"
+  IO.println s!"result    {outcome st}"
   IO.println s!"units     {Fmt.thousands st.units} of {Fmt.thousands budget}"
   for line in st.logs do
     IO.println s!"log       {line}"
