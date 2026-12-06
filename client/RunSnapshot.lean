@@ -1337,6 +1337,9 @@ def main : IO Unit := do
               if !(← Sys.writeFileAtomic s!"{load}/status_cache.{if incremental then "new" else "bin"}" content) then
                 error := s!"cannot write {dir}/status_cache.bin"
           else if entrySize >= 1024 && manifest.error != "" then
+            if version == "" then
+              error := "the archive has no version file"
+              break
             manifest := Snapshot.parse content
             if manifest.error != "" then
               error := manifest.error
