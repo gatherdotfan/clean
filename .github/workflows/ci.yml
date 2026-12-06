@@ -75,6 +75,8 @@ jobs:
         run: tests/snapshot_chunked.sh
       - name: a snapshot loads when the bytes unpacked so far end inside an account's padding
         run: tests/snapshot_padding.sh
+      - name: layered replay lookups match the exhaustive walk and reduce probes
+        run: tests/recent_layers.sh
       - name: replay flags retain their help, diagnostics and exit status
         run: tests/replay_options.sh
       - name: replay --live with workers writes its report of program time without --votes
