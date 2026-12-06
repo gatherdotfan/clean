@@ -943,12 +943,19 @@ pub fn main() {
             let seed: u64 = args[2].parse().unwrap();
             let count: u64 = args[3].parse().unwrap();
             let events: usize = args[4].parse().unwrap();
+            let counts = args.get(5).map(String::as_str) == Some("--counts");
             for k in 0..count {
-                stdout.write_all(random_scenario(&world, seed + k, events).as_bytes()).unwrap();
+                let trace = random_scenario(&world, seed + k, events);
+                stdout.write_all(trace.as_bytes()).unwrap();
+                if counts {
+                    // Duplicate certificates can yield fewer steps than the event budget.
+                    let steps = trace.lines().filter(|line| line.starts_with('=')).count();
+                    writeln!(stdout, "end {steps}").unwrap();
+                }
             }
         }
         _ => {
-            eprintln!("usage: votor-diff cases | fixture | random SEED COUNT EVENTS");
+            eprintln!("usage: votor-diff cases | fixture | random SEED COUNT EVENTS [--counts]");
             std::process::exit(2);
         }
     }
