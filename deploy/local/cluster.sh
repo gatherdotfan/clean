@@ -46,9 +46,10 @@ DATA=${DATA:-/var/tmp/lc-local}
 SPOOL=${SPOOL:-$DATA/spool}
 NS=${NS:-lcnet}
 GOSSIP=8000; RPC=8899; NODE_PORT=9001; TPU_PORT=9007; VOTE_PORT=9004; EVENTS_PORT=9005; METRICS=127.0.0.1:9184
-RING=/dev/shm/lc-local-tx
 
-mkdir -p "$DATA/run"
+mkdir -p "$DATA/run" || exit 1
+# Keep the queue on tmpfs, with one name per cluster run directory.
+RING=$(stat -Lc '/dev/shm/lc-local-tx-%d-%i' "$DATA/run") || exit 1
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 in_ns() {  # runs a command as this user in the namespace, once the namespace is checked to have no way out
   cmd_netns > /dev/null || exit 1
@@ -142,7 +143,7 @@ cmd_node() {  # (again after `snapshot`: it stops the node that runs and starts 
   [ -d "$DATA/state" ] && state=(--state "$DATA/state")
   started node "$BIN" --plain --entrypoint 127.0.0.1:$GOSSIP --identity "$DATA/keys/ours.key" \
     --port $NODE_PORT --tvu-port $NODE_PORT --metrics $METRICS --spool "$SPOOL" --spool-min-free "${SPOOL_MIN_FREE:-2}" \
-    --tpu-port $TPU_PORT --transactions $RING --vote-port $VOTE_PORT "${state[@]}"
+    --tpu-port $TPU_PORT --transactions "$RING" --vote-port $VOTE_PORT "${state[@]}"
 }
 
 cmd_snapshot() {
@@ -155,7 +156,7 @@ cmd_snapshot() {
 
 cmd_replay() {
   started replay "$BIN" replay --state "$DATA/state" --blocks "$SPOOL" --live --node $METRICS \
-    --transactions $RING --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2 \
+    --transactions "$RING" --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2 \
     --genesis "$DATA/ledger/genesis.bin"
 }
 
