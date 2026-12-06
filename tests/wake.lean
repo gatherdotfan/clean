@@ -99,6 +99,12 @@ def trial (name : String) (spinUs gapUs : UInt64) (rounds : Nat) (timed : Bool) 
   while last.isNone && tries < 5000 do
     last ← pong.recv 1
     tries := tries + 1
+  -- (and it is gone: had pings been lost, the ring may have been full for tag 0, and it would wait on)
+  Sys.kill pid 9
+  for _ in [0:1000] do
+    if (← Sys.reapChild) == pid then
+      break
+    IO.sleep 1
   IO.println s!"{name}: {answered} of {rounds} pings answered{if inOrder then ", in order" else ", NOT in order"}"
   if timed then
     IO.println s!"  round trip us: {percentiles trips rounds.toUInt64}; push us: {percentiles pushes rounds.toUInt64}"
