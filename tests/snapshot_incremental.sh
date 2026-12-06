@@ -101,7 +101,7 @@ mkdir -p $W/c/live && echo saved > $W/c/live/bank.bin
 check "a run's saved state in live/: refused" 1 "move .*live aside" $B snapshot $O --incremental-file $I736 --accounts $W/c
 mv $W/c/live $W/c-live.$$
 check "the right one, after all that" 0 "^result       applied, verified" $B snapshot $O --incremental-file $I736 --accounts $W/c
-check "--peek" 0 "as the archive is named" $B snapshot $O --incremental-file $I956 --peek
+check "--peek" 0 "= the hash the snapshot is named after" $B snapshot $O --incremental-file $I956 --peek
 
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]

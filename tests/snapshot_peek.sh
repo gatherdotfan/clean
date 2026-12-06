@@ -28,6 +28,18 @@ check() {
 }
 
 check "a whole archive" 0 "^result       manifest read" --file $FULL --peek
+# a hash insisted on that the manifest's lattice hash does not give fails, as the load does (it said so and exited
+# 0, and called the hash given the archive's name); so does an archive named after another hash
+check "another hash expected" 1 "^result       INVALID: this is not the snapshot expected" --file $FULL --peek \
+  --expect 11111111111111111111111111111111
+check "  said so" 1 "≠ the hash expected \(11111111111111111111111111111111\)" --file $FULL --peek \
+  --expect 11111111111111111111111111111111
+cp $FULL $W/archive.tar.zst
+check "its own hash expected, of an archive named otherwise" 0 "= the hash expected$" --file $W/archive.tar.zst --peek \
+  --expect 9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs
+cp $FULL $W/snapshot-1200-11111111111111111111111111111111.tar.zst
+check "named after another hash" 1 "≠ the hash the snapshot is named after" \
+  --file $W/snapshot-1200-11111111111111111111111111111111.tar.zst --peek
 # (each manifest starts past the first 1,000 bytes of the archive; of the incremental, within its first 20,000,
 # so that much is enough to peek at it)
 head -c 1000 $FULL > $W/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst

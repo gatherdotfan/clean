@@ -1289,7 +1289,14 @@ def main : IO Unit := do
   if error != "" then
     failLoad (incremental && !peek) dir logLengths existing s!"result       FAILED: {error}"
   if peek then
-    IO.println s!"lattice hash {Base58.encode (Blake3.hash manifest.ltHash)}{if expect != "" then (if Base58.encode (Blake3.hash manifest.ltHash) == expect then " (as the archive is named)" else s!" (the archive is named {expect}!)") else ""}"
+    -- (the hash the manifest's lattice hash gives, which a load would hold the accounts to: one that is not the
+    -- hash insisted on fails here as the load would)
+    let recorded := Base58.encode (Blake3.hash manifest.ltHash)
+    let which := if expect == namedHash then "the snapshot is named after" else "expected"
+    if expect != "" && recorded != expect then
+      IO.println s!"lattice hash {recorded} ≠ the hash {which} ({expect})"
+      failLoad false dir logLengths existing "result       INVALID: this is not the snapshot expected"
+    IO.println s!"lattice hash {recorded}{if expect != "" then s!" = the hash {which}" else ""}"
     IO.println "result       manifest read; accounts not loaded (--peek)"
     return
   -- ---- add up what the workers found
