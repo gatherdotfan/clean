@@ -429,8 +429,10 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
         let mut peers := repairPeers
         let mut at_ := turn * 257
         turn := turn + 1
+        -- A prime stride visits every row unless it divides the row count.
+        let stride : UInt64 := if snap.count % 61 == 0 then 1 else 61
         for _ in [0:snap.count] do
-          at_ := (at_ + 61) % snap.count.toUInt64
+          at_ := (at_ + stride) % snap.count.toUInt64
           let row := at_.toNat
           let repair := snap.field row Nodes.fRepair
           if peers.size < 16 && repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
