@@ -34,6 +34,20 @@ SHARD_TESTS=$(for src in tests/*.lean; do basename "$src" .lean; done |
 NATIVE_ONLY="ipc store_find block_sampler net_out panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals follow_stakes_retry free_space read_file fetch_deadline follow_repair fetch_asking clocks inplace_tracker inplace_links worker_exit spool_unwritable store_read_error save_unreadable_log spool_writers fetch_range fetch_tail fetch_responders block_http block_sample repair_responder repair_highest follow_delayed_parent follow_link_generation gossip_malformed_metrics block_identity_fields worker_loads worker_missing turn_read_ahead account_cache hash_message_direct alloc_classes field6 wake certs_aside"
 # Code in which leanc must prove every runtime check away (the compile fails otherwise).
 PROVEN="--proven Voter. --proven VoteGuard. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
+# If the program's expected output is an exact suffix, check whether everything before it
+# is a Lean warning, including its indented details, hints and notes. Return the line count.
+warning_prefix() {
+  lines=$(( $(wc -l < "$1") - $(wc -l < "$2") ))
+  [ "$lines" -gt 0 ] || return 1
+  tail -n +"$((lines + 1))" "$1" | cmp -s - "$2" || return 1
+  head -n "$lines" "$1" | awk '
+    /^.*\.lean:[0-9]+:[0-9]+(-[0-9]+:[0-9]+)?: warning(\([^)]*\))?:/ { seen=1; next }
+    seen && (/^$/ || /^[[:space:]]/ || /^(Hint|Note): /) { next }
+    { bad=1 }
+    END { exit !(seen && !bad) }' || return 1
+  echo "$lines"
+}
+
 mkdir -p build/tests
 pass=0
 fail=0
@@ -67,16 +81,23 @@ for src in tests/*.lean; do
     case " $NATIVE_ONLY " in
     *" $name "*) note=" (native only)" ;;
     *)
-      lake env lean --run "$src" > "$bin.oracle.out" 2>/dev/null
+      lake env lean --run "$src" > "$bin.oracle.out" 2> "$bin.oracle.stderr"
       code=$?
       if [ "$code" -ne 0 ]; then
         echo "FAIL  $name (official Lean exited $code)"
+        # Compiler diagnostics can be on stdout, process errors on stderr.
+        cat "$bin.oracle.stderr" "$bin.oracle.out" | head -n 20
         fail=$((fail + 1)); continue
       fi
       if cmp -s "$bin.oracle.out" "tests/expected/$name.txt"; then
         note=" (official Lean agrees)"
       else
-        echo "FAIL  $name (official Lean output differs from tests/expected/$name.txt)"
+        if lines=$(warning_prefix "$bin.oracle.out" "tests/expected/$name.txt"); then
+          echo "FAIL  $name (official Lean printed warnings)"
+          head -n "$lines" "$bin.oracle.out"
+        else
+          echo "FAIL  $name (official Lean output differs from tests/expected/$name.txt)"
+        fi
         fail=$((fail + 1)); continue
       fi ;;
     esac
