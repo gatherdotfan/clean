@@ -75,5 +75,12 @@ check "a tar with no manifest" 1 "^result       FAILED: the archive has no manif
 check "a tar with no manifest, loaded" 1 "^result       INVALID: the manifest records no lattice hash" \
   --file $W/snapshot-1-11111111111111111111111111111111.tar.zst --accounts $W/store --workers 2 --replace
 
+# the archive of slot 444 with its version file taken out, nothing else changed: the format it is in is not
+# known, and Agave loads no archive without one (it was peeked at, and loaded, verified and stored)
+NOVERSION=tests/snapshots/no-version/snapshot-444-CFJEVKJdfZAFvBh57ZeCE3KD8LvuWbL753ScyFwGvvio.tar.zst
+check "an archive with no version file" 1 "^result       FAILED: the archive has no version file" --file $NOVERSION --peek
+check "an archive with no version file, loaded" 1 "^result       FAILED: the archive has no version file" \
+  --file $NOVERSION --accounts $W/store --workers 2 --replace
+
 echo "snapshot_peek: $pass passed, $fail failed"
 [ $fail -eq 0 ]

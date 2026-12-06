@@ -1262,6 +1262,10 @@ def main : IO Unit := do
   -- read" and exited 0, on no manifest)
   if error == "" && !finished then
     error := "the archive ends early"
+  -- (Agave writes the version file first, before the manifest, and loads no archive without one: the format
+  -- it names is what says how the rest is to be read)
+  if error == "" && version == "" then
+    error := "the archive has no version file"
   -- (and a tar that ends with no manifest in it has none to show)
   if error == "" && peek && manifest.error != "" then
     error := manifest.error
