@@ -254,26 +254,60 @@ its registration holds too); what a registration holds besides (its instructions
 is not counted, so the memory bounded is about 1.2 to 4 times as much (deploy/ec2/bench/program_load.lean). -/
 def programCacheDefault : UInt64 := 1073741824
 
+/-- The positions of `programs` (a worker's) not called in `slot`, those called there least lately first, and
+of those called in the same slot, in the order they are held (a merge sort, bottom up, by `stampAt`). -/
+def leastLately (programs : Array ByteArray) (slot : UInt64) : Array Nat := Id.run do
+  let mut a : Array Nat := Array.emptyWithCapacity programs.size
+  let mut stamps : Array UInt64 := Array.emptyWithCapacity programs.size
+  for hk : k in [0:programs.size] do
+    let st := stampAt programs[k]
+    if st != slot then
+      a := a.push k
+  for k in a do
+    stamps := stamps.push (if h : k < programs.size then stampAt programs[k] else 0)
+  let mut width := 1
+  while width < a.size do
+    let mut merged : Array Nat := Array.emptyWithCapacity a.size
+    let mut mergedStamps : Array UInt64 := Array.emptyWithCapacity a.size
+    let mut start := 0
+    while start < a.size do
+      let mid := min (start + width) a.size
+      let stop := min (start + 2 * width) a.size
+      let mut i := start
+      let mut j := mid
+      while i < mid || j < stop do
+        let si := if h : i < stamps.size then stamps[i] else 0
+        let sj := if h : j < stamps.size then stamps[j] else 0
+        -- (the left one first when as late: in the order held)
+        if i < mid && (j >= stop || si <= sj) then
+          merged := merged.push (if h : i < a.size then a[i] else 0)
+          mergedStamps := mergedStamps.push si
+          i := i + 1
+        else if j < stop then
+          merged := merged.push (if h : j < a.size then a[j] else 0)
+          mergedStamps := mergedStamps.push sj
+          j := j + 1
+        else
+          break
+      start := stop
+    a := merged
+    stamps := mergedStamps
+    width := 2 * width
+  return a
+
 /-- Of `programs` (a worker's, which hold `total` bytes of code), those to forget so that what is left holds
 at most three quarters of `budget`, those called there least lately first, none called in `slot` (the block
-being sent): their positions. -/
+being sent): their positions. Sorted once (`leastLately`), then taken from the front. -/
 def evictions (programs : Array ByteArray) (total budget slot : UInt64) : Array Bool := Id.run do
   let mut out : Array Bool := Array.replicate programs.size false
   let mut left := total
   let goal := budget / 4 * 3
-  while left > goal do
-    let mut best := Sbpf.notFound
-    let mut bestStamp : UInt64 := 0
-    for hk : k in [0:programs.size] do
-      let st := stampAt programs[k]
-      if st != slot && !(if h : k < out.size then out[k] else true) && (best == Sbpf.notFound || st < bestStamp) then
-        best := k
-        bestStamp := st
-    if h : best < out.size then
-      out := out.set best true h
-      left := left - min left (codeBytesAt (if hp : best < programs.size then programs[best] else ByteArray.empty))
-    else
+  for k in leastLately programs slot do
+    if left <= goal then
       break
+    if h : k < out.size then
+      out := out.set k true h
+      left := left - min left (codeBytesAt (if hp : k < programs.size then programs[k] else ByteArray.empty))
   return out
 
 /-- The programs of the upgradeable loader among a transaction's accounts whose code worker `w` lacks, at the
