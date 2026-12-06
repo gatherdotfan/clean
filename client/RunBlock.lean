@@ -47,6 +47,50 @@ structure Peer where
 /-- The most an answer to `httpGet` may hold: the list of every node is a few megabytes. -/
 def httpMaxAnswer : Nat := 67108864
 
+/-- Header names are ASCII and case-insensitive; the name here includes its colon. -/
+private def headerStarts (b : ByteArray) (start stop : Nat) (name : String) : Bool := Id.run do
+  let key := name.toUTF8
+  if start + key.size > stop then return false
+  for h : j in [0:key.size] do
+    if h2 : start + j < b.size then
+      let c := b[start + j]'h2
+      if (if 65 <= c && c <= 90 then c + 32 else c) != key[j]'h.upper then return false
+    else return false
+  return true
+
+/-- The node's whole successful HTTP/1.x response. A lengthless HTTP/1.0 body ends at EOF. -/
+def httpBody (b : ByteArray) : ByteArray := Id.run do
+  if h : 12 < b.size then
+    if !(Wire.eqAt b 0 "HTTP/1.0 200".toUTF8 0 12 || Wire.eqAt b 0 "HTTP/1.1 200".toUTF8 0 12) ||
+        (b[12]'h != 32 && b[12]'h != 13) then return ByteArray.empty
+  else return ByteArray.empty
+  let mut start := 0
+  let mut length := httpMaxAnswer + 1  -- no Content-Length yet
+  for h : i in [0:b.size] do
+    if h2 : i + 1 < b.size then
+      if b[i]'h.upper == 13 && b[i + 1]'h2 == 10 then
+        if start == i then
+          if length <= httpMaxAnswer && b.size - (i + 2) != length then return ByteArray.empty
+          return b.extract (i + 2) b.size
+        if headerStarts b start i "transfer-encoding:" then return ByteArray.empty
+        if headerStarts b start i "content-length:" then
+          let mut n := 0
+          let mut digits := false
+          let mut trailing := false
+          for c in b.extract (start + 15) i do
+            if c == 32 || c == 9 then
+              trailing := digits
+            else
+              if c < 48 || c > 57 || trailing then return ByteArray.empty
+              digits := true
+              n := n * 10 + (c - 48).toNat
+              if n > httpMaxAnswer then return ByteArray.empty
+          if !digits then return ByteArray.empty
+          if length <= httpMaxAnswer && length != n then return ByteArray.empty
+          length := n
+        start := i + 2
+  return ByteArray.empty
+
 /-- GET over plain HTTP. Returns the body, or empty. The callers poll on their own loops, so it never
 waits long: two seconds to connect (a connect waits by the send timeout) and between reads, and ten for
 the whole exchange; an answer that is not complete by then, or is larger than `httpMaxAnswer`, is
@@ -67,16 +111,16 @@ def httpGet (ip : UInt32) (port : UInt16) (path : String) : IO ByteArray := do
     if (← Sys.nowUs) >= deadline || all.size > httpMaxAnswer then
       Sys.close fd
       return ByteArray.empty
-    let chunk ← Sys.read fd 65536
-    if chunk.size == 0 then
-      break
-    all := all ++ chunk
+    let chunk := Sys.scratch 65536
+    let n ← Sys.syscall 0 fd (Unsafe.addr chunk + 24) 65536 0 0 0
+    if Sys.isErr n then
+      if Sys.errno n == 4 then continue
+      Sys.close fd
+      return ByteArray.empty
+    if n == 0 then break
+    all := all ++ (← Sys.setSize chunk n)
   Sys.close fd
-  for i in [0:all.size] do
-    if h : i + 3 < all.size then
-      if all[i]'(by omega) == 13 && all[i + 1]'(by omega) == 10 && all[i + 2]'(by omega) == 13 && all[i + 3]'h == 10 then
-        return all.extract (i + 4) all.size
-  return ByteArray.empty
+  return httpBody all
 
 /-- Where `needle` first occurs in `b` at or after `from_`, or `b.size`. -/
 def findAt (b needle : ByteArray) (from_ : Nat) : Nat := Id.run do
