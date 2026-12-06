@@ -229,6 +229,8 @@ jobs:
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-${{ hashFiles('rt/**/*.lean', 'lib/**/*.lean', 'client/**/*.lean', 'proofs/**/*.lean', 'tests/**/*.lean', 'conformance/**/*.lean') }}
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
+      - name: BLAKE3's code in lib/Crypto/Blake3Code.lean is what leanc/code/blake3/ makes, by the toolchain's clang
+        run: make check-blake3-code
       - name: the suite reports official Lean failures and warnings
         run: SHARD=1/2 tests/oracle_exit.sh --diagnostics
       - run: make lean-gaps

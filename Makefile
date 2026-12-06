@@ -98,6 +98,20 @@ check-points:
 	cmp build/points.made build/points.gen
 	@echo "points: gen.c's routines are what leanc/code/ed25519_points.py makes"
 
+# BLAKE3's AVX-512 code as machine code (lib/Crypto/Blake3Code.lean, for `--blake3 native`), made from
+# leanc/code/blake3/ by leanc/code/blake3.py with the clang and ld.lld of the Lean toolchain that lean-toolchain
+# names: one pinned compiler, so the bytes are the same wherever they are made. `make blake3-code` writes the
+# file; `make check-blake3-code` (CI) requires it to be what the source makes.
+BLAKE3_TOOLS ?= $(shell lean --print-prefix 2>/dev/null)/bin
+
+blake3-code:
+	python3 leanc/code/blake3.py $(BLAKE3_TOOLS) lib/Crypto/Blake3Code.lean build/blake3
+
+check-blake3-code:
+	python3 leanc/code/blake3.py $(BLAKE3_TOOLS) build/Blake3Code.lean build/blake3
+	cmp build/Blake3Code.lean lib/Crypto/Blake3Code.lean
+	@echo "blake3: lib/Crypto/Blake3Code.lean is what leanc/code/blake3/ makes"
+
 # Hosted build with sanitizers, for working on the compiler itself.
 build/leanc-debug: $(SRC)
 	@mkdir -p build
@@ -226,4 +240,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 check-fe25519 check-points programs oracle votor-diff conformance lean-check lean-gaps proofs clean
+.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 check-fe25519 check-points blake3-code check-blake3-code programs oracle votor-diff conformance lean-check lean-gaps proofs clean
