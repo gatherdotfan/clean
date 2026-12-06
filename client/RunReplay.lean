@@ -84,7 +84,8 @@ def usage : String :=
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
   "  --trace N      print the log of transaction N of the first block\n" ++
   "  --account-cache GB  keep accounts read from the store decoded in memory, up to GB GiB (0: not at all;\n" ++
-  "                 default: a third of the memory available at the start, at most 64)\n" ++
+  "                 default: a third of the memory available at the start less 8, at most 64; at most half\n" ++
+  "                 the machine's; smaller for a while at any save where little memory is left)\n" ++
   "  --account-cache-check  read every account the cache gives from the store too, and stop if they differ\n" ++
   "  --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),\n" ++
   "                 and a start reads them back into the account cache, many at once, before following (0: not)\n" ++
@@ -357,19 +358,32 @@ def World.allStakeKeys (w : World) (m : Snapshot.Manifest) : ByteArray := Id.run
     keys := keys ++ l.stakes
   return keys ++ w.top.stakes
 
+/-- `a`, its data in an array of its own size if the one it is in has much more room (as one a program grew may):
+the cache counts the data's size (`AccountCache.costOf`), and must not hold more memory than that. -/
+def tight (a : Sbpf.Account) : IO Sbpf.Account := do
+  let room ← Sys.capacityOf a.data
+  if room > a.data.size.toUInt64 + 256 then
+    return { a with data := a.data.extract 0 a.data.size }
+  return a
+
 /-- `c` with what the store has now of the accounts `held` holds that are new since the save before or changed since
 (`World.save`, once they are written): `AccountCache` takes nothing else. Those held before that save and not changed
-since were put in then. With the cache's check on, each is read from the store (`store`) and compared, and what it adds
-to the lattice hash, where that is known, is worked out again and compared; the run stops if they differ. -/
+since were put in then, and are only marked used, or put in again if the clock has let go of them (as the store
+has them still): else the cache would lose the accounts held longest, the most used, just when a save lets go of
+`held`. With the cache's check on, each is read from the store (`store`)
+and compared, and what it adds to the lattice hash, where that is known, is worked out again and compared; the run
+stops if they differ. -/
 def remember (store : World) (c0 : AccountCache.Cache) (held : Held) : IO AccountCache.Cache := do
   let mut c := c0
   let mut put : UInt64 := 0
   for h : k in [0:held.accounts.size] do
     let changed := if h2 : k < held.unsaved.size then held.unsaved[k]'h2 != 0 else false
-    if k >= held.kept || changed then
+    if !(k >= held.kept || changed) && c.find (held.accounts[k]'h.upper).key != AccountCache.notFound then
+      c := c.touch (held.accounts[k]'h.upper).key
+    else
       let a0 := held.accounts[k]'h.upper
       -- (as the store reads it back: one with no lamports is no account)
-      let a := if a0.lamports == 0 then absent a0.key else a0
+      let a ← if a0.lamports == 0 then pure (absent a0.key) else tight a0
       let noted := held.hashAt k
       let hash := if a.lamports != 0 && noted.size == 2048 then noted else ByteArray.empty
       if c.check then
@@ -381,7 +395,7 @@ def remember (store : World) (c0 : AccountCache.Cache) (held : Held) : IO Accoun
       c := c.put a hash
       put := put + 1
   c.bump AccountCache.cPut put
-  c.trim
+  (← c.trim).fitMemory
 
 /-- Writes every account that has changed since the last time to the first log, and holds nothing any more. -/
 def World.save (w : World) (slot : UInt64) : IO World := do
@@ -408,9 +422,14 @@ def World.save (w : World) (slot : UInt64) : IO World := do
             overlay ← overlay.flush pending
             pending := ByteArray.emptyWithCapacity 4300000
     overlay ← overlay.flush pending
+    -- (a log not written as it should be, or whose index could not grow, does not hold what was held: letting go of
+    -- `held` then would have later blocks read older accounts, from the store or the cache, so the run stops)
+    if overlay.failed then
+      fail s!"cannot save the state: the log of changes could not be written ({overlay.flushed} bytes long, {overlay.used} accounts in its index)"
     let overlays := overlays0.set 0 overlay (by omega)
-    -- (the cache, which holds what the store holds, takes what the store now has of the accounts held)
-    let cache ← if overlay.failed || !cache0.on then pure cache0 else
+    -- (the cache, which holds what the store holds, takes what the store now has of the accounts held; and is
+    -- turned off, were the save not to stop above, rather than hold what the store may not)
+    let cache ← if overlay.failed then pure AccountCache.off else if !cache0.on then pure cache0 else
       remember ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩ cache0 held
     -- (what was held stays held, now as the log has it, while there is room)
     let next := if held.accounts.size < 1000000 && held.bytes < 2000000000 then
@@ -3536,7 +3555,12 @@ def main : IO Unit := do
       else if a == "--warm" then
         warmMost := if RunBlock.number v > 100000000 then 100000000 else RunBlock.number v
       else if a == "--account-cache" then
-        cacheMost := (if RunBlock.number v > 1048576 then 1048576 else RunBlock.number v) * 1073741824
+        match RunProgram.number v with
+        | some gb =>
+          if gb > 1048576 then
+            fail s!"--account-cache {v}: more GiB than any machine has"
+          cacheMost := gb * 1073741824
+        | none => fail s!"--account-cache takes a number of GiB, not {v}"
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
@@ -3721,7 +3745,14 @@ def main : IO Unit := do
     snapshotCache := cache
     let (keys, hashes) := StatusCache.size cache
     IO.println s!"status cache {keys} keys under {hashes} blockhashes, from the snapshot"
-  let most ← if cacheMost == 0xFFFFFFFFFFFFFFFF then AccountCache.defaultMost else pure cacheMost
+  let memTotal ← AccountCache.memTotal
+  let mut most ← if cacheMost == 0xFFFFFFFFFFFFFFFF then AccountCache.defaultMost else pure cacheMost
+  -- (one given that the machine cannot hold is refused; one over half its memory is cut to half)
+  if memTotal != 0 && most > memTotal then
+    fail s!"--account-cache {cacheMost / 1073741824}: the machine has only {memTotal / 1073741824} GiB"
+  if memTotal != 0 && most > memTotal / 2 then
+    IO.println s!"account cache: {most / 1073741824} GiB is more than half the machine's {memTotal / 1073741824} GiB: {memTotal / 2 / 1073741824} GiB at most"
+    most := memTotal / 2
   let cache ← AccountCache.create most cacheCheck
   IO.println s!"account cache {cache.most / 1048576} MB at most{if cacheCheck then ", every account found there checked against the store" else ""}"
   let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, cache⟩

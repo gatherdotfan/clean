@@ -16,8 +16,17 @@ accounts and change them (closing some, making others where there were none), ar
 blocks what they changed is saved, and every other save the accounts held are let go (as a save does once there
 are many), so that later blocks find them in the cache or the store. Every account read must be the same in the
 three worlds (a digest of all of them is compared), what each says an account adds to the lattice hash must be its
-own or not known, and the three logs of changes the saves wrote must be the same bytes. Last, a cache that does
-not hold what the store does is caught by the check, which stops the run.
+own or not known, and the three logs of changes the saves wrote must be the same bytes.
+
+Then the accounts held across saves: a save marks them used, or puts them back (`RunReplay.remember`), so they
+stay while others come and go; without that, they would be let go first.
+
+Then memory: the default bound for what is available, and a cache letting go of what is missing below the floor
+(`AccountCache.Cache.fitTo`).
+
+Last, two ways a run must stop rather than read an account older than it is: a save whose log of changes cannot be
+written (the cache then holds an account the store was to change), and a cache that does not hold what the store
+does, caught by the check.
 (Runs as machine code only: it uses files and system calls.) -/
 
 open RunReplay
@@ -194,6 +203,42 @@ def history (w0 : World) (keys : Array ByteArray) : IO (World × ByteArray × Na
         w := { w with held := Held.empty 1024 }
   return (w, digest, wrong, known)
 
+/-- Rounds of a cache of `most` bytes: 40 accounts new to it put in each, the cache trimmed, as at saves; with
+`marked`, `remember` first, `held` holding `hot` unchanged since an earlier save. How many of `hot` are left. -/
+def heldRounds (w : World) (hot : Array Sbpf.Account) (marked : Bool) (most : UInt64) : IO Nat := do
+  let mut c ← AccountCache.create most false
+  let mut held := Held.empty 1024
+  for a in hot do
+    c := c.put a ByteArray.empty
+    held := held.keep a false ByteArray.empty
+  held := { held with kept := held.accounts.size }
+  let mut n := 0
+  for _ in [0:30] do
+    if marked then
+      c ← remember w c held
+    for _ in [0:40] do
+      n := n + 1
+      c := c.put (accountOf (address (1000 + n)) (n.toUInt64 * 104729 + 3)) ByteArray.empty
+    c ← c.trim
+  let mut left := 0
+  for a in hot do
+    if (c.get a.key).isSome then
+      left := left + 1
+  return left
+
+def memory : IO Unit := do
+  let gib : UInt64 := 1073741824
+  IO.println s!"the default bound: {AccountCache.defaultFor (150 * gib) / 1048576} MB with 150 GiB available, {AccountCache.defaultFor (14 * gib) / 1048576} MB with 14, {AccountCache.defaultFor (6 * gib)} with 6, {AccountCache.defaultFor (400 * gib) / gib} GiB with 400; the floor {AccountCache.floorOf (256 * gib) / gib} GiB of 256, {AccountCache.floorOf (16 * gib) / gib} of 16"
+  let mut c ← AccountCache.create 1073741824 false
+  for i in [0:400] do
+    c := c.put (accountOf (address i) (i.toUInt64 * 7 + 1)) ByteArray.empty
+  let before := c.bytes
+  let same1 ← c.fitTo (4 * gib) (2 * gib)
+  let same2 ← same1.fitTo 0 (2 * gib)
+  let squeezed ← same2.fitTo (2 * gib - 50000) (2 * gib)
+  let squeezed2 ← squeezed.fitTo (2 * gib - 50000) (2 * gib)
+  IO.println s!"memory short: {if same2.bytes == before then "with enough, or not known, nothing let go" else "LET GO WITH ENOUGH"}; 50000 bytes short: {if squeezed.bytes + 50000 <= before && squeezed.bytes + 50000 + 2000 > before then "as much let go" else s!"WRONG ({before} to {squeezed.bytes})"}, and again at the next save; the bound stays {if squeezed2.most == 1073741824 && squeezed2.bytes + 100000 <= before then "as it was" else "CHANGED"}"
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
@@ -233,6 +278,41 @@ def main : IO Unit := do
         same := false
     | none => same := false
   IO.println s!"starting warm: {keysBack.size / 32} addresses written down (of {bigW.held.accounts.size} held and {bigW.cache.count} cached), {if warmed.cache.count.toNat == keysBack.size / 32 && same then "each in the cache as the store has it" else "SOME WRONG"}; {if (hotKeysOf (file.extract 0 20)).size == 0 && (hotKeysOf ("hotkeys2".toUTF8 ++ file.extract 8 file.size)).size == 0 then "a file cut short or of another kind gives none" else "A BAD FILE GIVES SOME"}"
+  -- the accounts held across saves
+  let mut hot : Array Sbpf.Account := Array.emptyWithCapacity 10
+  for i in [0:10] do
+    hot := hot.push (accountOf (address (900 + i)) (i.toUInt64 * 17 + 2))
+  let hw ← world snap s!"{snap}-hot" AccountCache.off
+  let unmarked ← heldRounds hw hot false 80000
+  let marked ← heldRounds hw hot true 80000
+  IO.println s!"accounts held across saves: {marked} of 10 still cached after 30 saves of 40 others, kept by each save; {if unmarked < 10 then "fewer" else "AS MANY"} unmarked"
+  memory
+  -- a save whose log cannot be written: it stops, rather than let go of what it held and read the cache's older account
+  let stale ← Sys.fork
+  if stale == 0 then
+    let k := if h : 7 < keys.size then keys[7]'h else ByteArray.empty
+    let mut w ← world snap s!"{snap}-stale" (← AccountCache.create 1073741824 false)
+    let (w1, was) ← read w k
+    w := w1.settle w1.top
+    w := { w with top := Held.empty 1024 }
+    w ← w.save 20
+    w := { w with held := Held.empty 1024 }
+    -- (the log's file, from here on, only to be read: no write to it can succeed)
+    let ro ← Sys.openFile (Accounts.Shard.path s!"{snap}-stale" "accounts" 0) 0
+    let log := w.overlays[0]!
+    w := { w with overlays := #[{ log with fd := ro }] }
+    let now := accountOf k (was.lamports + 1)
+    w := w.keep now true
+    w := w.settle w.top
+    w := { w with top := Held.empty 1024 }
+    w ← w.save 21
+    w := { w with held := Held.empty 1024 }
+    let a ← w.stored k
+    IO.println s!"a log of changes not written: NOT STOPPED (read {a.lamports} lamports, changed to {now.lamports})"
+    Sys.exit 0
+  let (_, staleStatus) ← Sys.waitChild
+  if staleStatus != 0 then
+    IO.println s!"a log of changes not written: the save stopped, the run with it"
   -- the check: a cache holding what the store does not
   let pid ← Sys.fork
   if pid == 0 then
