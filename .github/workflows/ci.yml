@@ -61,6 +61,8 @@ jobs:
         run: tests/snapshot_source.sh
       - name: a restart many epochs past its snapshot has the validators of its epoch and the next, or refuses to start
         run: tests/resume_epochs.sh
+      - name: a full snapshot is not loaded without --replace over a store whose state.json is empty or cannot be read
+        run: tests/snapshot_marker.sh
       - name: replay --follow goes on from a footer's bank hash offline, still saying the block differs, and is refused with --live
         run: tests/live_follow.sh
       - name: account --data fails when it cannot write the file

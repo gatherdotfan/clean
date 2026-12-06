@@ -967,7 +967,9 @@ def main : IO Unit := do
   if announced != "" then
     IO.println s!"announced    {announced}"
   -- ---- the store and the processes that fill it
-  let existing ← if peek then pure ByteArray.empty else Sys.readFile s!"{dir}/state.json" 65536
+  -- (a state.json that is there, empty or unreadable, is a store's all the same: only its absence, ENOENT, says
+  -- there is none)
+  let (markerWhy, existing) ← if peek then pure ((2 : UInt64), ByteArray.empty) else Sys.readFileOrWhy s!"{dir}/state.json" 65536
   let mut seedBytes ← IO.getRandomBytes 8
   -- updating: what the store holds, to which the changes are added
   let mut fullSlot : UInt64 := 0
@@ -982,8 +984,9 @@ def main : IO Unit := do
   -- good (a load that does not check out leaves the store as it was)
   let mut load := dir
   if !peek && !incremental then
-    if existing.size != 0 && !replace then
-      fail s!"{dir} already holds a store (slot {RunBlock.jsonField existing "slot" 0}); pass --replace to overwrite it"
+    if markerWhy != 2 && !replace then
+      let what := if existing.size != 0 then s!"slot {RunBlock.jsonField existing "slot" 0}" else "its state.json is empty or cannot be read"
+      fail s!"{dir} already holds a store ({what}); pass --replace to overwrite it"
     -- a run that saved its state there would go on from it over the new store: as for an update, it is moved
     -- aside first
     let (bankWhy, _) ← Sys.sizeOrWhy s!"{dir}/live/bank.bin"
