@@ -76,8 +76,9 @@ void op_modes(Expr *e, char *m) {
   case OP_FE25519: // a field of something else is borrowed; anything else is owned, to be the result if it can
     for (int i = 0; i < n; i++) m[i] = e->args[i]->kind == E_PROJ || e->args[i]->kind == E_GLOBAL ? 'b' : 'o';
     break;
-  case OP_POINT:
+  case OP_POINT: // the first operand, as OP_FE25519's (its field elements may become the result's)
     for (int i = 0; i < n; i++) m[i] = 'b';
+    if (e->args[0]->kind != E_PROJ && e->args[0]->kind != E_GLOBAL) m[0] = 'o';
     break;
   case OP_RTCALL:
     for (int i = 0; i < n; i++) m[i] = e->own[i];

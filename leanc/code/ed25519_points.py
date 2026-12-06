@@ -18,6 +18,9 @@ A point's coordinates are `Fe` objects, each held by the point's object: field k
 address of the result's object in rdi, whose fields gen.c has already pointed at new field elements, and those
 of the operands in rsi (and rdx); it writes the result's limbs, returns rdi in rax, and keeps rbx, rbp and r12
 to r15. A field element of the result is written only by the operation that makes it, and read only after.
+gen.c may make a field element of the result the very one a field of the first operand holds (when nothing else
+holds that operand or that field element), but only the one `SOURCE` names for it here, which each routine writes
+only once its operand's field has been read for the last time.
 They need BMI2 (`mulx`, `shrx`, `bzhi`), as `Fe.Machine`'s do.
 """
 
@@ -165,6 +168,14 @@ def add_sub(out, dst, a, b, add):
     out += ["  mov %s, %s" % (limb(D, i), r[i]) for i in range(5)]
 
 
+def copy(out, dst, src):
+    """dst := src, five words."""
+    S = place(out, src, "rsi")
+    D = place(out, dst, "rdi")
+    for i in range(5):
+        out += ["  mov rax, %s" % limb(S, i), "  mov %s, rax" % limb(D, i)]
+
+
 def routine(name, ntmp, body):
     frame = TMP_AT + 40 * ntmp
     out = [name + ":"]
@@ -205,12 +216,14 @@ def to_proj(out):
 
 
 def to_point(out):
-    # Completed.Ref.toPoint: ⟨e·f, g·h, f·g, e·h⟩
+    # Completed.Ref.toPoint: ⟨e·f, g·h, f·g, e·h⟩. Each of e, f, g, h is read twice, so e·f waits in the frame
+    # until h, the field element it may go into, has been read for the last time.
     e, f, g, h = IN(0, 0), IN(0, 1), IN(0, 2), IN(0, 3)
-    mul(out, OUT(0), e, f)
-    mul(out, OUT(1), g, h)
+    mul(out, TMP(0), e, f)
     mul(out, OUT(2), f, g)
+    mul(out, OUT(1), g, h)
     mul(out, OUT(3), e, h)
+    copy(out, OUT(0), TMP(0))
 
 
 def added(minus):
@@ -232,9 +245,16 @@ def added(minus):
     return body
 
 
+# For each routine, the field of the first operand whose field element each field of the result may take over
+# (None: none), as gen.c's `pt_code` has them: dbl's e, g, h take x's, y's, z's (f is new); toProj's x, y, z take
+# e's, h's, f's; toPoint's x, y, z, t take h's, g's, f's, e's; addCached's and subCached's take p's in order.
+SOURCE = {"pt_dbl": [0, None, 1, 2], "pt_to_proj": [0, 3, 1], "pt_to_point": [3, 2, 1, 0],
+          "pt_add_cached": [0, 1, 2, 3], "pt_sub_cached": [0, 1, 2, 3]}
+
+
 def main():
     names = ["pt_dbl", "pt_to_proj", "pt_to_point", "pt_add_cached", "pt_sub_cached"]
-    bodies = [routine("pt_dbl", 6, dbl), routine("pt_to_proj", 0, to_proj), routine("pt_to_point", 0, to_point),
+    bodies = [routine("pt_dbl", 6, dbl), routine("pt_to_proj", 0, to_proj), routine("pt_to_point", 1, to_point),
               routine("pt_add_cached", 6, added(False)), routine("pt_sub_cached", 6, added(True))]
     lines = [".intel_syntax noprefix", ".text"]
     for name in names:
