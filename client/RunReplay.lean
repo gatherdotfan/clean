@@ -650,6 +650,93 @@ structure Staked where
   active : Bool
   validator : Nat
 
+/-- The account at `key` as `get` finds it, read only to have the store's pages it lies in in memory: one that
+cannot be read is taken for absent (whoever reads it for what it holds, with `get`, stops there). -/
+def World.peek (w : World) (key : ByteArray) : IO Sbpf.Account := do
+  match w.recent key with
+  | some a => return a
+  | none =>
+    for overlay in w.overlays do
+      let (_, loc) ← overlay.locate ByteArray.empty key 0
+      if loc != Accounts.none_ then
+        return ofRecord (← overlay.recordAt ByteArray.empty loc)
+    let id := Accounts.shardOf key 0 w.shards.size
+    if h : id < w.shards.size then
+      let (_, loc) ← w.shards[id].locate ByteArray.empty key 0
+      if loc != Accounts.none_ then
+        return ofRecord (← w.shards[id].recordAt ByteArray.empty loc)
+    return absent key
+
+/-- How many processes read ahead of `turn` (`readAhead`). Each has one read of the store in flight at a time. -/
+def readers : Nat := 32
+
+/-- Reads the `share`th of every `readers` stake accounts at `keys`, in order, with the validator each is
+delegated to the first time this share meets it (`readAhead`). -/
+def readShare (world : World) (keys : ByteArray) (share : Nat) : IO Unit := do
+  let mut voters : Array Sbpf.Account := Array.emptyWithCapacity 1024
+  let mut voterSlots : Array UInt64 := Array.replicate 65536 0
+  let mut k := share
+  while k < keys.size / 32 do
+    let a ← world.peek (keys.extract (32 * k) (32 * k + 32))
+    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
+      let voter := (Epoch.delegation a.data).voter
+      if Sbpf.accountAt voterSlots voters voter == Sbpf.notFound then
+        voterSlots := Sbpf.accountLink voterSlots voters voter voters.size
+        voters := voters.push (← world.peek voter)
+    k := k + readers
+
+/-- Whether this process's parent is still `parent`. A process that `dieWithParent` makes end with its parent
+asks this right after: one whose parent ended before it asked was never to be told, and must end itself. -/
+def parentIs (parent : UInt64) : IO Bool := do
+  return (← Sys.syscall 110 0 0 0 0 0 0) == parent
+
+/-- Starts `readers` processes that read the stake accounts at `keys`, and the validator each is delegated to,
+as `turn` is about to, each every `readers`-th of them in the same order: so that many reads of the store are in
+flight at once, ahead of `turn`'s, which then finds what it reads in memory. On mainnet most of the 1.3 million
+lie each in a page of the store of its own that is not in memory, and `turn` alone waited on the disk for each
+in turn (80 s at the start of epoch 1107, the disk doing one read at a time). They read the world as it is now,
+as `turn` does, and only leave the pages in memory: nothing they read comes back. They run at the lowest
+priority, so that `turn` loses no core to them when what they read is in memory already.
+
+This process starts one, which starts the others: a fork copies the page tables of all the memory this one
+holds (a second's work for 32 of a node's 3.5 GB), and `turn` waits for one alone. Returns it (none if it could
+not be started: `turn` then reads what they would have); the others end with it, also one started just as it
+was being stopped (`parentIs`). -/
+def readAhead (world : World) (keys : ByteArray) : IO (Array UInt64) := do
+  if keys.size / 32 < 4096 then
+    return #[]
+  let me ← Sys.getpid
+  let pid ← Sys.fork
+  if pid == 0 then
+    Sys.dieWithParent
+    if !(← parentIs me) then
+      Sys.exit 0
+    -- (setpriority(PRIO_PROCESS, 0, 19): the others inherit it)
+    let _ ← Sys.syscall 141 0 0 19 0 0 0
+    let first ← Sys.getpid
+    for share in [1:readers] do
+      if (← Sys.fork) == 0 then
+        Sys.dieWithParent
+        if !(← parentIs first) then
+          Sys.exit 0
+        readShare world keys share
+        Sys.exit 0
+    readShare world keys 0
+    -- (the others are this one's children: it waits for them all, wait4(-1, NULL, 0, NULL), until none is left, ECHILD)
+    while Sys.errno (← Sys.syscall 61 0xFFFFFFFFFFFFFFFF 0 0 0 0 0) != 10 do
+      pure ()
+    Sys.exit 0
+  return if Sys.isErr pid then #[] else #[pid]
+
+/-- Ends the processes `readAhead` started (those not through yet have nothing left to do), and waits for the
+one it started itself (the others are killed with it). -/
+def stopReading (pids : Array UInt64) : IO Unit := do
+  for pid in pids do
+    Sys.kill pid 9
+    -- wait4(pid, NULL, 0, NULL), again if a signal cut it short
+    while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
+      pure ()
+
 /-- What the first block of `epoch` does before its transactions (`Solana.Epoch` has the arithmetic).
 `keys` are the addresses of all stake accounts that may be delegated, `supply` and `height` the lamports
 in existence and the number of blocks before this one, `blockhash` the parent block's. Returns the
@@ -668,6 +755,7 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   let mut effective : UInt64 := 0
   let mut activating : UInt64 := 0
   let mut deactivating : UInt64 := 0
+  let reading ← readAhead world keys
   for k in [0:count] do
     let a ← world.get (keys.extract (32 * k) (32 * k + 32))
     if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
@@ -682,6 +770,7 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
         validatorSlots := Sbpf.accountLink validatorSlots validators d.voter v
         validators := validators.push (← world.get d.voter)
       stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+  stopReading reading
   -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
   -- the stake delegated to each validator in the epoch that ended, and in the new one
   let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
@@ -2563,9 +2652,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     -- features just turned on included, as Agave sets them before it counts the blocks)
     let perBlock := Epoch.rewardsPerBlock (SlotTime.at_ manifest.regimes slot)
     let turnFrom ← Sys.monoMs
-    let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest (Epoch.distinct (world.allStakeKeys manifest)) epoch supply height latest perBlock
+    let stakeKeys := Epoch.distinct (world.allStakeKeys manifest)
+    let keysAt ← Sys.monoMs
+    let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest stakeKeys epoch supply height latest perBlock
     if o.timing then
-      IO.println s!"slot {slot}: epoch {epoch} begins at block height {height}: its stake rewards worked out in {(← Sys.monoMs) - turnFrom} ms"
+      IO.println s!"slot {slot}: epoch {epoch} begins at block height {height}: its stake rewards worked out in {(← Sys.monoMs) - turnFrom} ms ({stakeKeys.size / 32} stake accounts listed in {keysAt - turnFrom} ms)"
     opening := writes
     supply := supplyNow
     owing := rows
