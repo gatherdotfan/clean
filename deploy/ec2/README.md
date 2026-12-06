@@ -100,6 +100,11 @@ Results go in `/var/lib/leansol/results/step1-<time>/`:
 - `system.log`: lscpu, memory and disks;
 - `bench.jsonl`: every run.
 
+For a fresh **offline test bed**, run `sudo FS=xfs deploy/ec2/setup.sh` before staging the saved state.
+This formats the instance store with XFS reflinks enabled. Keep `state-pre` and the sweep output on
+that same mount so each replay cell can clone the state. Live runs use ext4 by default. If the data
+directory is already mounted, setup reuses its filesystem.
+
 Copy the directory off the instance. The VM figures to compare against are in the benchmark report.
 
 ## Run-4 offline test bed
