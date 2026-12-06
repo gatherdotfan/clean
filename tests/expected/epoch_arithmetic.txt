@@ -1,0 +1,7 @@
+ratio, 65536 quadruples of edge values: 0 differ; checksum 3861626366361659320
+  e.g. 7 × 3 / (2 × 1) = 10; (2^64 - 1)^2 / (2^64 - 1) = 18446744073709551615; (2^64 - 1)^2 / 1, its low 64 bits = 1; 10 / 0 = 0
+ratio, 5000 pseudo-random quadruples of shape 0: 0 differ; checksum 10778321257043155378
+ratio, 5000 pseudo-random quadruples of shape 1: 0 differ; checksum 11853958850346309959
+ratio, 5000 pseudo-random quadruples of shape 2: 0 differ; checksum 8381053876341888186
+ratio, 5000 pseudo-random quadruples of shape 3: 0 differ; checksum 14266808318964646362
+ratio, 5000 rewards' points and stakers' shares: 0 differ; checksum 7175979855486148059
