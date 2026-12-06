@@ -293,13 +293,16 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (minFree : UIn
   m.add M.blocksFollowed 1
   if s.scheduled then
     m.add M.blocksScheduled 1
-  -- this block to its parent, and any child that was verified before it
-  for k in [0:9] do
-    let outcome ← link seenBase (s.slot + k.toUInt64)
-    if outcome == 1 then
-      m.add M.blocksLinked 1
-    else if outcome == 2 then
-      m.add M.blocksUnlinked 1
+  -- A resident child can be more than eight slots ahead if slots were skipped.
+  for row in [0:256] do
+    let at_ := seenBase + row.toUInt64 * 256
+    let child ← Mem.load64 at_
+    if child == s.slot || (child != 0 && (← Mem.load64 (at_ + 16)) == s.slot) then
+      let outcome ← link seenBase child
+      if outcome == 1 then
+        m.add M.blocksLinked 1
+      else if outcome == 2 then
+        m.add M.blocksUnlinked 1
   if s.slot > (← m.get M.blockSlot) then
     m.set M.blockSlot s.slot
     m.set M.blockTxs r.transactions.toUInt64
