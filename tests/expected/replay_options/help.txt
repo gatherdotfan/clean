@@ -42,6 +42,8 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  it, those called there least lately are forgotten, and read and verified again when next called.
                  Approximate: a program counts as its program data account's size; the memory it holds
                  registered is about 1.2 to 4 times that
+  --blake3 native  the lattice hash's BLAKE3 by BLAKE3 1.8.9's own AVX-512 code (leanc/code/blake3), the same
+                 bytes in far fewer instructions; on a processor without AVX-512, the Lean code (default: lean)
   --lines        print one line per transaction: its outcome, fee, compute units and balances
   --follow       without --live: after a block whose hash differs (which is still said), continue from the
                  block's own hash. Not with --live, which never builds on a block whose hash differs
