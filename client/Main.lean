@@ -320,6 +320,18 @@ def main : IO Unit := do
     for hostPrefix in #["entrypoint.", "entrypoint2.", "entrypoint3."] do
       hosts := hosts.push (hostPrefix ++ domain, 8001)
 
+  if spool != "" then
+    let result ← Sys.mkdirResult spool
+    if Sys.isErr result then
+      if Sys.errno result != 17 then -- EEXIST
+        die s!"cannot create --spool directory {spool} (errno {Sys.errno result})"
+      -- O_PATH | O_DIRECTORY checks the existing entry without requiring read access.
+      let fd ← Sys.openFile spool 0x210000
+      if Sys.isErr fd then
+        let why := if Sys.errno fd == 20 then "not a directory" else s!"errno {Sys.errno fd}"
+        die s!"cannot use --spool directory {spool} ({why})"
+      Sys.close fd
+
   -- ------------------------------------------------- find the cluster and us
   let mut entrypoints : Array UInt64 := #[]
   let mut publicIp : UInt32 := 0
@@ -358,6 +370,8 @@ def main : IO Unit := do
     else if !(← Sys.createFileNew identityFile seed 0x180) then
       -- 0600: the file is the node's secret key
       die s!"cannot create identity file {identityFile}"
+    -- Once the key exists, a later startup will read it rather than stage another key.
+    Sys.cleanIdentityTemps identityFile
   let pubkey := Ed25519.publicKey seed
   let sock ← Sys.udpSocket
   if Sys.isErr sock then

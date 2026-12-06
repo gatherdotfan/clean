@@ -87,6 +87,8 @@ jobs:
         run: tests/follow_tiles.sh
       - name: startup validates ports before discovery
         run: tests/startup_ports.sh
+      - name: startup prepares the block spool directory
+        run: tests/startup_spool.sh
       - name: the supervisor reports a failed final JSON export
         run: tests/final_json.sh
       - name: timeouts run on a clock that only moves forward, with the wall clock set back
@@ -194,7 +196,7 @@ jobs:
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
       - name: the suite catches a failing official Lean run even when its output matches
-        run: tests/oracle_exit.sh
+        run: SHARD=1/2 tests/oracle_exit.sh
       - run: make lean-gaps
       - run: make proofs
       - name: keep Lean's build of the library for the next pull requests

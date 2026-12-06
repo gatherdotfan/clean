@@ -62,6 +62,13 @@ if FAIL_PROBE=crypto OUT="$tmp/failed-build" bash "$runner" > failed-build.log 2
   exit 1
 fi
 test ! -e "$tmp/failed-build/crypto.log"
+if ! grep -Eq '^build-crypto +rc=3 ' "$tmp/failed-build/results.txt" ||
+   ! grep -Fxq 'steps failed: 1' "$tmp/failed-build/results.txt" ||
+   ! grep -Eq '^bench +rc=0 ' "$tmp/failed-build/results.txt"; then
+  cat "$tmp/failed-build/results.txt"
+  echo 'a failed probe build must be counted and later steps must run'
+  exit 1
+fi
 OUT=results bash "$runner" > run.log 2>&1 || :
 if [ ! -s results/results.txt ] || [ ! -f results/bench.log ]; then
   echo 'the caller’s results directory is missing the summary or benchmark log'

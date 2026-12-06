@@ -3,8 +3,8 @@
 
   python3 deploy/ec2/bench.py REPS OUT.jsonl WORK_DIR
 
-Run from the repository root after `make`. Each workload is a shell command run with the repository
-as its working directory; "{W}" is WORK_DIR (scratch space for account stores) and "{rep}" the
+Run from the repository root after `make`. Each workload runs directly with an argument list and the
+repository as its working directory; "{W}" is WORK_DIR (scratch space for account stores) and "{rep}" the
 repetition. A snapshot load's store is removed before each run, untimed: one left in WORK_DIR by an earlier
 invocation would be refused (a store is not loaded over without --replace), and the time measured a failure's.
 A run is ok when its output contains the expected text. Each record of OUT.jsonl:
@@ -14,7 +14,6 @@ At the end it prints the median wall time of each workload.
 import json
 import os
 import resource
-import shlex
 import shutil
 import statistics
 import subprocess
@@ -23,21 +22,21 @@ import time
 
 SNAP = "tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst"
 
-# (name, command, expected text in the output, the store it fills or None). The same workloads as the VM
+# (name, argument list, expected text, store to remove before each run). The workloads match the VM
 # benchmark of 2026-12-03, so the numbers can be set side by side.
 WORKLOADS = [
-    ("block", "build/leansol block --file tests/blocks/mainnet-474319150.block",
+    ("block", ["build/leansol", "block", "--file", "tests/blocks/mainnet-474319150.block"],
      "203 signatures, all valid", None),
-    ("snapshot_w4", "build/leansol snapshot --file " + SNAP +
-     " --accounts {W}/snap-{rep}-w4 --workers 4", "= the hash the snapshot is named after", "{W}/snap-{rep}-w4"),
-    ("snapshot_w16", "build/leansol snapshot --file " + SNAP +
-     " --accounts {W}/snap-{rep}-w16 --workers 16", "= the hash the snapshot is named after", "{W}/snap-{rep}-w16"),
-    ("snapshot_w1", "build/leansol snapshot --file " + SNAP +
-     " --accounts {W}/snap-{rep}-w1 --workers 1", "= the hash the snapshot is named after", "{W}/snap-{rep}-w1"),
-    ("account_lookup_x10", "build/leansol account "
-     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA --accounts {W}/acct", "lamports     1141440", None),
-    ("tx_example", "sh examples/transaction.sh", "fee          5,120 lamports", None),
-    ("amm_example", "sh examples/amm.sh", "4,690 of 200,000", None),
+    ("snapshot_w4", ["build/leansol", "snapshot", "--file", SNAP, "--accounts", "{W}/snap-{rep}-w4",
+                     "--workers", "4"], "= the hash the snapshot is named after", "{W}/snap-{rep}-w4"),
+    ("snapshot_w16", ["build/leansol", "snapshot", "--file", SNAP, "--accounts", "{W}/snap-{rep}-w16",
+                      "--workers", "16"], "= the hash the snapshot is named after", "{W}/snap-{rep}-w16"),
+    ("snapshot_w1", ["build/leansol", "snapshot", "--file", SNAP, "--accounts", "{W}/snap-{rep}-w1",
+                     "--workers", "1"], "= the hash the snapshot is named after", "{W}/snap-{rep}-w1"),
+    ("account_lookup_x10", ["build/leansol", "account", "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                            "--accounts", "{W}/acct"], "lamports     1141440", None),
+    ("tx_example", ["sh", "examples/transaction.sh"], "fee          5,120 lamports", None),
+    ("amm_example", ["sh", "examples/amm.sh"], "4,690 of 200,000", None),
 ]
 
 
@@ -48,12 +47,18 @@ def run_one(cmd, expect, calls):
     r0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     t0 = time.perf_counter()
     for _ in range(calls):
-        p = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        output = p.stdout.decode(errors="replace")
+        try:
+            p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except OSError as error:
+            status = 127 if isinstance(error, FileNotFoundError) else 126
+            output = f"{error}\n"
+        else:
+            status = p.returncode
+            output = p.stdout.decode(errors="replace")
         outputs.append(output)
-        if p.returncode:
-            rc = p.returncode
-        if p.returncode or expect not in output:
+        if status:
+            rc = status
+        if status or expect not in output:
             ok = False
     t1 = time.perf_counter()
     r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -77,7 +82,8 @@ def main():
             for rep in range(reps):
                 if store:
                     shutil.rmtree(store.format(W=work, rep=rep), ignore_errors=True)
-                wall, user, sys_, rss, rc, so, ok = run_one(tmpl.format(W=shlex.quote(work), rep=rep), expect, calls)
+                args = [arg.format(W=work, rep=rep) for arg in tmpl]
+                wall, user, sys_, rss, rc, so, ok = run_one(args, expect, calls)
                 all_ok = all_ok and ok
                 f.write(json.dumps(dict(name=name, rep=rep, wall=wall, user=user, sys=sys_,
                                         maxrss_kib=rss, rc=rc, ok=ok, tail=so[-400:])) + "\n")

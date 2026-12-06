@@ -62,6 +62,11 @@ def startMs : Nat := 21
 /-- Datagrams the kernel dropped for lack of room on the node's gossip and shred sockets (`Limits.drops`):
 lost before the node saw them. -/
 def udpDrops : Nat := 22
+/-- Unwalkable gossip messages, one counter for each cause. -/
+def tooManyRecords : Nat := 23
+def recordCutShort : Nat := 24
+def unknownTag : Nat := 25
+def unknownTagOther : Nat := 26
 /-- 14 counters, one per CRDS record type. -/
 def kinds : Nat := 32
 /-- 16 buckets: client ids 0..13, then "other". -/
@@ -138,6 +143,28 @@ def shredTip : Nat := 238
 /-- When a follow tile last said a block could not be written to the spool (monotonic ms; 0: never): said at
 most once a minute, by whichever tile fails first. -/
 def spoolFailedSaid : Nat := 239
+
+/-- Unknown CRDS tags observed by verify tiles. A zero key is free; a claimed key never changes. -/
+def unknownTagLimit : Nat := 64
+def unknownTagKeys : Nat := 256
+def unknownTagCounts : Nat := unknownTagKeys + unknownTagLimit
+
+def noteMalformed (m : Ipc.Metrics) (cause : Nat) : IO Unit := do
+  m.add malformed 1
+  m.add cause 1
+
+def noteUnknownTag (m : Ipc.Metrics) (tag : UInt32) : IO Unit := do
+  noteMalformed m unknownTag
+  let key := tag.toUInt64 + 1
+  for i in [0:unknownTagLimit] do
+    let mut existing ← m.get (unknownTagKeys + i)
+    if existing == 0 then
+      existing ← m.cas (unknownTagKeys + i) 0 key
+    -- A successful claim returns zero. Another tile may also have claimed this tag.
+    if existing == 0 || existing == key then
+      m.add (unknownTagCounts + i) 1
+      return
+  m.add unknownTagOther 1
 
 end M
 

@@ -31,7 +31,14 @@ sh "$work/lean-verify" init image_test 'printf a > "$OUT"' > /dev/null
 
 image=ghcr.io/midtermdev/lean-verify
 check() {
-  LOOKUP=$1 sh "$work/lean-verify" check 11111111111111111111111111111111 http://127.0.0.1/ > "$work/result"
+  LOOKUP=$1 sh "$work/lean-verify" check 11111111111111111111111111111111 http://127.0.0.1/ > "$work/result" 2> "$work/stderr"
+  warning="warning: could not resolve the image digest; using the tag $image:$LEAN_VERSION"
+  if [ "$1" = success ]; then
+    if grep -Fq "$warning" "$work/stderr"; then echo 'unexpected image fallback warning'; exit 1; fi
+  elif ! grep -Fxq "$warning" "$work/stderr"; then
+    echo "$1: missing image fallback warning on stderr"
+    exit 1
+  fi
   actual=$(sed -n 's/.*--base-image \([^ ]*\) .*/\1/p' "$work/result")
   if [ "$actual" != "$2" ]; then
     echo "FAIL  $1 printed --base-image $actual (expected $2)"
