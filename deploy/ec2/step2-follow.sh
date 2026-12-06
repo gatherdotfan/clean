@@ -632,28 +632,56 @@ cmd_copy_state() {  # copy-state NAME: a copy of the saved state in $DATA/state-
   say "copy-state: done in $((SECONDS - t)) s: $to"
 }
 
+# Count the files the CLI confirms, including successes within a failed recursive
+# copy. Collect output outside $RUN so uploading upload.log cannot grow it mid-copy.
+upload_path() {
+  local source=$1 target=$2 report bytes rc=0
+  shift 2
+  report=$(mktemp) || return 1
+  aws s3 cp --no-progress "$@" "$source" "$target" > "$report" 2>&1 || rc=1
+  bytes=$(python3 - "$report" "$target" <<'PY'
+import os
+import sys
+
+total = 0
+with open(sys.argv[1], errors='surrogateescape') as lines:
+    for line in lines:
+        if line.startswith('upload: '):
+            local, sep, _ = line[8:].rpartition(' to ' + sys.argv[2])
+            if not sep:
+                sys.exit('upload: cannot identify the uploaded file in ' + line.rstrip())
+            total += os.path.getsize(local)
+print(total)
+PY
+  ) || rc=1
+  cat "$report" >> "$RUN/upload.log" || rc=1
+  rm -f "$report"
+  sent=$((sent + ${bytes:-0}))
+  return "$rc"
+}
+
 cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with nothing running
-  local dest=${1:-} rc=0 d f t=$SECONDS
+  local dest=${1:-} rc=0 sent=0 d f t=$SECONDS
   case "$dest" in s3://?*) ;; *) echo "step2: upload s3://BUCKET/PREFIX"; exit 1 ;; esac
   dest=${dest%/}
   # (after the run only: what goes to S3 leaves by the network interface, which the egress cap counts)
   if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (an upload now would count against the egress cap)"; exit 1; fi
   command -v aws >/dev/null || { echo "step2: the AWS CLI is not installed (sudo snap install aws-cli --classic)"; exit 1; }
   say "upload: $RUN (logs, samples, profiles, blocks) to $dest/step2"
-  aws s3 sync --only-show-errors "$RUN" "$dest/step2" >> "$RUN/upload.log" 2>&1 || rc=1
+  upload_path "$RUN" "$dest/step2" --recursive || rc=1
   for d in "$DATA"/state-*; do
     [ -d "$d" ] || continue
     case "$d" in *.part) continue ;; esac
     say "upload: $d ($(du -sh "$d" | cut -f1)) to $dest/$(basename "$d")"
-    aws s3 sync --only-show-errors "$d" "$dest/$(basename "$d")" >> "$RUN/upload.log" 2>&1 || rc=1
+    upload_path "$d" "$dest/$(basename "$d")" --recursive || rc=1
   done
   # (the state itself is the size of the copies: only what an epoch's turn and the last save leave beside it)
   for f in "$STATE"/rewards.bin "$STATE"/stakes-*.bin "$STATE"/bank.bin "$STATE"/state.json; do
     [ -f "$f" ] || continue
-    aws s3 cp --only-show-errors "$f" "$dest/state-final/$(basename "$f")" >> "$RUN/upload.log" 2>&1 || rc=1
+    upload_path "$f" "$dest/state-final/$(basename "$f")" || rc=1
   done
-  if [ "$rc" = 0 ]; then say "upload: done in $((SECONDS - t)) s"
-  else say "upload: FAILED in part after $((SECONDS - t)) s (see $RUN/upload.log; rerun: sync sends only what is missing)"; exit 1; fi
+  if [ "$rc" = 0 ]; then say "upload: done in $((SECONDS - t)) s, $sent bytes sent"
+  else say "upload: FAILED in part after $((SECONDS - t)) s, $sent bytes sent (see $RUN/upload.log)"; exit 1; fi
 }
 
 case "${1:-}" in
