@@ -92,9 +92,17 @@ jobs:
           cmp build/leansol "$RUNNER_TEMP/again/build/leansol"
           echo "reproducible: $(sha256sum < build/leansol | cut -c1-16)..."
 
-  lean-check:
-    name: official Lean agrees
+  # `make lean-check` is lean-gaps, proofs, then every test again under the official interpreter, one after
+  # another: about 62 of its 66 minutes are the tests. Here they are split over ten jobs that run at once,
+  # each taking every tenth test (tests/run.sh's SHARD); the proofs run in the first only. The job named
+  # "official Lean agrees" passes when all ten do.
+  lean-check-shard:
+    name: official Lean, tests ${{ matrix.shard }} of 10
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v5
       - name: install the official Lean toolchain
@@ -102,7 +110,21 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - run: make
-      - run: make lean-check
+      - run: make lean-gaps
+      - if: matrix.shard == 0
+        run: make proofs
+      - run: SHARD=${{ matrix.shard }}/10 tests/run.sh --oracle
+
+  lean-check:
+    name: official Lean agrees
+    needs: lean-check-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: every part passed
+        run: |
+          echo "the ten parts: ${{ needs.lean-check-shard.result }}"
+          [ "${{ needs.lean-check-shard.result }}" = success ]
 
   oracle:
     name: Agave agrees
