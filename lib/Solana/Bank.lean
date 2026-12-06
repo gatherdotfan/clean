@@ -491,6 +491,16 @@ structure Budget where
 
 def Budget.refused (why : String) : Budget := ⟨why, 0, 0, 0, 0, 0⟩
 
+/-- The priority fee for a price of `price` millionths of a lamport per unit on a limit of `limit` units (at most
+2^32), rounded up to a whole lamport, and at most what 64 bits hold. Agave works out the product and the rounding
+in 128 bits (`get_prioritization_fee`, compute-budget/src/compute_budget_limits.rs:61-68 in Agave 4.3.2); here
+the price is split into whole lamports and millionths, so that neither part can wrap: the whole lamports times
+the limit, then the millionths times the limit, rounded up. -/
+def priorityFee (price limit : UInt64) : UInt64 :=
+  let whole := price / 1000000
+  let part := ((price % 1000000) * limit + 999999) / 1000000
+  if limit != 0 && whole > (0xFFFFFFFFFFFFFFFF - part) / limit then 0xFFFFFFFFFFFFFFFF else whole * limit + part
+
 def budget (msg : Tx.Message) (keys : Array ByteArray) : Budget := Id.run do
   let mut limit : UInt64 := 0
   let mut limitSet := false
@@ -567,8 +577,7 @@ def budget (msg : Tx.Message) (keys : Array ByteArray) : Budget := Id.run do
   if limit > 1400000 then
     limit := 1400000
 
-  let priority := if msg.v1 then feeGiven
-    else if price > 0xFFFFFFFFFFFFFFFF / 1400000 then 0xFFFFFFFFFFFFFFFF else (price * limit + 999999) / 1000000
+  let priority := if msg.v1 then feeGiven else priorityFee price limit
   return ⟨"", limit, heap, loadedLimit, priority, signatures⟩
 
 /-- Applies a transaction to the bank. With `verify`, the signatures are checked first. -/
