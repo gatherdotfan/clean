@@ -79,6 +79,8 @@ jobs:
         run: tests/snapshot_fewer_shards.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
         run: tests/vote_summary.sh
+      - name: an update that leaves no store exits with status 2, one put back as it was with 1
+        run: tests/snapshot_no_store_left.sh
       - name: a checkpoint is on the disk before it counts, and one the disk refuses stops the run
         run: |
           command -v strace > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace > /dev/null; }

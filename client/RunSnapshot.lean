@@ -59,7 +59,8 @@ def usage : String :=
   "                      snapshot it is built on (incremental-snapshot-<base>-<slot>-<hash>.tar.zst;\n" ++
   "                      a URL of only http://HOST:PORT asks the validator for its newest). The store\n" ++
   "                      becomes that of the incremental's slot, verified as a full load is; if anything\n" ++
-  "                      does not check out it is put back as it was\n" ++
+  "                      does not check out it is put back as it was (exit status 1). One that fails\n" ++
+  "                      and cannot be put back leaves DIR with no store, and exits with status 2\n" ++
   "  account ADDRESS     look an account up in a store\n"
 
 def fail (message : String) : IO Unit := do
@@ -685,7 +686,8 @@ def manifestWrong (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) 
 
 /-- An update that fails puts the store back: each log cut back to its old length (the old index points into no
 more of it), the new files dropped, and state.json as it was. A log that cannot be opened or cut back is not
-as it was, nor then is the store: state.json is not written back, and the store is no store. -/
+as it was, nor then is the store: state.json is not written back, and the store is no store. Exits with
+status 2 when the store is not back as it was, so that whoever ran the update knows the directory holds no store. -/
 def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : IO Unit := do
   let mut lost := ""
   for h : id in [0:logLengths.size] do
@@ -701,10 +703,12 @@ def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : 
   Sys.unlink s!"{dir}/status_cache.new"
   if lost != "" then
     IO.println s!"store        {dir}: cannot cut the log of shard {lost} back: load the full snapshot again"
+    Sys.exit 2
   else if (← Sys.writeFileAtomic s!"{dir}/state.json" existing) then
     IO.println s!"store        {dir} is back as it was"
   else
     IO.println s!"store        {dir}: cannot write state.json back: load the full snapshot again"
+    Sys.exit 2
 
 /-- Removes the directory `path` if it is empty. -/
 def removeDir (path : String) : IO Unit := do
@@ -1460,14 +1464,17 @@ def main : IO Unit := do
     moved := moved && (← Sys.rename s!"{dir}/status_cache.new" s!"{dir}/status_cache.bin")
     if !moved then
       IO.println s!"result       FAILED: cannot rename the new files of {dir} into place: load the full snapshot again"
-      Sys.exit 1
+      -- (state.json was removed when the update started, and the store is part old, part new: no store, which
+      -- the exit status says)
+      Sys.exit 2
   let state := "{\n" ++ s!"  \"slot\": {manifest.slot},\n  \"hash\": \"{checksum}\",\n  \"bankHash\": \"{Base58.encode manifest.hash}\",\n" ++
     s!"  \"fullSlot\": {if incremental then fullSlot else manifest.slot},\n" ++
     s!"  \"format\": 2,\n  \"shards\": {workers},\n  \"seed\": \"{Hex.encode seedBytes}\",\n  \"accounts\": {live},\n  \"lamports\": {lamports},\n" ++
     s!"  \"dataBytes\": {dataBytes},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
   if !(← Sys.writeFileAtomic s!"{dir}/state.json" state.toUTF8) then
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
-    Sys.exit 1
+    -- (an update's old state.json was removed when it started: no store)
+    Sys.exit (if incremental then 2 else 1)
   IO.println s!"store        {dir}: {workers} shards, {size logBytes}"
   let reconnects ← if oneProcess then pure src.reconnects else Mem.load64 (unpacking + 16)
   IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if reconnects != 0 then s!" ({reconnects} reconnections)" else ""}"
