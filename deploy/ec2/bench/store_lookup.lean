@@ -60,6 +60,9 @@ def sameKeyAt (p : UInt64) (key : ByteArray) : IO Bool := do
 /-- The record at `loc` of the log mapped at `log`. -/
 def recordIn (log loc : UInt64) : IO ByteArray := do
   let head ← bytesAt (log + loc) 88
+  -- (lengths no record the store writes has: not read, as `Accounts.Shard.holds` says)
+  if !(Accounts.recLengthsHold head) then
+    return ByteArray.empty
   let rest := Accounts.recRest head
   if rest == 0 then
     return head

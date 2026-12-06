@@ -63,6 +63,8 @@ jobs:
         run: tests/snapshot_chunked.sh
       - name: a snapshot loads when the bytes unpacked so far end inside an account's padding
         run: tests/snapshot_padding.sh
+      - name: replay flags retain their help, diagnostics and exit status
+        run: tests/replay_options.sh
       - name: replay --live with workers writes its report of program time without --votes
         run: tests/programs_report.sh
       - name: replay with workers says how they spent each interval, in a line that agrees with the phases line
@@ -213,8 +215,8 @@ jobs:
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-${{ hashFiles('rt/**/*.lean', 'lib/**/*.lean', 'client/**/*.lean', 'proofs/**/*.lean', 'tests/**/*.lean', 'conformance/**/*.lean') }}
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
-      - name: the suite catches a failing official Lean run even when its output matches
-        run: SHARD=1/2 tests/oracle_exit.sh
+      - name: the suite reports official Lean failures and warnings
+        run: SHARD=1/2 tests/oracle_exit.sh --diagnostics
       - run: make lean-gaps
       - run: make proofs
       - name: keep Lean's build of the library for the next pull requests
