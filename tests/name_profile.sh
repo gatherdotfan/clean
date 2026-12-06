@@ -47,6 +47,10 @@ args = sys.argv[1:]
 if args[0] == 'record':
     Path(args[args.index('-o') + 1]).write_text('recorded ' + args[args.index('-p') + 1])
     sys.exit(0)
+if args[0] == 'script':
+    assert args[args.index('-F') + 1] == 'ip'
+    print(Path(args[args.index('-i') + 1] + '.stacks').read_text(), end='')
+    sys.exit(0)
 assert args[0] == 'report' and '--stdio' in args and '--no-children' in args
 if args[args.index('--sort') + 1] in ('dso', 'dso,symbol'):
     print('100% fixture')
@@ -104,6 +108,40 @@ cp "$DATA/step2/perf-extra.data.sha256" "$tmp/tail.data.sha256"
 for value in '25.00%  Main.next' '25.00%  Main.lateInline' '50.00%  (unnamed)'; do
   grep -F "$value" "$tmp/tail-report" >/dev/null || { cat "$tmp/tail-report"; exit 1; }
 done
+# A map from a leanc that names its drop routines has a line for every routine,
+# the last one ending at (end): nothing is unnamed. With CALLERS, the callers
+# of a function come from the call chains, past the runtime and the drops.
+cp "$tmp/map" "$tmp/map-old"
+cat > "$tmp/map" <<'MAP'
+401020 Main.run
+401078 (drop Main.State)
+401070 Main.lateInline
+401060 Main.next
+401040 (constant 1)
+401080 (end)
+MAP
+cat > "$tmp/tail.data.stacks" <<'STACKS'
+          401061
+          401078
+          401021
+
+          401062
+          401010
+          401025
+          401045
+
+          401021
+
+STACKS
+CALLERS='Main.next Main.lateInline' "$tree/deploy/ec2/name-profile.sh" "$tmp/tail.data" > "$tmp/tail-report"
+for value in '25.00%  Main.next' '50.00%  Main.lateInline' '25.00%  (drop Main.State)' \
+  '25.00%  (all drop routines)' 'callers of Main.next (2 samples):' \
+  '50.00%  Main.next <- Main.run <- ?' '50.00%  Main.next <- (elsewhere) <- Main.run' \
+  'callers of Main.lateInline (0 samples):'; do
+  grep -F "$value" "$tmp/tail-report" >/dev/null || { echo "missing: $value"; cat "$tmp/tail-report"; exit 1; }
+done
+if grep -F '(unnamed)' "$tmp/tail-report" >/dev/null; then cat "$tmp/tail-report"; exit 1; fi
+cp "$tmp/map-old" "$tmp/map"
 : > "$tmp/perf-calls"
 if MISMATCH=1 "$tree/deploy/ec2/name-profile.sh" > "$tmp/out" 2> "$tmp/err"; then
   echo 'reported a profile with a mismatched binary'; exit 1
