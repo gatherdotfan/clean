@@ -1,0 +1,3 @@
+waiting for parent: true
+verified parents: 1, linked children: 1
+outstanding link: 0

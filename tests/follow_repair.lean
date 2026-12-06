@@ -25,8 +25,13 @@ def main : IO Unit := do
     return
   let peer := packAddr loopback (← Sys.localPort fd)
   let directory ← Directory.create
-  let nodes := (Nodes.create 1).insert file 8
-  Directory.write directory ((nodes.set 0 Nodes.fRepair peer).set 0 Nodes.fShred version)
+  -- Two of 61 directory rows have a repair address. The socket receives requests for both keys.
+  let mut nodes := (Nodes.create 64).insert file 8
+  for i in [1:61] do
+    nodes := nodes.insert (Sha256.hash (Wire.putU64 ByteArray.empty i.toUInt64)) 0
+  for i in [0:2] do
+    nodes := (nodes.set i Nodes.fRepair peer).set i Nodes.fShred version
+  Directory.write directory nodes
   let waiter ← Ipc.Waiter.create
   let ring ← Ipc.Ring.create 512 1536 waiter
   let sh : Shared := {
@@ -51,6 +56,10 @@ def main : IO Unit := do
   routeShred sh (shred file (count - 2))
   Sys.setTimeout fd 20 10000
   let request ← Sys.recvFrom fd 2048
+  let second ← Sys.recvFrom fd 2048
+  let firstKey := request.data.extract 100 132
+  let secondKey := second.data.extract 100 132
+  IO.println s!"two eligible directory rows reached: {firstKey.size == 32 && secondKey.size == 32 && firstKey != secondKey}"
   if request.ip == loopback && request.data.size == 160 && Wire.u32 request.data 0 == Repair.highestWindowIndex then
     let _ ← Sys.sendTo fd loopback request.port (last ++ request.data.extract 140 144)
     pure ()
