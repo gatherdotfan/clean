@@ -1471,6 +1471,17 @@ def account : IO Unit := do
     else if a == "--data" && i + 1 < args.size then
       dataFile := RunProgram.part args (i + 1)
       i := i + 2
+    -- (an option not known, or a second address, is refused: taken for the address, a misspelled --data was
+    -- dropped, with its file, by the address after it)
+    else if a == "--accounts" || a == "--data" then
+      fail s!"{a} needs a value\n{usage}"
+      return
+    else if Wire.u8 a.toUTF8 0 == 45 then
+      fail s!"unknown option {a}\n{usage}"
+      return
+    else if address != "" then
+      fail s!"give one address ('{address}', then '{a}')\n{usage}"
+      return
     else
       address := a
       i := i + 1
