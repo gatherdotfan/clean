@@ -803,6 +803,53 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
             d := { d with inFrame := false, atEnd := true, frames := d.frames + 1, largest := max d.largest d.produced }
   return ({ d with window := window, pending := b.extract o b.size, atEnd := d.atEnd && o == b.size && !d.inFrame }, out)
 
+/-- Where the frame that starts at `o` of `b` ends, found from its header and its blocks' headers alone, without
+decoding it (frames are independent, so each can be decoded on its own: Agave 4.4 and later write an archive
+as frames of 32 MiB each). The kind of what is there, and its end:
+- 0: `b` ends before the frame does (the end is not known);
+- 1: a frame, `b[o, end)`;
+- 2: a skippable frame, `b[o, end)`, which makes no output;
+- 3: not something this walks (not Zstandard, a reserved bit, a dictionary, a block header that is not valid):
+  the decoder, given it, says what is wrong. -/
+def frameEnd (b : ByteArray) (o : Nat) : Nat × Nat := Id.run do
+  if o > b.size || o + 4 > b.size then
+    return (0, o)
+  let magic := Wire.u32 b o
+  if magic &&& 0xFFFFFFF0 == 0x184D2A50 then
+    if o + 8 > b.size then
+      return (0, o)
+    let stop := o + 8 + (Wire.u32 b (o + 4)).toNat
+    return if stop > b.size then (0, o) else (2, stop)
+  if magic != 0xFD2FB528 then
+    return (3, o)
+  if o + 6 > b.size then
+    return (0, o)
+  let descriptor := (Wire.u8 b (o + 4)).toNat
+  let single := (descriptor >>> 5) &&& 1 == 1
+  let sizeFlag := descriptor >>> 6
+  let dictionary := descriptor &&& 3
+  if descriptor &&& 8 != 0 || dictionary != 0 then
+    return (3, o)
+  let sizeBytes := if sizeFlag == 0 then (if single then 1 else 0) else if sizeFlag == 1 then 2 else if sizeFlag == 2 then 4 else 8
+  let checked := descriptor &&& 4 != 0
+  let mut p := o + 5 + (if single then 0 else 1) + sizeBytes
+  -- (each block moves `p` on by at least its three bytes of header, and none goes past the end of `b`)
+  while p + 3 <= b.size do
+    let header := Wire.u32 b p &&& 0xFFFFFF
+    let last := header &&& 1 == 1
+    let kind := (header >>> 1) &&& 3
+    let size := (header >>> 3).toNat
+    let stored := if kind == 1 then 1 else size
+    let trailer := if last && checked then 4 else 0
+    if size > 131072 || kind == 3 then
+      return (3, o)
+    if p + 3 + stored + trailer > b.size then
+      return (0, o)
+    p := p + 3 + stored + trailer
+    if last then
+      return (1, p)
+  return (0, o)
+
 /-- Decompresses a whole stream held in memory. Returns an empty array and the reason if it is not valid. -/
 def decompress (b : ByteArray) : ByteArray × String :=
   let (d, out) := Decoder.create.feed b

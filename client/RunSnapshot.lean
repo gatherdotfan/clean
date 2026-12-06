@@ -10,6 +10,7 @@ import Solana.Accounts
 import Solana.SnapshotCheck
 import Solana.StatusCache
 import RunBlock
+import SnapshotFrames
 
 /-!
 # `leansol snapshot` and `leansol account`
@@ -49,6 +50,10 @@ def usage : String :=
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
   "    --one-process     unpack the archive in the process that reads the tar, as before the\n" ++
   "                      unpacking had a process of its own (slower; the result is the same)\n" ++
+  "    --decoders K      decode the archive's Zstandard frames in K processes at once (2 to 64; default:\n" ++
+  "                      one stream). Agave 4.4 and later write archives as frames of 32 MiB of tar each\n" ++
+  "      --frame-limit B a frame not whole after B bytes (default 64 MiB) is decoded as it comes, in one\n" ++
+  "                      stream, as an archive of a single frame is\n" ++
   "    --nodes HOST:PORT a running leansol node (default 127.0.0.1:9184): its view of gossip says\n" ++
   "                      how many validators announce the snapshot being loaded\n" ++
   "    --find            list the full snapshots validators announce in gossip, each with the newest\n" ++
@@ -864,6 +869,40 @@ def getReason (at_ : UInt64) : IO String := do
     b := b.push (← Mem.load8 (at_ + i.toUInt64)).toUInt8
   return String.fromUTF8! b
 
+/-- Says on `page` how far the unpacker is. -/
+def unpackerSays (page received unpacked reconnects frames largest : UInt64) : IO Unit := do
+  Mem.store64 page received
+  Mem.store64 (page + 8) unpacked
+  Mem.store64 (page + 16) reconnects
+  Mem.store64 (page + 4072) frames
+  Mem.store64 (page + 4080) largest
+
+/-- `unpack` with the archive's frames decoded in `decoders` processes at once (`SnapshotFrames`): the same
+output, the same reports on `page`. -/
+def unpackApart (s0 : Source) (out page : UInt64) (decoders limit : Nat) : IO Unit := do
+  let mut src := s0
+  let mut f ← SnapshotFrames.Frames.start decoders out limit #[src.fd]
+  while f.ok do
+    let (nextSrc, chunk) ← src.next
+    src := nextSrc
+    if chunk.size == 0 then
+      break
+    f ← f.feed chunk
+    unpackerSays page src.received f.written src.reconnects f.allFrames f.mostOfOne
+  -- (after a failure the decoders only stop: their pipes close)
+  f ← f.finish
+  unpackerSays page src.received f.written src.reconnects f.allFrames f.mostOfOne
+  if f.error != "" then
+    putReason (page + 64) f.error
+    Mem.store64 (page + 32) 1
+  else if f.failed != "" then
+    putReason (page + 64) f.failed
+    Mem.store64 (page + 32) 2
+  else if src.error != "" then
+    putReason (page + 64) src.error
+    Mem.store64 (page + 32) 2
+  Mem.store64 (page + 24) 1
+
 /-- Reads the archive and undoes its Zstandard, writing what comes out to `out`: the slowest part of a
 load, so it has a process of its own, beside the one that walks the tar and hands accounts out. Stops
 when the archive ends, when it is not valid (saying why on `page`), or when nobody reads `out` any more. -/
@@ -943,6 +982,8 @@ def main : IO Unit := do
   let mut replace := false
   let mut peek := false
   let mut oneProcess := false
+  let mut decoders := 0
+  let mut frameLimit := 67108864
   let mut nodes := "127.0.0.1:9184"
   let mut finding := false
   let mut findBase : UInt64 := 0
@@ -1000,6 +1041,14 @@ def main : IO Unit := do
         | none => fail s!"--base needs a decimal slot, got '{v}'"
       else if a == "--workers" then
         workers := (RunBlock.number v).toNat
+      else if a == "--decoders" then
+        decoders := (RunBlock.number v).toNat
+        if decoders < 2 || decoders > 64 then
+          fail "--decoders must be between 2 and 64"
+      else if a == "--frame-limit" then
+        frameLimit := (RunBlock.number v).toNat
+        if frameLimit == 0 then
+          fail "--frame-limit must be a positive number of bytes"
       else
         fail s!"unknown option {a}\n{usage}"
       i := i + 2
@@ -1018,6 +1067,8 @@ def main : IO Unit := do
   if workers == 0 || workers > 64 then
     fail "--workers must be between 1 and 64"
     return
+  if decoders != 0 && oneProcess then
+    fail "--decoders runs in the process that unpacks the archive, which --one-process does without"
   -- ---- open the source
   let mut src : Source := ⟨false, 0, 0, 0, "", 0, 0, ByteArray.empty, 0, 0, 0, ""⟩
   let mut name := ""
@@ -1222,7 +1273,10 @@ def main : IO Unit := do
       if !peek then
         for fd in pipes do
           Sys.close fd
-      unpack src writing unpacking
+      if decoders != 0 then
+        unpackApart src writing unpacking decoders frameLimit
+      else
+        unpack src writing unpacking
       Sys.exit 0
     if Sys.isErr pid then
       failLoad (incremental && !peek) dir load logLengths existing "result       FAILED: cannot start the process that unpacks the archive"

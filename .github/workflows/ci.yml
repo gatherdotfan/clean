@@ -59,6 +59,8 @@ jobs:
         run: tests/snapshot_load.sh
       - name: that test fails when the loads it compares fail, or when there is nothing to load
         run: tests/snapshot_load_control.sh
+      - name: a snapshot loads the same with its Zstandard frames decoded in several processes (--decoders)
+        run: tests/snapshot_frames.sh
       - name: an archive sent in HTTP chunks is refused, saying why, not passed on with the chunks' lengths in it
         run: tests/snapshot_chunked.sh
       - name: a snapshot loads when the bytes unpacked so far end inside an account's padding
