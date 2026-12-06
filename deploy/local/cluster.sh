@@ -173,12 +173,13 @@ cmd_vote() {
 }
 
 cmd_transfer() {
-  local to i
+  local to i status=0
   to=$(pubkey ours)
   for i in 1 2 3 4 5; do
     in_ns "$AGAVE/solana" -u http://127.0.0.1:$RPC transfer --from "$(key_json faucet)" \
-      --fee-payer "$(key_json faucet)" "$to" "0.0$i" --allow-unfunded-recipient 2>&1 | grep -E 'Signature|rror'
+      --fee-payer "$(key_json faucet)" "$to" "0.0$i" --allow-unfunded-recipient 2>&1 | sed -nE '/Signature|rror/p' || status=1
   done
+  return "$status"
 }
 
 cmd_status() {
