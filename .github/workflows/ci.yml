@@ -23,14 +23,14 @@ jobs:
       - run: make test
       - name: step-2 run review summarizes the recorded logs
         run: tests/run_review.sh
-      - name: the offline testbed sweeps a fixed block range and counts every replay process
-        run: tests/testbed.sh && sh tests/testbed_cpu.sh
       - name: the offline benchmark reports failed workloads
         run: tests/offline_benchmark.sh
       - name: all ten benchmark account lookups must succeed
         run: tests/offline_lookup.sh
       - name: benchmark account-store paths preserve spaces
         run: tests/benchmark_paths.sh
+      - name: the offline testbed sweeps a fixed block range and counts every replay process
+        run: tests/testbed.sh && sh tests/testbed_cpu.sh
       - name: the offline runner builds current probes and records results
         run: tests/offline_runner.sh
       - name: a current-rules instruction difference fails the conformance target
