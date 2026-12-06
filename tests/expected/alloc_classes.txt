@@ -1,0 +1,11 @@
+large classes around each edge: 488 agree, 0 differ
+16 bytes: given back, then asked for again: the same block
+1024 bytes: given back, then asked for again: the same block
+1025 bytes: given back, then asked for again: the same block
+2048 bytes: given back, then asked for again: the same block
+2049 bytes: given back, then asked for again: the same block
+4096 bytes: given back, then asked for again: the same block
+4097 bytes: given back, then asked for again: the same block
+1048560 bytes: given back, then asked for again: the same block
+1048576 bytes: given back, then asked for again: the same block
+1048592 bytes: given back, then asked for again: the same block

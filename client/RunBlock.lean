@@ -167,6 +167,40 @@ def jsonField (b : ByteArray) (name : String) (from_ : Nat) : String := Id.run d
     return String.fromUTF8! (b.extract start stop)
   return ""
 
+/-- The immediate objects in the exported "nodes" array, or in a bare array listing.
+A row's missing fields must never be supplied by a neighboring object. -/
+def nodeRows (b : ByteArray) : Array ByteArray := Id.run do
+  let root := skipJsonSpace b 0
+  let key := "\"nodes\"".toUTF8
+  let mut arrayAt := root  -- a bare array starts here
+  let mut arrayDepth := 0
+  let mut depth := 0
+  let mut quoted := false
+  let mut escaped := false
+  let mut row := b.size
+  let mut rows : Array ByteArray := #[]
+  for h : i in [root:b.size] do
+    let c := b[i]'h.upper
+    if quoted then
+      if !escaped && c == 34 then quoted := false
+      escaped := !escaped && c == 92
+    else if c == 34 then
+      if arrayDepth == 0 && depth == 1 && Wire.eqAt b i key 0 key.size then
+        let colon := skipJsonSpace b (i + key.size)
+        if Wire.u8 b colon == 58 then arrayAt := skipJsonSpace b (colon + 1)
+      quoted := true
+    else if c == 91 || c == 123 then
+      if c == 123 && arrayDepth != 0 && depth == arrayDepth then row := i
+      depth := depth + 1
+      if c == 91 && i == arrayAt then arrayDepth := depth
+    else if c == 93 || c == 125 then
+      if c == 93 && arrayDepth != 0 && depth == arrayDepth then break
+      depth := depth - 1
+      if c == 125 && row != b.size && depth == arrayDepth then
+        rows := rows.push (b.extract row (i + 1))
+        row := b.size
+  return rows
+
 def number (s : String) : UInt64 :=
   match RunProgram.number s with
   | some n => n
@@ -482,17 +516,14 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
   let shredVersion := jsonField summary "shredVersion" 0
   let mut candidates := ByteArray.emptyWithCapacity (32 * 8192)
   let mut known : Array Peer := Array.emptyWithCapacity 4096
-  let identityKey := "\"identity\"".toUTF8
-  let mut at_ := (findJsonField listing identityKey 0).1
-  while at_ < listing.size do
-    let key := Base58.decode (jsonField listing "identity" at_)
-    let repair := jsonField listing "repair" at_
+  for row in nodeRows listing do
+    let key := Base58.decode (jsonField row "identity" 0)
+    let repair := jsonField row "repair" 0
     if key.size == 32 then
       candidates := candidates ++ key
       let (ip, port) := parseAddr repair
-      if ip != 0 && port != 0 && jsonField listing "shredVersion" at_ == shredVersion then
+      if ip != 0 && port != 0 && jsonField row "shredVersion" 0 == shredVersion then
         known := known.push ⟨key, ip, port, 0⟩
-    at_ := (findJsonField listing identityKey (at_ + identityKey.size)).1
   let count := min want known.size
   let mut peers : Array Peer := Array.emptyWithCapacity count
   if count == known.size then
@@ -500,9 +531,11 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
   else if count != 0 then
     -- Space the sample around the whole list and rotate it by a random offset.
     let random ← IO.getRandomBytes 8
-    let offset := (Wire.u64 random 0).toNat % known.size
+    -- Even one peer per byte of an httpMaxAnswer response fits in this product.
+    let total := known.size.toUInt64
+    let offset := Wire.u64 random 0 % total
     for j in [0:count] do
-      let i := (offset + j * known.size / count) % known.size
+      let i := ((offset + j.toUInt64 * total / count.toUInt64) % total).toNat
       if h : i < known.size then
         peers := peers.push (known[i]'h)
   return (number (jsonField summary "tipSlot" 0), candidates, peers, known.size)

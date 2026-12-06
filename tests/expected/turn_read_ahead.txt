@@ -1,0 +1,10 @@
+6001 addresses, 153014565000000 lamports in all: peek and get differ on 0
+a record cut short: peek finds 0 lamports, 0 bytes
+readers for 4,095 stake accounts: 0
+no process allowed: readers 0
+epoch 5: 6000 stake accounts, 40 validators admitted; 834,322 lamports of commission and 15,798,500 of stake rewards, the latter to 5538 accounts over 1 blocks; the epoch's budget is 0
+no process allowed: all the turn returns: 642dae7a2b464c3f0c9810b4a723ab0d26975ef8c6adefd0e262a09a47ef5cc8
+epoch 5: 6000 stake accounts, 40 validators admitted; 834,322 lamports of commission and 15,798,500 of stake rewards, the latter to 5538 accounts over 1 blocks; the epoch's budget is 0
+processes left after the turn: none
+turn: 5538 rewards over 1 blocks, 45 accounts written, 40 validators next; supply 1000000559701442
+all the turn returns: 642dae7a2b464c3f0c9810b4a723ab0d26975ef8c6adefd0e262a09a47ef5cc8

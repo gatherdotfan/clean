@@ -18,7 +18,9 @@ def main : IO Unit := do
   let pid ← Sys.fork
   if pid == 0 then
     Sys.dieWithParent
-    let list := "[" ++ peerRow 1 ": " ++ "," ++ peerRow 2 ":" ++ "," ++ peerRow 3 " \t:\r\n" ++ "]"
+    let sparse := "{\"identity\":\"" ++ Base58.encode (peerId 4) ++ "\",\"label\":\"row } ]\"}"
+    let list := "{\"identity\":\"" ++ Base58.encode (peerId 99) ++ "\",\"nodes\" : [" ++ sparse ++ "," ++
+      peerRow 1 ": " ++ "," ++ peerRow 2 ":" ++ "," ++ peerRow 3 " \t:\r\n" ++ "],\"other\":" ++ peerRow 90 ":" ++ "}"
     for body in #["{\"shredVersion\":42}", list, list] do
       let conn ← Sys.accept fd
       let _ ← Sys.read conn 4096
@@ -27,6 +29,7 @@ def main : IO Unit := do
     Sys.exit 0
   let (_, candidates, peers, known) ← RunBlock.learn s!"127.0.0.1:{port}" 3
   let book ← RunVote.listing ip port 42
+  IO.println s!"candidates belong to node rows: {candidates == peerId 4 ++ peerId 1 ++ peerId 2 ++ peerId 3}"
   let mut repairOk := true
   for h : i in [0:peers.size] do
     let p := peers[i]'h.upper

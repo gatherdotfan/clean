@@ -1,2 +1,3 @@
-block identities 3, peers 3, matching addresses true
+candidates belong to node rows: true
+block identities 4, peers 3, matching addresses true
 vote entries 3, matching addresses true

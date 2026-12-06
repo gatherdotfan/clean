@@ -1,0 +1,7 @@
+the processor has mulx and adcx/adox: true
+edges (61 numbers), every pair, × + −: 11163 of 11163 the same three ways
+random below p, 20000 pairs, × + −: 60000 of 60000 the same three ways
+random below 2^381, 20000 pairs, × + −: 60000 of 60000 the same three ways
+random below 2^384, 20000 pairs, × + −: 60000 of 60000 the same three ways
+a chain of 100000 × + −: the same
+other moduli (200, one in four with a wrong inverse), 50 pairs each, × + −: 30000 of 30000 the same both ways

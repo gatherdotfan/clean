@@ -46,7 +46,7 @@ def fill (dir : String) (records : Array ByteArray) : IO Unit := do
 changes `save` writes to. -/
 def world (snap : String) (log : Accounts.Shard) (a : ByteArray) : IO World := do
   let shard ← Accounts.Shard.openRead snap 0 7
-  let w : World := ⟨#[shard], #[log], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty⟩
+  let w : World := ⟨#[shard], #[log], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let w1 := w.keep ⟨a, owner, 300, bytes 10 1, false⟩ true
   return w1.settle w1.top
 

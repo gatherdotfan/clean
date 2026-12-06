@@ -220,6 +220,27 @@ def indexOf (programs : Array ByteArray) : Array Nat := Id.run do
 def Worker.withPrograms (w : Worker) (programs : Array ByteArray) : Worker :=
   { w with programs := programs, index := indexOf programs }
 
+/-- Worker `w` as it is once it answered that it did not hold an account it was to hold for a transaction
+(`worker`): then it registers none of the programs sent with it (`register`, which `Worker.request` took as
+registered there), and forgets whatever it held of them. So they are not held there; and it is to forget
+them with its next transaction too (`dropFirst`), in case one it had in hand after that one registered one of
+them itself, without its code. -/
+def Worker.unregister (w : Worker) (register : Array ByteArray) : Worker := Id.run do
+  if register.size == 0 then
+    return w
+  let mut kept : Array ByteArray := Array.emptyWithCapacity w.programs.size
+  for p in w.programs do
+    let mut named := false
+    for key in register do
+      if p.extract 0 32 == key then
+        named := true
+    if !named then
+      kept := kept.push p
+  let mut drops := w.dropFirst
+  for key in register do
+    drops := drops.push key
+  return { w.withPrograms kept with dropFirst := drops }
+
 /-- Where among worker `w`'s programs this version of a program is (`versionOf`: the first 48 bytes of each),
 or `Sbpf.notFound`. -/
 def Worker.positionOf (w : Worker) (version : ByteArray) : Nat := Id.run do
@@ -568,6 +589,55 @@ def hashMessage (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.
       b := putBytes b inputs[k]
   return b
 
+/-- Sends `hashMessage inputs start stop` on ring `r` (tag 0), written straight into its slot: no message is made
+first. False, as `Ipc.Ring.push` says, if the ring is full or the message does not fit a slot; false too, sending
+nothing, if it would come to `messageMost` less 64 bytes or more. -/
+def sendHashMessage (r : Ipc.Ring) (inputs : Array ByteArray) (start stop : Nat) : IO Bool := do
+  let mut size : UInt64 := 5
+  for hk : k in [0:inputs.size] do
+    if start <= k && k < stop then
+      size := size + 4 + inputs[k].size.toUInt64
+  if size + 64 >= messageMost then
+    return false
+  let at_ ← r.claim size
+  if at_ == 0 then
+    return false
+  Mem.store8 at_ 4
+  Mem.store32 (at_ + 1) (stop - start).toUInt64
+  let mut p := at_ + 5
+  for hk : k in [0:inputs.size] do
+    if start <= k && k < stop then
+      Mem.store32 p inputs[k].size.toUInt64
+      p ← putAt (p + 4) inputs[k]
+  r.publish 0 size
+  return true
+
+/-- Sends the `hashMessage` of these accounts' `LtHash.accountInput`s on ring `r` (tag 0), each input written
+straight into the ring's slot from the account: neither the inputs nor the message are made. False as
+`sendHashMessage` says. -/
+def sendHashInputs (r : Ipc.Ring) (accounts : Array Sbpf.Account) : IO Bool := do
+  let mut size : UInt64 := 5
+  for a in accounts do
+    size := size + 4 + 9 + a.data.size.toUInt64 + a.owner.size.toUInt64 + a.key.size.toUInt64
+  if size + 64 >= messageMost then
+    return false
+  let at_ ← r.claim size
+  if at_ == 0 then
+    return false
+  Mem.store8 at_ 4
+  Mem.store32 (at_ + 1) accounts.size.toUInt64
+  let mut p := at_ + 5
+  for a in accounts do
+    -- (`LtHash.accountInput`: the lamports, the data, whether it is executable, the owner, the address)
+    Mem.store32 p (9 + a.data.size.toUInt64 + a.owner.size.toUInt64 + a.key.size.toUInt64)
+    Mem.store64 (p + 4) a.lamports
+    p ← putAt (p + 12) a.data
+    Mem.store8 p (if a.executable then 1 else 0)
+    p ← putAt (p + 1) a.owner
+    p ← putAt p a.key
+  r.publish 0 size
+  return true
+
 /-- The next message of `r`, looked for `tries` times before giving up: waking a process that sleeps takes
 longer than a transaction often does, and there are cores to spare. -/
 def spinPop (r : Ipc.Ring) (tries : Nat) : IO (Option Ipc.Msg) := do
@@ -663,9 +733,8 @@ def hashAll (pool : Array Worker) (inputs : Array ByteArray) (stopFile : String)
   for hj : j in [0:shares] do
     let mut sent := false
     if hw : j < pool.size ∧ j + 1 < bounds.size then
-      let message := hashMessage inputs bounds[j] bounds[j + 1]
-      if shares > 1 && message.size.toUInt64 + 64 < messageMost then
-        sent ← pool[j].ask.push 0 message
+      if shares > 1 then
+        sent ← sendHashMessage pool[j].ask inputs bounds[j] bounds[j + 1]
     sentTo := sentTo.push sent
   let mut outs := ByteArray.emptyWithCapacity (2048 * inputs.size)
   for hj : j in [0:sentTo.size] do
@@ -788,6 +857,54 @@ def noteHolders (holders0 : Array UInt64) (mine : Array Nat) (owns : Array Bool)
       if (if ho : k < owns.size then owns[k] else false) then
         holders := holders.set at_ (if (if hs : k < uses.size then uses[k].2 else true) then bit else holders[at_] ||| bit) hh
   return holders
+
+/-- The places that those of `deps` (what a transaction waits for) not kept yet may write, as planned (`places`,
+`uses`). -/
+def pendingWrites (deps : Array Nat) (onWorker : Array Nat) (places : Array (Array Nat)) (uses : Array (Array (ByteArray × Bool))) :
+    Array Nat := Id.run do
+  let mut out : Array Nat := Array.emptyWithCapacity 8
+  for d in deps do
+    if (if h : d < onWorker.size then onWorker[d] else kept) != kept then
+      let mine := if h : d < places.size then places[d] else Array.emptyWithCapacity 0
+      let theirs := if h : d < uses.size then uses[d] else Array.emptyWithCapacity 0
+      for hj : j in [0:mine.size] do
+        if (if h : j < theirs.size then theirs[j].2 else true) then
+          out := out.push mine[j]
+  return out
+
+/-- Whether a transaction goes to the worker now, `holdsOf` having given which of its accounts (`mine`) are
+placed there (`owns`) and held (`holds`): at once if it waits for nothing (`early` false); sent ahead only with
+every account placed, no code to go with it (`lacking`, how many programs), and every account that one of those
+it waits for may write (`pending`: `pendingWrites`) held by the worker, as that one will leave it. Such an
+account not held would go as the executor has it, from before that one ran. -/
+def mayGo (early : Bool) (mine : Array Nat) (owns holds : Array Bool) (pending : Array Nat) (lacking : Nat) : Bool := Id.run do
+  if !early then
+    return true
+  if lacking != 0 then
+    return false
+  for hk : k in [0:mine.size] do
+    if !(if h : k < owns.size then owns[k] else false) then
+      return false
+    if !(if h : k < holds.size then holds[k] else false) then
+      for at_ in pending do
+        if at_ == mine[k] then
+          return false
+  return true
+
+/-- Once transaction `u`, free to go, could not be sent (too large): it runs on the executor (`here`), and no worker
+holds what it may write as it will leave it. Of accounts not as planned (`aligned` false), no worker is known to
+hold any. -/
+def runsHere (onWorker0 : Array Nat) (holders0 : Array UInt64) (u : Nat) (mine : Array Nat) (uses : Array (ByteArray × Bool))
+    (aligned : Bool) : Array Nat × Array UInt64 := Id.run do
+  let onWorker := if h : u < onWorker0.size then onWorker0.set u here h else onWorker0
+  if !aligned then
+    return (onWorker, Array.replicate holders0.size 0)
+  let mut holders := holders0
+  for hk : k in [0:mine.size] do
+    if (if h : k < uses.size then uses[k].2 else true) then
+      if h : mine[k] < holders.size then
+        holders := holders.set mine[k] 0 h
+  return (onWorker, holders)
 
 /-- How many bytes of translated machine code a worker keeps. -/
 def codeBudget : Nat := 268435456
@@ -963,6 +1080,13 @@ def usageJson (files : Array String) (since now : UInt64) (most : Nat) : IO Stri
         s!"\"instructions\": {about >>> 16}, \"machine_code_bytes\": {valueAt u.fill best}}"
   return out ++ "\n ]}\n"
 
+/-- How a worker waits for its next message by default: it looks `spinTries` times, as fast as it can, and
+then sleeps (a few milliseconds of a core after every message). -/
+def spinTries : Nat := 2000000
+
+/-- `spinUs` that keeps the default way of waiting (`spinTries`) rather than looking for so many microseconds. -/
+def spinDefault : UInt64 := 0xFFFFFFFFFFFFFFFF
+
 /-- `m` without the programs registered at `drop`, and without any registration a later one of the same address
 hides (`Sbpf.Machine.find` finds the latest): their machine code is given back (`Jit.empty`). What is left is
 found as before, so it runs as before; one forgotten is registered again from its code when next sent it. -/
@@ -987,8 +1111,11 @@ def dropPrograms (m : Sbpf.Machine) (drop : Array ByteArray) : Sbpf.Machine := I
   return if given == 0xFFFFFFFFFFFFFFFF then m else out
 
 /-- A worker: takes a block's settings and transactions to run, until the executor ends. Every 30 s it writes
-where its time went (`Usage`) to `usageFile`. -/
-def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
+where its time went (`Usage`) to `usageFile`. Between messages it waits as `spinUs` says: `spinDefault`, it
+looks `spinTries` times and then sleeps; else it looks for that many microseconds, then sleeps
+(`Ipc.Ring.waitPop`: a worker that sleeps leaves its core to others, and is woken by the executor's next
+message to it). -/
+def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
   let mut machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
@@ -1002,8 +1129,8 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
   let mut answered : UInt64 := 0
   let mut after : UInt64 := 0
   repeat
-    let quick ← spinPop ask 2000000
-    let got ← if quick.isSome then pure quick else ask.recv 1000
+    let quick ← if spinUs == spinDefault then spinPop ask spinTries else pure none
+    let got ← if quick.isSome then pure quick else if spinUs == spinDefault then ask.recv 1000 else ask.waitPop spinUs 1000
     match got with
     | none => pure ()
     | some m =>
@@ -1070,7 +1197,11 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
             drop := drop.push (b.extract (od + 4 + 32 * k.toUInt64).toNat (od + 36 + 32 * k.toUInt64).toNat)
           machine := dropPrograms machine drop
         if missing then
-          -- (an account it was to hold is not here: the executor is told, and nothing is run)
+          -- (an account it was to hold is not here: the executor is told, and nothing is run. The programs sent
+          -- with it are not registered, and whatever it held of them is forgotten, as the executor then takes
+          -- it: `Worker.unregister`)
+          if again.size != 0 then
+            machine := dropPrograms machine again
           send hear (ByteArray.empty.push 2)
         else
           let started ← Sys.nowUs
@@ -1270,5 +1401,142 @@ def offer (chained0 : Array (Array Nat)) (waiting : Array Nat) (deps : Array (Ar
       if hc : f < chained.size then
         chained := chained.set f (insertSorted chained[f] v) hc
   return chained
+
+/-- Once transaction `u` went to worker `wi`: where each is (`onWorker`), who holds what (`noteHolders`), and those
+that wait for it that may follow it there (`offer`). -/
+def tookIt (onWorker0 : Array Nat) (holders0 : Array UInt64) (chained0 : Array (Array Nat)) (u wi : Nat) (mine : Array Nat)
+    (owns : Array Bool) (uses : Array (ByteArray × Bool)) (aligned : Bool) (unlocks deps : Array (Array Nat))
+    (writesTable : Array Bool) : Array Nat × Array UInt64 × Array (Array Nat) :=
+  let onWorker := if h : u < onWorker0.size then onWorker0.set u wi h else onWorker0
+  let holders := noteHolders holders0 mine owns uses aligned wi
+  let chained := offer chained0 (if h : u < unlocks.size then unlocks[u] else Array.emptyWithCapacity 0) deps onWorker writesTable
+  (onWorker, holders, chained)
+
+-- ------------------------------------------------------------------------- whom to send to next
+
+/-! How the executor picks what to send next, and where (`choose`), by a policy (`leansol replay --dispatch N`, the
+sum of these bits; 0, the default, is how it always picked):
+- `queueReady`: a transaction free to go may also wait in a worker's ring behind what it has in hand, when no
+  worker is empty: to the one with the fewest in hand. A worker then has its next transaction there when it sends
+  an answer, instead of waiting for the executor to take the answer in and send it one;
+- `byChain`: those free to go go longest chain first (`chainLengths`: the most transactions that wait one on
+  another from it), not first in the block first;
+- `deeper`: a worker may have `deepDepth` transactions in hand, not `depth`, so that a longer run of transactions
+  that wait one on another may follow on it (`follows`); its rings have `deepSlots` slots.
+None of them changes what a transaction is run on: only when and where it runs. -/
+
+def queueReady : Nat := 1
+def byChain : Nat := 2
+def deeper : Nat := 4
+
+/-- The most transactions a worker has in hand with `deeper`, and the slots of its rings then (one more, for the
+block's message). -/
+def deepDepth : Nat := 7
+def deepSlots : UInt64 := 8
+
+/-- The most transactions a worker has in hand, by policy. -/
+def depthOf (policy : Nat) : Nat := if policy &&& deeper != 0 then deepDepth else depth
+
+/-- The slots of a worker's rings, by policy. -/
+def slotsOf (policy : Nat) : UInt64 := if policy &&& deeper != 0 then deepSlots else 4
+
+/-- For each transaction, the most transactions in a run of them that wait one on another starting from it, itself
+counted (`unlocks`, as `order` gives it: each frees only later ones). -/
+def chainLengths (unlocks : Array (Array Nat)) : Array Nat := Id.run do
+  let n := unlocks.size
+  let mut lengths : Array Nat := Array.replicate n 1
+  for k in [0:n] do
+    let i := n - 1 - k
+    let mut most := 0
+    for j in (if h : i < unlocks.size then unlocks[i] else Array.emptyWithCapacity 0) do
+      let l := if h : j < lengths.size then lengths[j] else 0
+      if l > most then
+        most := l
+    if h : i < lengths.size then
+      lengths := lengths.set i (most.toUInt64 + 1).toNat h
+  return lengths
+
+/-- The longest of `chainLengths` (0 for none). -/
+def longestChain (lengths : Array Nat) : Nat := Id.run do
+  let mut most := 0
+  for l in lengths do
+    if l > most then
+      most := l
+  return most
+
+/-- `xs` (in order: the longest `rank` first, then the first in the block) with `x` put in its place; with no
+`rank`, `insertSorted`. -/
+def insertRanked (xs : Array Nat) (x : Nat) (rank : Array Nat) : Array Nat := Id.run do
+  if rank.size == 0 then
+    return insertSorted xs x
+  let rx := if h : x < rank.size then rank[x] else 0
+  let mut out : Array Nat := Array.emptyWithCapacity (xs.size + 1)
+  let mut placed := false
+  for y in xs do
+    let ry := if h : y < rank.size then rank[y] else 0
+    if !placed && (rx > ry || (rx == ry && x < y)) then
+      out := out.push x
+      placed := true
+    out := out.push y
+  if !placed then
+    out := out.push x
+  return out
+
+/-- `xs` in the order `insertRanked` keeps. -/
+def ranked (xs : Array Nat) (rank : Array Nat) : Array Nat := Id.run do
+  if rank.size == 0 then
+    return xs
+  let mut out : Array Nat := Array.emptyWithCapacity xs.size
+  for x in xs do
+    out := insertRanked out x rank
+  return out
+
+/-- The first of `list` not sent yet (`onWorker`), and the list without it and those before it. -/
+def firstIdle (list0 : Array Nat) (onWorker : Array Nat) : Nat × Array Nat := Id.run do
+  let mut list := list0
+  while list.size != 0 do
+    let x := if hl : 0 < list.size then list[0] else 0
+    list := removeAt list 0
+    if (if ho : x < onWorker.size then onWorker[x] else 0) == idle then
+      return (x, list)
+  return (idle, list)
+
+/-- What to send next under `policy`, looking at the workers from `from_` on (of the first `workers`, with
+`inHand` transactions in hand each): to the first that has fewer than its most in hand, one that may follow what
+it has (`chained`), or, if it has none in hand, the first free to go (`ready`); with `queueReady`, if no worker
+took one, the first free to go to the worker with the fewest in hand, if one has room. Returns the worker and the
+transaction (`idle`, `idle` for none), and `chained` and `ready` without those passed over, already sent. -/
+def choose (policy from_ workers : Nat) (inHand : Array Nat) (chained0 : Array (Array Nat)) (ready0 : Array Nat)
+    (onWorker : Array Nat) : Nat × Nat × Array (Array Nat) × Array Nat := Id.run do
+  let most := depthOf policy
+  let mut chained := chained0
+  let mut ready := ready0
+  for wi in [from_:workers] do
+    let held := if h : wi < inHand.size then inHand[wi] else most
+    if held < most then
+      let (u, list) := firstIdle (if hc : wi < chained.size then chained[wi] else Array.emptyWithCapacity 0) onWorker
+      if hc : wi < chained.size then
+        chained := chained.set wi list hc
+      if u != idle then
+        return (wi, u, chained, ready)
+      if held == 0 then
+        let (v, rest) := firstIdle ready onWorker
+        ready := rest
+        if v != idle then
+          return (wi, v, chained, ready)
+  if policy &&& queueReady != 0 && ready.size != 0 then
+    let mut best := idle
+    let mut fewest := most
+    for wi in [0:workers] do
+      let held := if h : wi < inHand.size then inHand[wi] else most
+      if held < fewest then
+        best := wi
+        fewest := held
+    if best != idle then
+      let (v, rest) := firstIdle ready onWorker
+      ready := rest
+      if v != idle then
+        return (best, v, chained, ready)
+  return (idle, idle, chained, ready)
 
 end Parallel

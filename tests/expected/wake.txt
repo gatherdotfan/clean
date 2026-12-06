@@ -1,0 +1,4 @@
+looking (never sleeps): 200 of 200 pings answered, in order
+sleeping at once: 200 of 200 pings answered, in order
+looking 200 us, pinged every 50 us: 200 of 200 pings answered, in order
+looking 200 us, pinged every 1000 us: 200 of 200 pings answered, in order
