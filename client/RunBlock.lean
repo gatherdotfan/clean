@@ -139,30 +139,32 @@ private def skipJsonSpace (b : ByteArray) (start : Nat) : Nat := Id.run do
     if !jsonSpace (b[i]'h.upper) then return i
   return b.size
 
-/-- The text of a scalar field at or after `from_`, without its surrounding quotes or whitespace. -/
-def jsonField (b : ByteArray) (name : String) (from_ : Nat) : String := Id.run do
-  let key := s!"\"{name}\"".toUTF8
+/-- Offsets of the next quoted key and its value, or two end offsets when the field is absent. -/
+def findJsonField (b key : ByteArray) (from_ : Nat) : Nat × Nat := Id.run do
   let mut at_ := findAt b key from_
   while at_ < b.size do
     let sep := skipJsonSpace b (at_ + key.size)
     if h : sep < b.size then
-      if b[sep] == 58 then
-        let value := skipJsonSpace b (sep + 1)
-        if hv : value < b.size then
-          let quoted := b[value] == 34
-          let start := if quoted then value + 1 else value
-          let mut stop := start
-          let mut escaped := false
-          for hk : k in [start:b.size] do
-            let c := b[k]'hk.upper
-            if quoted then
-              if !escaped && c == 34 then break
-              escaped := !escaped && c == 92
-            else if jsonSpace c || c == 44 || c == 125 || c == 93 then break
-            stop := k + 1
-          return String.fromUTF8! (b.extract start stop)
-        return ""
+      if b[sep] == 58 then return (at_, skipJsonSpace b (sep + 1))
     at_ := findAt b key (at_ + key.size)
+  return (b.size, b.size)
+
+/-- The text of a scalar field at or after `from_`, without its surrounding quotes or whitespace. -/
+def jsonField (b : ByteArray) (name : String) (from_ : Nat) : String := Id.run do
+  let (_, value) := findJsonField b s!"\"{name}\"".toUTF8 from_
+  if hv : value < b.size then
+    let quoted := b[value] == 34
+    let start := if quoted then value + 1 else value
+    let mut stop := start
+    let mut escaped := false
+    for hk : k in [start:b.size] do
+      let c := b[k]'hk.upper
+      if quoted then
+        if !escaped && c == 34 then break
+        escaped := !escaped && c == 92
+      else if jsonSpace c || c == 44 || c == 125 || c == 93 then break
+      stop := k + 1
+    return String.fromUTF8! (b.extract start stop)
   return ""
 
 def number (s : String) : UInt64 :=
@@ -480,7 +482,8 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
   let shredVersion := jsonField summary "shredVersion" 0
   let mut candidates := ByteArray.emptyWithCapacity (32 * 8192)
   let mut known : Array Peer := Array.emptyWithCapacity 4096
-  let mut at_ := findAt listing "\"identity\": ".toUTF8 0
+  let identityKey := "\"identity\"".toUTF8
+  let mut at_ := (findJsonField listing identityKey 0).1
   while at_ < listing.size do
     let key := Base58.decode (jsonField listing "identity" at_)
     let repair := jsonField listing "repair" at_
@@ -489,7 +492,7 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
       let (ip, port) := parseAddr repair
       if ip != 0 && port != 0 && jsonField listing "shredVersion" at_ == shredVersion then
         known := known.push ⟨key, ip, port, 0⟩
-    at_ := findAt listing "\"identity\": ".toUTF8 (at_ + 1)
+    at_ := (findJsonField listing identityKey (at_ + identityKey.size)).1
   let count := min want known.size
   let mut peers : Array Peer := Array.emptyWithCapacity count
   if count == known.size then
