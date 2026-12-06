@@ -159,13 +159,15 @@ def parseListen (v : String) : UInt64 := Id.run do
     return 0
   return packAddr ip port.toUInt16
 
-/-- Splits `host:port`; the port defaults to 8001. -/
-def splitHostPort (s : String) : String × UInt16 := Id.run do
+/-- Parses an entrypoint. A host without an explicit port uses 8001. -/
+def splitHostPort (s : String) : IO (String × UInt16) := do
   let b := s.toUTF8
   for h : i in [0:b.size] do
     if b[i] == 58 then
       let portText := String.fromUTF8! (b.extract (i + 1) b.size)
-      let port := if isNumber portText then portText.toNat! else 8001
+      let port ← numberArg "--entrypoint port" portText
+      if port == 0 || port > 65535 then
+        die s!"--entrypoint port must be between 1 and 65535, got '{portText}'"
       return (String.fromUTF8! (b.extract 0 i), port.toUInt16)
   return (s, 8001)
 
@@ -212,7 +214,7 @@ def main : IO Unit := do
     RunSnapshot.account
     return
   let mut cluster := "mainnet"
-  let mut hosts : Array String := #[]
+  let mut hosts : Array (String × UInt16) := #[]
   let mut port : UInt16 := 0
   let mut tiles := 4
   let mut fanout := 12
@@ -254,7 +256,7 @@ def main : IO Unit := do
       if a == "--cluster" then
         cluster := v
       else if a == "--entrypoint" then
-        hosts := hosts.push v
+        hosts := hosts.push (← splitHostPort v)
       else if a == "--port" then
         port := (← numberArg a v).toUInt16
       else if a == "--tiles" then
@@ -264,7 +266,10 @@ def main : IO Unit := do
       else if a == "--block-interval" then
         blockInterval := (← numberArg a v).toUInt64
       else if a == "--tvu-port" then
-        tvuPort := (← numberArg a v).toUInt16
+        let n ← numberArg a v
+        if n > 65535 then
+          die s!"{a} must be between 0 and 65535, got '{v}'"
+        tvuPort := n.toUInt16
       else if a == "--tpu-port" then
         tpuPort := (← numberArg a v).toUInt16
       else if a == "--transactions" then
@@ -312,14 +317,15 @@ def main : IO Unit := do
       else ""
     if domain == "" then
       die s!"unknown cluster '{cluster}' (expected mainnet, testnet or devnet)"
-    hosts := #["entrypoint." ++ domain, "entrypoint2." ++ domain, "entrypoint3." ++ domain]
+    for hostPrefix in #["entrypoint.", "entrypoint2.", "entrypoint3."] do
+      hosts := hosts.push (hostPrefix ++ domain, 8001)
 
   -- ------------------------------------------------- find the cluster and us
   let mut entrypoints : Array UInt64 := #[]
   let mut publicIp : UInt32 := 0
   let mut shredVersion : UInt64 := 0
-  for h in hosts do
-    let (host, eport) := splitHostPort h
+  for endpoint in hosts do
+    let (host, eport) := endpoint
     let ip ← Dns.resolve host
     if ip == 0 then
       IO.eprintln s!"leansol: cannot resolve {host}, skipping"
@@ -551,8 +557,7 @@ def main : IO Unit := do
   -- render while the tiles are still alive, so the shared pages are consistent
   let document ← Export.json sh cfg true
   killAll pids
-  if jsonFile != "" then
-    let _ ← Sys.writeFileAtomic jsonFile document.toUTF8
+  let fileOk ← if jsonFile == "" then pure true else Sys.writeFileAtomic jsonFile document.toUTF8
   let m := sh.metrics
   let summary := s!"nodes seen: {← m.get M.nodes}, signatures verified: {← m.get M.sigOk}, bad: {← m.get M.sigBad}, chain tip: {← m.get M.tipSlot}"
   if jsonOut then
@@ -560,3 +565,5 @@ def main : IO Unit := do
     IO.eprintln summary
   else
     IO.println summary
+  if !fileOk then
+    die s!"cannot write final JSON to {jsonFile}"
