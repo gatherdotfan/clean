@@ -86,6 +86,8 @@ def usage : String :=
   "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
   "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
   "                 registered is about 1.2 to 4 times that\n" ++
+  "  --blake3 native  the lattice hash's BLAKE3 by BLAKE3 1.8.9's own AVX-512 code (leanc/code/blake3), the same\n" ++
+  "                 bytes in far fewer instructions; on a processor without AVX-512, the Lean code (default: lean)\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -1315,6 +1317,9 @@ structure Options where
   dispatch : Nat
   /-- the most bytes of programs' code each worker holds (`Parallel.Worker.request`; `--program-cache`, 0: no bound) -/
   programCache : UInt64
+  /-- where BLAKE3's own code was put to be run (`--blake3 native`: `Blake3.nativeEntry`), for the lattice hash;
+  0: the Lean code -/
+  blake3 : UInt64
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -2208,7 +2213,8 @@ hash before if that is on record): each account's present state hashed (by the w
 is still exactly as it was hashed while the block went (`aside`); each account's new hash noted in the world.
 (And how many were hashed here, at the end.) -/
 def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array UInt64) (touched : Array Sbpf.Account)
-    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) : IO (World × Array UInt64 × Nat) := do
+    (touchedHashes : Array ByteArray) (aside : Aside) (stopFile : String) (slot : UInt64) (native : UInt64) :
+    IO (World × Array UInt64 × Nat) := do
   let doneIdx := aside.doneIdx
   let doneAcc := aside.doneAcc
   let doneHash := aside.doneHash
@@ -2252,7 +2258,7 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     let was := touched[k]'(by omega)
     if (touchedHashes[k]'(by omega)).size != 2048 && was.lamports != 0 then
       inputs := inputs.push (LtHash.accountInput was.lamports was.data was.executable was.owner was.key)
-  let outs ← Parallel.hashAll pool inputs stopFile slot
+  let outs ← Parallel.hashAll pool inputs stopFile slot native
   let mut beforeAt : UInt64 := afters.toUInt64
   let mut hashed : UInt64 := 0
   let mut sumFile := LtHash.toFile sum0
@@ -3570,7 +3576,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   processed := processed.push cached
   us ← Phase.lap us Phase.footer
   -- ---- the lattice hash moves by exactly what changed (`latticeMoved`)
-  let (moved, sum, hashedAtEnd) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot
+  let (moved, sum, hashedAtEnd) ← latticeMoved world (if parallel then pool else Array.emptyWithCapacity 0) c.sum touched touchedHashes aside o.stopFile slot o.blake3
   world := moved
   if o.lines then
     for was in touched do
@@ -3879,6 +3885,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut workerSpinUs := Parallel.spinDefault
   let mut dispatch := 0
   let mut programCache := Parallel.programCacheDefault
+  let mut blake3Native := false
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
@@ -3957,6 +3964,14 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
         | none =>
           fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
           return none
+      else if a == "--blake3" then
+        if v == "native" then
+          blake3Native := true
+        else if v == "lean" then
+          blake3Native := false
+        else
+          fail s!"--blake3 takes native or lean, not \"{v}\"\n{usage}"
+          return none
       else if a == "--program-cache" then
         -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
         match RunProgram.number v with
@@ -4003,12 +4018,18 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     return none
   if stateDir == "" || blocksDir == "" then
     fail usage
+  -- (BLAKE3's own code, put where it can run now: before the workers are started, which take it as it is)
+  let blake3 := if blake3Native then Blake3.nativeEntry else 0
+  if blake3Native then
+    IO.println (if blake3 != 0 then "blake3       BLAKE3 1.8.9's AVX-512 code (--blake3 native)"
+      else "blake3       --blake3 native, but this processor has no AVX-512 (or no code can be run here): the Lean code")
   let block : Options := {
     live := live, lines := lines, timing := timing, follow := follow,
     trace := trace, traceSlot := traceSlot, cap := cap, choose := false,
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
-    dispatch := dispatch, programCache := programCache }
+    dispatch := dispatch, programCache := programCache,
+    blake3 := blake3 }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
@@ -4107,7 +4128,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           Sys.close fd
         for fd in hearChecker do
           Sys.close fd
-        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs
+        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs opts.block.blake3
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"
