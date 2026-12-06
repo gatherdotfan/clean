@@ -39,6 +39,7 @@ follow_newest 1
 follow_repair 6
 follow_stakes_retry 2
 footer 3
+footer_why 1
 free_space 0
 fuzz_wire 3
 gossip_prune 1
@@ -136,6 +137,8 @@ voteservice 301
 voteservice_random 67
 votor_diff 1
 worker_exit 2
+worker_loads 2
+worker_missing 2
 zero_shift 1
 zkproof 144
 zstd 71

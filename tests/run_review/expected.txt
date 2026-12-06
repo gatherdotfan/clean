@@ -1,0 +1,50 @@
+Main-thread timing (ms, last 6 timed blocks, nearest-rank percentiles)
+  total: p50=46 p90=230 p99=230 max=230
+  accounts read: p50=15 p90=40 p99=40 max=40
+  totals estimated from phases (elapsed time unavailable): 2
+Account-read breakdown: 2 of 6 retained blocks have details (slowest five by accounts-read time)
+  slot 102: accounts read 30 ms, plan 2 ms, sending 9 ms, waiting 11 ms, read here 1 ms
+    lookups 3 ms, local program loads 2 in 4 ms, footer ahead 2 ms, next block 6 ms
+    workers: 3 programs loaded in 20 ms, code grew in 4 transactions taking 5 ms, longest 8 ms, 2 full flushes, 7 evictions
+  slot 101: accounts read 10 ms, plan 1 ms, sending 2 ms, waiting 2 ms, read here 0 ms
+    lookups 1 ms, local program loads 0 in 0 ms, footer ahead 0 ms, next block 1 ms
+    workers: 0 programs loaded in 0 ms, code grew in 0 transactions taking 0 ms, longest 3 ms, 0 full flushes, 0 evictions
+Slowest blocks: slot total_ms transactions compute_units accounts_changed
+  102 230 9 1234567 48
+  101 99 4 1000 12
+  105 51 8 555 21
+  103 46 7 11222 18
+  104 20 n/a n/a n/a
+Maximum slots behind: 899
+Maximum slots behind since the oldest retained timing: 899
+Footer worked out ahead no: 3 of 7 reported [FLAG]
+Accounts read >= 300 ms: 1 of 7 timed blocks [FLAG]
+Footer misses by reason (whole log)
+  1  a vote account it read changed in the block (its data (N bytes, now N), its lamports)
+  1  not begun: of the block's N waits for an answer, N found one there at once, N had a transaction to run here first
+  1  reason not logged
+
+Own memory: time_UTC role own_MB growth_MB_per_10min
+  2026-12-06T08:00:00Z main 1000 n/a
+  2026-12-06T08:00:00Z workers(9) 9000 n/a
+  2026-12-06T08:00:00Z fetchers(96) 9600 n/a
+  2026-12-06T08:10:00Z main 1120 +120.0
+  2026-12-06T08:10:00Z workers(9) 9300 +300.0
+  2026-12-06T08:20:00Z main 1090 -30.0
+  2026-12-06T08:20:00Z fetchers(96) 10000 +200.0
+  2026-12-06T08:31:00Z main 1101 +10.0
+  2026-12-06T08:31:00Z workers(9) 9363 +30.0
+
+Per-process own memory (rss_own_MB)
+  RSS shown every 10 min and at the last observation. Growth uses the first and last observations.
+  Levelled off: range <= 1 MB over the last 20 min, with samples at most 10 min apart.
+  role pid growth_MB/h levelled_off time_UTC=rss_own_MB
+  main 21 +195.5 n/a 2026-12-06T08:00:00Z=1000 2026-12-06T08:10:00Z=1120 2026-12-06T08:20:00Z=1090 2026-12-06T08:31:00Z=1101
+  w0 22 n/a n/a 2026-12-06T08:00:00Z=300
+
+Node: bad=1 malformed=2 invalid=3 unavailable=4 dropped=5 kerneldropped=6 rejected=7 forked=8 incomplete=9 repaired=10
+Egress (MB): 351
+
+Replay line kinds outside baseline:
+diagnostic N: abcdefghijklmnopqrstuvwxyz ABCD
+epoch N: N accounts paid

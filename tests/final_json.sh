@@ -38,14 +38,12 @@ with tempfile.TemporaryDirectory(dir='build') as temp:
     directory = Path(temp)
     target = directory / 'status.json'
     key = directory / 'identity.key'
-    exited = subprocess.Popen(['true'])
-    exited.wait()
-    orphan = directory / f'{key.name}.{exited.pid}.tmp'
+    # The kernel cannot assign these PIDs to another process during the test.
+    pid_max = int(Path('/proc/sys/kernel/pid_max').read_text())
+    orphan = directory / f'{key.name}.{pid_max + 1}.tmp'
     active = directory / f'{key.name}.{os.getpid()}.tmp'
-    nearby = directory / f'other.key.{exited.pid}.tmp'
-    other = subprocess.Popen(['true'])
-    other.wait()
-    link = directory / f'{key.name}.{other.pid}.tmp'
+    nearby = directory / f'other.key.{pid_max + 1}.tmp'
+    link = directory / f'{key.name}.{pid_max + 2}.tmp'
     link.symlink_to(nearby.name)
     for temp in (orphan, active, nearby):
         temp.write_bytes(b'pending')

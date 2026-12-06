@@ -53,11 +53,11 @@ def executor : IO Unit := do
     let pid ← Sys.fork
     if pid == 0 then
       Sys.dieWithParent
-      Parallel.worker ask hear s!"build/tests/worker_exit-programs-{wi}.bin"
+      Parallel.worker ask hear s!"build/tests/worker_exit-programs-{wi}.bin" Parallel.spinDefault
       Sys.exit 0
     pids := pids.push pid
     pool := pool.push ⟨ask, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
-      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid⟩
+      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   -- the second worker dies before it answers
   Sys.kill pids[1]! 9
   waitFor pids[1]!

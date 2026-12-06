@@ -860,9 +860,14 @@ static bool run_op(Expr *e, Lin *out) {
     mark(e, unreachable());
     return false;
   case OP_HOT: *out = v[0]; return true;
-  case OP_INTRIN: case OP_RTCALL: case OP_CPU: case OP_MULHI: { // may read what is not a value: nothing is known of the result
+  case OP_INTRIN: case OP_RTCALL: case OP_CPU: case OP_MULHI: case OP_FIELD6: { // may read what is not a value: nothing is known of the result
     *out = latom(fresh(t));
     open_type(t);
+    if (op == OP_FIELD6) { // but that it is six words
+      Lin size = size_of(out->at[0]), r = lconst(6);
+      fact_le(size, r, 0), fact_le(r, size, 0);
+      return true;
+    }
     const char *f = op == OP_RTCALL ? e->fn->name : "";
     bool from = e->nargs && is_arr(e->args[0]->type);
     if (!is_arr(t) || (!from && f != intern("Rt.baZeroed") && f != intern("Rt.baNew") && f != intern("Rt.baEmpty"))) return true;

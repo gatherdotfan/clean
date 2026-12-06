@@ -90,7 +90,7 @@ def main : IO Unit := do
       responder ask hear (delayUs.toUInt64 * 1000)
       Sys.exit 0
     pool := pool.push ⟨ask, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
-      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid⟩
+      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   let template := requestOf 0
   let mut answers : Array ByteArray := Array.replicate requests ByteArray.empty
   let mut arrived : Array Nat := Array.emptyWithCapacity 16

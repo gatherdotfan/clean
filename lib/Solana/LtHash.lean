@@ -31,7 +31,9 @@ carry by exclusive-or. -/
 /-- Four sixteen-bit subtractions at once, by the same idea. -/
 @[inline] def sub4 (a b : UInt64) : UInt64 := ((a ||| high) - (b &&& low)) ^^^ ((a ^^^ ~~~b) &&& high)
 
-/-- What an account is hashed from: lamports, data, executable flag, owner, address. -/
+/-- What an account is hashed from: lamports, data, executable flag, owner, address. The same bytes are written
+in place elsewhere, which must change with this: `mixStored` below, `Parallel.sendHashInputs` (straight into a
+worker's ring; tests/hash_message_direct.lean holds the two to the same bytes). -/
 def accountInput (lamports : UInt64) (data : ByteArray) (executable : Bool) (owner pubkey : ByteArray) : ByteArray := Id.run do
   let mut b := ByteArray.emptyWithCapacity (data.size + 73)
   for i in [0:8] do

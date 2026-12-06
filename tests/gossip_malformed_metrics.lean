@@ -43,9 +43,17 @@ def main : IO Unit := do
   for tag in tags do
     verifyPacket sh.metrics ring 0 ⟨0, Wire.putU32 signedHeader tag⟩
 
-  let body := (← Export.prometheus sh cfg).toUTF8
+  -- These unsigned retired values only exercise classification, without a network or signer.
+  let ret8 := Fast.zeroed 64 64 ++ Wire.putU32 ByteArray.empty 8 ++ Fast.zeroed 56 56
+  let ret3 := Fast.zeroed 64 64 ++ Wire.putU32 ByteArray.empty 3 ++ Fast.zeroed 48 48
+  verifyPacket sh.metrics ring 0 ⟨0, pullResponseHeader 3 ++ ret8 ++ ret8 ++ ret3⟩
+  -- A message with a rejected record and a later short one counts once in the total.
+  verifyPacket sh.metrics ring 0 ⟨0, pullResponseHeader 2 ++ ret8⟩
+
+  let directory ← Directory.read sh.directory
+  let body := (← Export.prometheus sh cfg directory).toUTF8
   showSample body "leansol_records_malformed_total"
-  for cause in #["too_many_records", "record_cut_short", "unknown_tag"] do
+  for cause in #["too_many_records", "record_cut_short", "unknown_tag", "retired_tag_8", "retired_tag_3", "duplicate_socket_key", "noncanonical_version"] do
     showSample body ("leansol_records_malformed_by_cause_total{cause=\"" ++ cause ++ "\"}")
   for tag in #["17", "4294967295", "other"] do
     showSample body ("leansol_records_unknown_tag_total{tag=\"" ++ tag ++ "\"}")

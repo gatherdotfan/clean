@@ -1,0 +1,29 @@
+timing: slot 90: footer worked out ahead no (0 of its 1 accounts sent to be hashed then), 1 hashed at the end
+timing: slot 90: new bank 500 ms, accounts read 999 ms, transactions run 1 ms, changes kept 0 ms, footer and closing 0 ms, lattice hash 0 ms
+timing: slot 90: 8 transactions (0 failed), 9 signatures, 4,000 compute units, 17 accounts changed (2 vote accounts by the footer), fees 100 · 1001 ms
+slot 90: 100 blocks executed, every bank hash matching, 4 of them before they were final, 6 certificates checked · 8 ms a block · 701 slots behind
+timing: slot 101: footer worked out ahead yes (2 of its 4 accounts sent to be hashed then), 1 hashed at the end
+timing: slot 101: new bank 5 ms, accounts read 10 ms, transactions run 2 ms, changes kept 3 ms, footer and closing 4 ms, lattice hash 1 ms
+timing: slot 101: accounts read: plan 1 ms, sending 2 ms (accounts looked up 1 ms; 0 programs loaded here in 0 ms, the slowest 0 ms: -, 0 bytes), waiting 2 ms (of it the footer worked out ahead 0 ms, the next block 1 ms), read here 0 ms; on the workers: 0 programs loaded in 0 ms (the largest -, 0 bytes), machine code grew in 0 transactions taking 0 ms (most -, 0 bytes), the longest transaction 3 ms (#12); every program forgotten 0 times (last by -), 0 forgotten for the bound
+timing: slot 101: 4 transactions (0 failed), 5 signatures, 1,000 compute units, 12 accounts changed (2 vote accounts by the footer), fees 42 · 99 ms
+timing: slot 102: footer worked out ahead no: not begun: of the block's 12 waits for an answer, 9 found one there at once, 3 had a transaction to run here first (0 of its 10 accounts sent to be hashed then), 7 hashed at the end
+timing: slot 102: new bank 7 ms, accounts read 30 ms, transactions run 15 ms, changes kept 5 ms, footer and closing 3 ms, lattice hash 2 ms
+timing: slot 102: accounts read: plan 2 ms, sending 9 ms (accounts looked up 3 ms; 2 programs loaded here in 4 ms, the slowest 3 ms: 11111111111111111111111111111111, 120 bytes), waiting 11 ms (of it the footer worked out ahead 2 ms, the next block 6 ms), read here 1 ms; on the workers: 3 programs loaded in 20 ms (the largest 11111111111111111111111111111111, 130 bytes), machine code grew in 4 transactions taking 5 ms (most 11111111111111111111111111111111, 32 bytes), the longest transaction 8 ms (#3); every program forgotten 2 times (last by 11111111111111111111111111111111), 7 forgotten for the bound
+timing: slot 102: waited 3 ms for the signature checks
+timing: slot 102: 9 transactions (2 failed), 12 signatures, 1,234,567 compute units, 48 accounts changed (2 vote accounts by the footer), fees 123 · 230 ms
+timing: slot 103: footer worked out ahead yes (2 of its 4 accounts sent to be hashed then), 1 hashed at the end
+timing: slot 103: new bank 5 ms, accounts read 20 ms, transactions run 20 ms, changes kept 1 ms, footer and closing 2 ms, lattice hash 2 ms
+timing: slot 103: 7 transactions (1 failed), 8 signatures, 11,222 compute units, 18 accounts changed (1 vote accounts by the footer), fees 12 · 46 ms
+timing: slot 104: footer worked out ahead yes (2 of its 4 accounts sent to be hashed then), 1 hashed at the end
+timing: slot 104: new bank 14 ms, accounts read 15 ms, transactions run 0 ms, changes kept 1 ms, footer and closing 3 ms, lattice hash 1 ms
+timing: slot 105: footer worked out ahead no: a vote account it read changed in the block (its data (3762 bytes, now 3731), its lamports), CX7Snfaxf1oVFyZPQpjgjMwhU8oyU9UYmRVtncw8hGP7 (0 of its 6 accounts sent to be hashed then), 2 hashed at the end
+timing: slot 105: new bank 2 ms, accounts read 40 ms, transactions run 3 ms, changes kept 4 ms, footer and closing 2 ms, lattice hash 1 ms
+timing: slot 105: 8 transactions (0 failed), 10 signatures, 555 compute units, 21 accounts changed (0 vote accounts by the footer), fees 54 · 51 ms
+timing: slot 106: footer worked out ahead yes (1 of its 1 accounts sent to be hashed then), 0 hashed at the end
+timing: slot 106: new bank 2 ms, accounts read 6 ms, transactions run 2 ms, changes kept 1 ms, footer and closing 2 ms, lattice hash 1 ms
+slot 106: 116 blocks executed, every bank hash matching, 10 of them before they were final, 15 certificates checked · 9 ms a block · 7 slots behind
+slot 106: 0 blocks made final in the last 5 s, none now · 899 slots behind
+epoch 2: 90 accounts paid
+epoch 14: 300 accounts paid
+diagnostic 1234: abcdefghijklmnopqrstuvwxyz ABCD first
+diagnostic 58: abcdefghijklmnopqrstuvwxyz ABCD second

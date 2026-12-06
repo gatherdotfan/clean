@@ -150,6 +150,16 @@ else
   bad "--live (exit $code; heard: $(tr '\n' ',' < $W/alone.heard))"; grep -E "^slot 44[56]|^state" $W/alone.out
 fi
 
+# 2a. --live --certs-aside: the same (its process started, the loop waiting on it between blocks; these blocks
+# carry no certificate, so it is asked nothing: tests/certs_aside.lean checks its answers)
+live aside --certs-aside
+if [ "$(cat $W/aside.heard)" = "445 NOT VALID" ] && grep -q "^slot 445: its bank hash is not the one its footer states, so it is not built on" $W/aside.out \
+    && [ $code -eq 0 ] && grep -q "^state        saved at slot 444" $W/aside.out; then
+  ok "--live --certs-aside: the same"
+else
+  bad "--live --certs-aside (exit $code; heard: $(tr '\n' ',' < $W/aside.heard))"; grep -E "^slot 44[56]|^state|certificates" $W/aside.out
+fi
+
 # 2b. --live: the block whose bank hash differs comes with what went into the hash and every account it changed
 madeOf=$(grep -A4 "^slot 445: [0-9]* transactions" $W/alone.out | grep -c "^  made of: parent bank hash .*, signatures [0-9]*, last blockhash .*, accounts lattice hash checksum ")
 changedLines=$(grep -c "^changed " $W/alone.out)

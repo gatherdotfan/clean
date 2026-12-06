@@ -6,6 +6,8 @@
 #    another (each transfer waits for the one before);
 #  - then blocks of transfers among those accounts, a quarter of them to one of four busy accounts, so that
 #    some wait for others and some are sent ahead to the worker those went to.
+# Run again with `--worker-spin-us 0` (workers that sleep between transactions), and with `--dispatch 7` (every
+# way of picking what to send next: `Parallel.choose`): the hashes must be the same.
 # No signature is made (`--signatures 0`). With three workers every transaction is answered once, and was
 # sent either behind others or to an empty worker: the answers add up to what `phases` says ran on the
 # workers. The bank hashes must be those of the same blocks executed with no workers.
@@ -120,6 +122,10 @@ mkdir $W/blocks
 $W/gen $W/store $W/blocks $BLOCKS 200 > $W/gen.out || { echo "FAIL  the blocks could not be made"; cat $W/gen.out; exit 1; }
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --timing --signatures 0 > $W/w3.out 2>&1
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --timing --signatures 0 > $W/w0.out 2>&1
+# (and with workers that sleep as soon as they have nothing to do: each transaction wakes its worker)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --worker-spin-us 0 --signatures 0 > $W/w3s.out 2>&1
+# (and with every way of picking what to send next turned on: `--dispatch 7`)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --dispatch 7 --timing --signatures 0 > $W/w3d.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -130,6 +136,10 @@ hashes() { grep '^  bank hash' "$1"; }
 check "the blocks are executed, none failing (with workers: $(grep -c '^slot' $W/w3.out), without: $(grep -c '^slot' $W/w0.out))" \
   [ "$(grep -cE '^slot [0-9]+: [0-9]+ transactions \(0 failed\)' $W/w3.out)" = $BLOCKS ]
 check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/w3.out)" = "$(hashes $W/w0.out)" ]
+check "and so are those with workers that sleep at once (--worker-spin-us 0)" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
+check "and those with --dispatch 7" [ "$(hashes $W/w3d.out)" = "$(hashes $W/w0.out)" ]
+check "with --timing, each block says its longest run of transactions waiting one on another" \
+  [ "$(grep -cE '^timing: slot [0-9]+: dispatch 7: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)
 workers=$(grep '^workers ' $W/w3.out | tail -n 1)
 F='[0-9]+\.[0-9]'
@@ -146,8 +156,26 @@ check "transactions ran on the workers ($onWorkers), with waits for them ($waits
 check "every transaction run on a worker was answered once ($answers answers, $onWorkers run)" [ "$answers" = "$onWorkers" ]
 check "and sent behind others ($behind) or to an empty worker ($empty), some each way" \
   [ "$((behind + empty))" = "$onWorkers" -a "${behind:-0}" -gt 0 -a "${empty:-0}" -gt 0 ]
+# with workers, each block says where its "accounts read" went (`RunReplay.Reads.line`), after the line that gives it
+K='([1-9A-HJ-NP-Za-km-z]{32,44}|-)'
+READS="^timing: slot $N: accounts read: plan $F ms, sending $F ms \(accounts looked up $F ms; $N programs loaded here in $F ms, the slowest $F ms: $K, $N bytes\), waiting $F ms \(of it the footer worked out ahead $F ms, the next block $F ms\), read here $F ms; on the workers: $N programs loaded in $F ms \(the largest $K, $N bytes\), machine code grew in $N transactions taking $F ms \(most $K, $N bytes\), the longest transaction $F ms \(#$N\); every program forgotten $N times \(last by $K\), $N forgotten for the bound$"
+reads=$(grep -cE "$READS" $W/w3.out)
+check "every block executed with workers says where its accounts read went ($reads of $(grep -c '^slot' $W/w3.out))" \
+  [ "$reads" -gt 0 -a "$reads" = "$(grep -c '^slot' $W/w3.out)" -a "$(grep -c ': accounts read: ' $W/w3.out)" = "$reads" ]
+check "and not without workers" [ "$(grep -c ': accounts read: ' $W/w0.out)" = 0 ]
+# and whether its footer was worked out ahead, and if not, why (`RunReplay.Footer.whyNot`)
+WHY="(not tried: [^()]+(\\([^()]*\\))?|not begun: the block's loop never waited for an answer|not begun: of the block's $N waits for an answer, $N found one there at once, $N had a transaction to run here first|(a vote account|the vote reward account|the genesis certificate) it read changed in the block \\([^()]*(\\([^()]*\\)[^()]*)*\\), $K)"
+AHEAD="^timing: slot $N: footer worked out ahead (yes|no: $WHY) \($N of its $N accounts sent to be hashed then\), $N hashed at the end$"
+ahead=$(grep -cE "$AHEAD" $W/w3.out)
+check "every block says whether its footer was worked out ahead, and if not why ($ahead of $(grep -c ': footer worked out ahead ' $W/w3.out); $(grep -c 'worked out ahead no' $W/w3.out) not)" \
+  [ "$ahead" -gt 0 -a "$ahead" = "$(grep -c ': footer worked out ahead ' $W/w3.out)" -a "$ahead" = "$(grep -c '^slot' $W/w3.out)" ]
 # without workers there is no such line
 check "no workers line without workers" [ "$(grep -c '^workers ' $W/w0.out)" = 0 ]
+# a value these options do not take is refused, before anything is read
+refused() { ! timeout 60 $B replay --state $W/no-such-store --blocks $W/blocks "$@" > $W/refused.out 2>&1 && grep -q -- "$1 takes" $W/refused.out; }
+check "--dispatch 8 is refused" refused --dispatch 8
+check "--dispatch x is refused" refused --dispatch x
+check "--worker-spin-us abc is refused" refused --worker-spin-us abc
 
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]

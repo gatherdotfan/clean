@@ -1,0 +1,102 @@
+import RunReplay
+
+/-! An epoch's turn (`RunReplay.turn`) on its own, timed, and what it works out written down, to compare builds.
+
+    epoch_turn STATE OUT turn [BALLAST_MB]
+    epoch_turn STATE OUT reads
+
+STATE is a store `ledger stakes` made (deploy/ec2/bench/ledger.lean), only read; OUT a new directory. `turn` lists
+the stake accounts as `RunReplay.step` does (`Epoch.distinct` of `World.allStakeKeys`) and works out the turn of
+the epoch after the store's, as the first block of that epoch would; it prints how long each took, and writes
+everything `turn` returns to OUT/turn.bin: the supply, the accounts written, the stake rewards grouped by block,
+where each block's begin, and the stakes of the epoch after. Two builds that work it out alike write the same
+file, byte for byte. With BALLAST_MB, the process first holds that much memory of its own, written to, as a node
+that has run for a while does (mainnet's held 3.5 GB at epoch 1107): a fork copies its page tables, and its
+pages written after a fork are copied once.
+
+`reads` reads only what `turn` reads first, as main's `turn` does: every stake account in turn, and the validator
+each is delegated to as it is first met; for where the time goes.
+
+Compile it against a tree's build (`build/leanc -I rt -I lib -I client -o X PATH/epoch_turn.lean`, from that tree):
+the same file for both builds compared (deploy/ec2/bench/epoch-reads.sh does). -/
+
+open RunReplay
+
+def main : IO Unit := do
+  let args ← RunProgram.args
+  if args.size < 4 then
+    IO.println "epoch_turn STATE OUT turn [BALLAST_MB]  or  epoch_turn STATE OUT reads"
+    return
+  let stateDir := RunProgram.part args 1
+  let out := RunProgram.part args 2
+  let mode := RunProgram.part args 3
+  let ballastMb := if args.size > 4 then (RunBlock.number (RunProgram.part args 4)).toNat else 0
+  Sys.mkdir out
+  -- ---- the store, as `leansol replay` opens it from a snapshot (no saved state)
+  let state ← Sys.readFile s!"{stateDir}/state.json" 65536
+  let shardCount := (RunBlock.number (RunBlock.jsonField state "shards" 0)).toNat
+  let seed := Wire.u64 (Hex.decode (RunBlock.jsonField state "seed" 0)) 0
+  let mut shards : Array Accounts.Shard := Array.emptyWithCapacity shardCount
+  for id in [0:shardCount] do
+    shards := shards.push (← Accounts.Shard.openRead stateDir id seed)
+  let mfd ← Sys.openFile s!"{stateDir}/manifest.bin" 0
+  let mut manifest := Snapshot.parse (← Sys.readAt mfd 0 (← Sys.fileSize mfd).toNat)
+  Sys.close mfd
+  if manifest.error != "" then
+    IO.println s!"{stateDir}/manifest.bin: {manifest.error}"
+    return
+  Sys.mkdir s!"{out}/log"
+  let log ← Accounts.Shard.create s!"{out}/log" 0 seed
+  let world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  let featureSlots := Features.slots (← featureAccounts world) manifest.slot
+  manifest := { manifest with regimes := ← slotRegimes SlotTime.legacy world manifest }
+  manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
+  manifest := { manifest with inflation := inflationAfter manifest featureSlots manifest.slot }
+  let rent ← world.get Sbpf.rentSysvar
+  let machine0 := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with features := Features.setOf featureSlots }
+  let machine := { machine0 with sysvars := { machine0.sysvars with rent := rent.data } }
+  -- (the first block of the epoch after the store's)
+  let epoch := manifest.epoch + 1
+  let slot := (scheduleOf manifest).firstSlot epoch
+  let perBlock := Epoch.rewardsPerBlock (SlotTime.at_ manifest.regimes slot)
+  -- (memory of its own, each page written)
+  let mut ballast := Sbpf.zeros ByteArray.empty (ballastMb * 1048576)
+  let mut p := 0
+  while p < ballast.size do
+    ballast := ballast.set! p 1
+    p := p + 4096
+  let start ← Sys.monoMs
+  if mode == "reads" then
+    let keys := Epoch.distinct (world.allStakeKeys manifest)
+    let listed ← Sys.monoMs
+    let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
+    let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
+    let mut delegated := 0
+    for k in [0:keys.size / 32] do
+      let a ← world.get (keys.extract (32 * k) (32 * k + 32))
+      if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
+        delegated := delegated + 1
+        let d := Epoch.delegation a.data
+        if Sbpf.accountAt validatorSlots validators d.voter == Sbpf.notFound then
+          validatorSlots := Sbpf.accountLink validatorSlots validators d.voter validators.size
+          validators := validators.push (← world.get d.voter)
+    let done ← Sys.monoMs
+    IO.println s!"reads: {keys.size / 32} stake accounts listed in {listed - start} ms; {delegated} delegated, to {validators.size} validators, read in {done - listed} ms"
+    return
+  let keys := Epoch.distinct (world.allStakeKeys manifest)
+  let listed ← Sys.monoMs
+  let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest keys epoch manifest.capitalization manifest.blockHeight manifest.blockhash perBlock
+  let done ← Sys.monoMs
+  IO.println s!"turn: epoch {epoch}: {keys.size / 32} stake accounts listed in {listed - start} ms, the turn worked out in {done - listed} ms: {rows.size / 56} rewards over {starts.size - 1} blocks, {writes.size} accounts written (ballast {ballast.size / 1048576} MB, {if ballast.size == 0 then 0 else ballast.get! (ballast.size / 2)})"
+  let mut b := Wire.putU64 (ByteArray.emptyWithCapacity (rows.size + 65536)) supplyNow
+  b := Wire.putU64 b writes.size.toUInt64
+  for a in writes do
+    b := Wire.putU64 (Wire.putU64 ((b ++ a.key) ++ a.owner) a.lamports) (if a.executable then 1 else 0)
+    b := Wire.putU64 b a.data.size.toUInt64 ++ a.data
+  b := Wire.putU64 b starts.size.toUInt64
+  for s in starts do
+    b := Wire.putU64 b s
+  b := Wire.putU64 b rows.size.toUInt64 ++ rows
+  b := b ++ Snapshot.EpochStakes.toBytes nextStakes
+  if !(← Sys.writeFileMode s!"{out}/turn.bin" b 0x1a4) then
+    IO.println s!"cannot write {out}/turn.bin"

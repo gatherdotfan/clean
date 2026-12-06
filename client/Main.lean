@@ -452,6 +452,8 @@ def main : IO Unit := do
     toGossip := toGossip.push (← Ipc.Ring.create 4096 1536 gossipWaiter)
   let toNet ← Outbound.create 4096 1536 (← Ipc.Waiter.create)
   let directory ← Directory.create
+  -- Generation zero is a complete empty directory before any tile can publish.
+  let mut directorySnap ← Directory.read directory
   let mut tvuSock := noFd
   if tvuPort != 0 && tvuPort == port then
     -- one port for gossip and shreds: the receive tile tells them apart
@@ -558,7 +560,8 @@ def main : IO Unit := do
       IO.print (← Dash.frame sh cfg startMs prev cur)
     if jsonFile != "" && cur.ms - lastFile >= 5000 then
       lastFile := cur.ms
-      let ok ← Sys.writeFileAtomic jsonFile (← Export.json sh cfg true).toUTF8
+      directorySnap ← Directory.refresh directory directorySnap
+      let ok ← Sys.writeFileAtomic jsonFile (← Export.json sh cfg true directorySnap).toUTF8
       if !ok && !fileWarned then
         fileWarned := true
         IO.eprintln s!"leansol: cannot write {jsonFile}"
@@ -569,7 +572,8 @@ def main : IO Unit := do
     if duration != 0 && (cur.ms - startMs) / 1000 >= duration then
       break
   -- render while the tiles are still alive, so the shared pages are consistent
-  let document ← Export.json sh cfg true
+  directorySnap ← Directory.refresh directory directorySnap
+  let document ← Export.json sh cfg true directorySnap
   killAll pids
   let fileOk ← if jsonFile == "" then pure true else Sys.writeFileAtomic jsonFile document.toUTF8
   let m := sh.metrics

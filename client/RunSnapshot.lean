@@ -44,7 +44,8 @@ def usage : String :=
   "    --workers N       processes filing accounts, and shards in the store (default 16)\n" ++
   "    --expect HASH     the snapshot hash to insist on (default: the one in the archive's name)\n" ++
   "    --replace         load a full snapshot beside the existing store and replace it once verified\n" ++
-  "                      (needs room for both stores during the load)\n" ++
+  "                      (needs room for both stores during the load). A publication failure that leaves\n" ++
+  "                      no store returns exit status 2.\n" ++
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
   "    --one-process     unpack the archive in the process that reads the tar, as before the\n" ++
   "                      unpacking had a process of its own (slower; the result is the same)\n" ++
@@ -284,6 +285,8 @@ def locationError (location : String) : String := Id.run do
   for c in location.toUTF8 do
     if c <= 32 || c == 127 then
       return "redirect Location contains a space or control character"
+  if Wire.u8 location.toUTF8 0 == 35 then
+    return "redirect Location names only a fragment"
   return ""
 
 /-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server: its
@@ -294,8 +297,6 @@ def redirectPath (ip : UInt32) (port : UInt16) (path location : String) : String
     return ""
   let raw := location.toUTF8
   let fragment := RunBlock.findAt raw "#".toUTF8 0
-  if fragment == 0 then
-    return path
   let b := raw.extract 0 fragment
   -- a URL (or a reference that starts with the server, `//HOST:PORT/...`): the same server, or none
   let hostAt := if Wire.eqAt b 0 "http://".toUTF8 0 7 then 7 else if Wire.eqAt b 0 "//".toUTF8 0 2 then 2 else 0
@@ -1123,10 +1124,10 @@ def main : IO Unit := do
     if bankWhy != 2 then
       fail s!"{dir}/live holds the saved state of a run, which is built on the store as it is: move {dir}/live aside to load another snapshot there"
     Sys.mkdir dir
+    -- An interrupted replacement may have removed the marker before it moved every file.
+    discard (beside dir)
     if existing.size != 0 then
       load := beside dir
-      -- (what an earlier load beside it that stopped may have left)
-      discard load
       Sys.mkdir load
     else
       Sys.unlink s!"{dir}/state.json"
@@ -1251,6 +1252,7 @@ def main : IO Unit := do
   let mut trailing : UInt64 := 0
   let mut manifest := Snapshot.Manifest.failed "the archive has no manifest"
   let mut version := ""
+  let mut pendingManifest := ByteArray.empty
   let mut statusCache := false
   let mut finished := false
   let mut error := ""
@@ -1363,11 +1365,13 @@ def main : IO Unit := do
             if !peek then
               if !(← Sys.writeFileAtomic s!"{load}/status_cache.{if incremental then "new" else "bin"}" content) then
                 error := s!"cannot write {dir}/status_cache.bin"
-          else if entrySize >= 1024 && manifest.error != "" then
-            if version == "" then
-              error := "the archive has no version file"
-              break
-            manifest := Snapshot.parse content
+          else if entrySize >= 1024 && manifest.error != "" && pendingManifest.size == 0 then
+            pendingManifest := content
+          -- Agave normally writes the version first, but the tar may put it after the manifest.
+          if error == "" && version != "" && pendingManifest.size != 0 then
+            let bytes := pendingManifest
+            pendingManifest := ByteArray.empty
+            manifest := Snapshot.parse bytes
             if manifest.error != "" then
               error := manifest.error
             else
@@ -1375,7 +1379,7 @@ def main : IO Unit := do
               if namedSlot != 0 && namedSlot != manifest.slot then
                 error := s!"the archive is named for slot {namedSlot} but holds slot {manifest.slot}"
               if !peek then
-                if !(← Sys.writeFileAtomic s!"{load}/manifest.{if incremental then "new" else "bin"}" content) then
+                if !(← Sys.writeFileAtomic s!"{load}/manifest.{if incremental then "new" else "bin"}" bytes) then
                   error := s!"cannot write {dir}/manifest.bin"
                 -- the log needs the accounts' data and 96 bytes for each account
                 let free ← Sys.freeSpace dir
@@ -1594,8 +1598,8 @@ def main : IO Unit := do
     s!"  \"dataBytes\": {dataBytes},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
   if !(← Sys.writeFileAtomic s!"{dir}/state.json" state.toUTF8) then
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
-    -- (an update's old state.json was removed when it started: no store)
-    Sys.exit (if incremental then 2 else 1)
+    -- An update or staged replacement removed the old marker before publishing its files.
+    Sys.exit (if incremental || load != dir then 2 else 1)
   IO.println s!"store        {dir}: {workers} shards, {size logBytes}"
   let reconnects ← if oneProcess then pure src.reconnects else Mem.load64 (unpacking + 16)
   IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if reconnects != 0 then s!" ({reconnects} reconnections)" else ""}"

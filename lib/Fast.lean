@@ -9,6 +9,8 @@ place of each call:
 * reading and writing numbers of 2, 4 and 8 bytes in a byte array (one
   `mov`, where the Lean reads or writes a byte at a time);
 * the high half of a 64 × 64-bit product (one `mul`);
+* the product, sum and difference of numbers of six words modulo another (BLS12-381's field): a call
+  to a routine of a few hundred bytes written for each;
 * **vector instructions** (AVX-512): a vector of bytes is treated as a file of
   64-byte registers, and `add32 f 3 1 2` adds registers 1 and 2 into
   register 3, sixteen 32-bit numbers at once, in place. The register
@@ -149,6 +151,10 @@ def sha : Bool := cpuBits &&& 0x20000020 == 0x20000020
 
 /-- The shifts whose count is in any register (`shlx`, `shrx`, `sarx`: BMI2). -/
 def anyShift : Bool := cpuBits &&& 0x100 != 0
+
+/-- `mulx` (BMI2), and the additions that carry in either of two flags, `adcx` and `adox` (ADX): what
+`mulMont6` is made of. -/
+def adx : Bool := cpuBits &&& 0x80100 == 0x80100
 
 -- ------------------------------------------------------- machine code made while the program runs
 --
@@ -505,5 +511,204 @@ def load {n : Nat} (f : Vector UInt8 n) (d : Nat) (src : ByteArray) (off : Nat) 
 /-- The low four bytes of `v` at `o`. -/
 def lane32 {n : Nat} (f : Vector UInt8 n) (o : Nat) (v : UInt64) (_h : o + 4 ≤ n := by omega) : Vector UInt8 n :=
   (((f.set o v.toUInt8).set (o + 1) (v >>> 8).toUInt8).set (o + 2) (v >>> 16).toUInt8).set (o + 3) (v >>> 24).toUInt8
+
+-- ------------------------------------------------ arithmetic modulo a number of six words
+
+/-! Numbers of six 64-bit words, least significant first, modulo `m` (odd, below 2³⁸⁴), as BLS12-381 keeps
+them (lib/Crypto/Bls12381.lean). `leanc` puts a few hundred bytes of machine code in the place of each of the
+three, with what they give made the same for every input, those the Lean lets wrap around included
+(leanc/code/field6.c is its source). A carry out of an addition is seen by the sum being smaller than what
+was added, a borrow by the difference being larger. -/
+
+namespace Ref
+
+/-- The words `r`, less `m` if they are at least `m`. -/
+@[inline] def reduceOnce6 (r0 r1 r2 r3 r4 r5 : UInt64) (m : Vector UInt64 6) : Vector UInt64 6 :=
+  let m0 := m[0]'(by omega)
+  let m1 := m[1]'(by omega)
+  let m2 := m[2]'(by omega)
+  let m3 := m[3]'(by omega)
+  let m4 := m[4]'(by omega)
+  let m5 := m[5]'(by omega)
+  let w0 := bit (r0 < m0)
+  let e1 := r1 - m1
+  let w1 := bit (r1 < m1) ||| bit (e1 < w0)
+  let e2 := r2 - m2
+  let w2 := bit (r2 < m2) ||| bit (e2 < w1)
+  let e3 := r3 - m3
+  let w3 := bit (r3 < m3) ||| bit (e3 < w2)
+  let e4 := r4 - m4
+  let w4 := bit (r4 < m4) ||| bit (e4 < w3)
+  let e5 := r5 - m5
+  let w5 := bit (r5 < m5) ||| bit (e5 < w4)
+  if w5 == 0 then #v[r0 - m0, e1 - w0, e2 - w1, e3 - w2, e4 - w3, e5 - w4]
+  else #v[r0, r1, r2, r3, r4, r5]
+
+/-- See `Fast.mulMont6`. -/
+def mulMont6 (x y m : Vector UInt64 6) (inv : UInt64) : Vector UInt64 6 := Id.run do
+  let x0 := x[0]'(by omega)
+  let x1 := x[1]'(by omega)
+  let x2 := x[2]'(by omega)
+  let x3 := x[3]'(by omega)
+  let x4 := x[4]'(by omega)
+  let x5 := x[5]'(by omega)
+  let m0 := m[0]'(by omega)
+  let m1 := m[1]'(by omega)
+  let m2 := m[2]'(by omega)
+  let m3 := m[3]'(by omega)
+  let m4 := m[4]'(by omega)
+  let m5 := m[5]'(by omega)
+  let mut t0 : UInt64 := 0
+  let mut t1 : UInt64 := 0
+  let mut t2 : UInt64 := 0
+  let mut t3 : UInt64 := 0
+  let mut t4 : UInt64 := 0
+  let mut t5 : UInt64 := 0
+  for h : i in [0:6] do
+    have : i < 6 := h.upper
+    let b := y[i]
+    -- add `x` times this word of `y`
+    let l0 := x0 * b
+    let s0 := t0 + l0
+    let c0 := mulHi x0 b + bit (s0 < l0)
+    let l1 := x1 * b
+    let u1 := t1 + l1
+    let s1 := u1 + c0
+    let c1 := mulHi x1 b + bit (u1 < l1) + bit (s1 < c0)
+    let l2 := x2 * b
+    let u2 := t2 + l2
+    let s2 := u2 + c1
+    let c2 := mulHi x2 b + bit (u2 < l2) + bit (s2 < c1)
+    let l3 := x3 * b
+    let u3 := t3 + l3
+    let s3 := u3 + c2
+    let c3 := mulHi x3 b + bit (u3 < l3) + bit (s3 < c2)
+    let l4 := x4 * b
+    let u4 := t4 + l4
+    let s4 := u4 + c3
+    let c4 := mulHi x4 b + bit (u4 < l4) + bit (s4 < c3)
+    let l5 := x5 * b
+    let u5 := t5 + l5
+    let s5 := u5 + c4
+    let c5 := mulHi x5 b + bit (u5 < l5) + bit (s5 < c4)
+    -- add the multiple of `m` that makes the lowest word zero, and drop that word
+    let q := s0 * inv
+    let n0 := q * m0
+    let d0 := mulHi q m0 + bit (s0 + n0 < n0)
+    let n1 := q * m1
+    let v1 := s1 + n1
+    let r1 := v1 + d0
+    let d1 := mulHi q m1 + bit (v1 < n1) + bit (r1 < d0)
+    let n2 := q * m2
+    let v2 := s2 + n2
+    let r2 := v2 + d1
+    let d2 := mulHi q m2 + bit (v2 < n2) + bit (r2 < d1)
+    let n3 := q * m3
+    let v3 := s3 + n3
+    let r3 := v3 + d2
+    let d3 := mulHi q m3 + bit (v3 < n3) + bit (r3 < d2)
+    let n4 := q * m4
+    let v4 := s4 + n4
+    let r4 := v4 + d3
+    let d4 := mulHi q m4 + bit (v4 < n4) + bit (r4 < d3)
+    let n5 := q * m5
+    let v5 := s5 + n5
+    let r5 := v5 + d4
+    let d5 := mulHi q m5 + bit (v5 < n5) + bit (r5 < d4)
+    t0 := r1
+    t1 := r2
+    t2 := r3
+    t3 := r4
+    t4 := r5
+    t5 := c5 + d5
+  return reduceOnce6 t0 t1 t2 t3 t4 t5 m
+
+/-- See `Fast.addMod6`. -/
+def addMod6 (a b m : Vector UInt64 6) : Vector UInt64 6 :=
+  let a0 := a[0]'(by omega)
+  let a1 := a[1]'(by omega)
+  let a2 := a[2]'(by omega)
+  let a3 := a[3]'(by omega)
+  let a4 := a[4]'(by omega)
+  let a5 := a[5]'(by omega)
+  let s0 := a0 + b[0]'(by omega)
+  let c0 := bit (s0 < a0)
+  let t1 := a1 + b[1]'(by omega)
+  let s1 := t1 + c0
+  let c1 := bit (t1 < a1) ||| bit (s1 < t1)
+  let t2 := a2 + b[2]'(by omega)
+  let s2 := t2 + c1
+  let c2 := bit (t2 < a2) ||| bit (s2 < t2)
+  let t3 := a3 + b[3]'(by omega)
+  let s3 := t3 + c2
+  let c3 := bit (t3 < a3) ||| bit (s3 < t3)
+  let t4 := a4 + b[4]'(by omega)
+  let s4 := t4 + c3
+  let c4 := bit (t4 < a4) ||| bit (s4 < t4)
+  reduceOnce6 s0 s1 s2 s3 s4 (a5 + b[5]'(by omega) + c4) m
+
+/-- See `Fast.subMod6`. -/
+def subMod6 (a b m : Vector UInt64 6) : Vector UInt64 6 :=
+  let a0 := a[0]'(by omega)
+  let a1 := a[1]'(by omega)
+  let a2 := a[2]'(by omega)
+  let a3 := a[3]'(by omega)
+  let a4 := a[4]'(by omega)
+  let a5 := a[5]'(by omega)
+  let b0 := b[0]'(by omega)
+  let b1 := b[1]'(by omega)
+  let b2 := b[2]'(by omega)
+  let b3 := b[3]'(by omega)
+  let b4 := b[4]'(by omega)
+  let b5 := b[5]'(by omega)
+  let w0 := bit (a0 < b0)
+  let e1 := a1 - b1
+  let w1 := bit (a1 < b1) ||| bit (e1 < w0)
+  let e2 := a2 - b2
+  let w2 := bit (a2 < b2) ||| bit (e2 < w1)
+  let e3 := a3 - b3
+  let w3 := bit (a3 < b3) ||| bit (e3 < w2)
+  let e4 := a4 - b4
+  let w4 := bit (a4 < b4) ||| bit (e4 < w3)
+  let e5 := a5 - b5
+  let w5 := bit (a5 < b5) ||| bit (e5 < w4)
+  let d0 := a0 - b0
+  let d1 := e1 - w0
+  let d2 := e2 - w1
+  let d3 := e3 - w2
+  let d4 := e4 - w3
+  let d5 := e5 - w4
+  if w5 == 0 then #v[d0, d1, d2, d3, d4, d5]
+  else
+    -- (a borrow out of the top word: `m` added back, the carry out of the top dropped)
+    let s0 := d0 + m[0]'(by omega)
+    let c0 := bit (s0 < d0)
+    let t1 := d1 + m[1]'(by omega)
+    let s1 := t1 + c0
+    let c1 := bit (t1 < d1) ||| bit (s1 < t1)
+    let t2 := d2 + m[2]'(by omega)
+    let s2 := t2 + c1
+    let c2 := bit (t2 < d2) ||| bit (s2 < t2)
+    let t3 := d3 + m[3]'(by omega)
+    let s3 := t3 + c2
+    let c3 := bit (t3 < d3) ||| bit (s3 < t3)
+    let t4 := d4 + m[4]'(by omega)
+    let s4 := t4 + c3
+    let c4 := bit (t4 < d4) ||| bit (s4 < t4)
+    #v[s0, s1, s2, s3, s4, d5 + m[5]'(by omega) + c4]
+
+end Ref
+
+/-- The Montgomery product `x × y / 2³⁸⁴` modulo `m`, for `inv` = −m⁻¹ modulo 2⁶⁴: one round per word of `y`
+(it adds `x` times the word, then the multiple of `m` that makes the lowest word zero, and drops that word),
+then `m` taken off once if what is left is at least `m`. For `x` and `y` below `m`, the result is below `m`.
+`leanc`'s machine code for it needs `adx`; code asks that first and takes `Ref.mulMont6` otherwise. -/
+def mulMont6 (x y m : Vector UInt64 6) (inv : UInt64) : Vector UInt64 6 := Ref.mulMont6 x y m inv
+
+/-- `a + b` (the carry out of the top word dropped), less `m` if that is at least `m`. -/
+def addMod6 (a b m : Vector UInt64 6) : Vector UInt64 6 := Ref.addMod6 a b m
+
+/-- `a − b`, plus `m` if that goes below zero (the carry out of the top word dropped). -/
+def subMod6 (a b m : Vector UInt64 6) : Vector UInt64 6 := Ref.subMod6 a b m
 
 end Fast

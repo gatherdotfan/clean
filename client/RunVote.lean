@@ -429,14 +429,11 @@ def send (port : Udp.Port) (l : Link) (packets : Array ByteArray) : IO Unit := d
 def listing (nodeIp : UInt32) (nodePort : UInt16) (version : UInt64) : IO (Array (ByteArray × UInt64)) := do
   let b ← RunBlock.httpGet nodeIp nodePort "/nodes.json"
   let mut out : Array (ByteArray × UInt64) := Array.emptyWithCapacity 4096
-  let key := "\"identity\": ".toUTF8
-  let mut at_ := RunBlock.findAt b key 0
-  while at_ < b.size do
-    let id := Base58.decode (RunBlock.jsonField b "identity" at_)
-    let (ip, port) := RunBlock.parseAddr (RunBlock.jsonField b "votes" at_)
-    if id.size == 32 && ip != 0 && port != 0 && RunBlock.number (RunBlock.jsonField b "shredVersion" at_) == version then
+  for row in RunBlock.nodeRows b do
+    let id := Base58.decode (RunBlock.jsonField row "identity" 0)
+    let (ip, port) := RunBlock.parseAddr (RunBlock.jsonField row "votes" 0)
+    if id.size == 32 && ip != 0 && port != 0 && RunBlock.number (RunBlock.jsonField row "shredVersion" 0) == version then
       out := out.push (id, packAddr ip port)
-    at_ := RunBlock.findAt b key (at_ + 1)
   return out
 
 /-- The peers with their vote addresses as `book` gives them (as they were, if the node did not answer). -/

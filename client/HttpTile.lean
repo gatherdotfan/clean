@@ -30,6 +30,7 @@ def httpTile (sh : Shared) (cfg : Config) : IO Unit := do
   Tile.arena "http" 128
   Tile.lock "http"
   let text := "text/plain; charset=utf-8"
+  let mut snap := Directory.unavailable
   repeat
     let conn ← Sys.accept sh.httpFd
     if Sys.isErr conn then
@@ -42,12 +43,16 @@ def httpTile (sh : Shared) (cfg : Config) : IO Unit := do
     Sys.setTimeout conn 21 1000
     let path := Http.requestPath (← Sys.read conn 4096)
     let mut resp := Http.response "404 Not Found" text 0 "not found\n".toUTF8
-    if Http.isPath path "/summary.json" then
-      resp := Http.response "200 OK" "application/json" 2 (← Export.json sh cfg false).toUTF8
-    else if Http.isPath path "/nodes.json" then
-      resp := Http.response "200 OK" "application/json" 10 (← Export.json sh cfg true).toUTF8
-    else if Http.isPath path "/metrics" then
-      resp := Http.response "200 OK" "text/plain; version=0.0.4; charset=utf-8" 2 (← Export.prometheus sh cfg).toUTF8
+    let nodes := Http.isPath path "/nodes.json"
+    let metrics := Http.isPath path "/metrics"
+    if nodes || metrics || Http.isPath path "/summary.json" then
+      snap ← Directory.refresh sh.directory snap
+      if !snap.published then
+        resp := Http.response "503 Service Unavailable" text 0 "node directory unavailable\n".toUTF8
+      else if metrics then
+        resp := Http.response "200 OK" "text/plain; version=0.0.4; charset=utf-8" 2 (← Export.prometheus sh cfg snap).toUTF8
+      else
+        resp := Http.response "200 OK" "application/json" (if nodes then 10 else 2) (← Export.json sh cfg nodes snap).toUTF8
     else if Http.isPath path "/programs.json" && cfg.stateDir != "" then
       let b ← Sys.readFile s!"{cfg.stateDir}/replay/programs.json" 0x100000
       if b.size != 0 then

@@ -1,0 +1,10 @@
+timing: slot 90: footer worked out ahead no (0 of its 1 accounts sent to be hashed then), 1 hashed at the end
+timing: slot 90: new bank 500 ms, accounts read 999 ms, transactions run 1 ms, changes kept 0 ms, footer and closing 0 ms, lattice hash 0 ms
+timing: slot 90: 8 transactions (0 failed), 9 signatures, 4,000 compute units, 17 accounts changed (2 vote accounts by the footer), fees 100 · 1001 ms
+slot 90: 100 blocks executed, every bank hash matching, 4 of them before they were final, 6 certificates checked · 8 ms a block · 701 slots behind
+timing: slot 101: footer worked out ahead yes (2 of its 4 accounts sent to be hashed then), 1 hashed at the end
+timing: slot 102: waited 3 ms for the signature checks
+slot 106: 0 blocks made final in the last 5 s, none now · 899 slots behind
+timing: slot 101: accounts read: plan 1 ms, sending 2 ms
+timing: slot 102: footer worked out ahead no: not begun
+timing: slot 105: footer worked out ahead no: a vote account

@@ -277,13 +277,264 @@ def addVoters (stateDir : String) (count : Nat) : IO Unit := do
       IO.println s!"epoch {e.epoch}: {e.voters.size} validators, {e.total} staked"
     IO.println s!"slot {slot}, epoch {epoch}, {manifest.slotsPerEpoch} slots an epoch (warm-up {manifest.warmup}, first normal slot {manifest.firstNormalSlot})"
 
+/-! ### Stake accounts as many as mainnet's, and an epoch's turn soon after
+
+    ledger stakes STATE VALIDATORS STAKES [SLOTS_PER_EPOCH [SPREAD]]
+
+adds VALIDATORS validators and STAKES stake accounts delegated to them to the store STATE (a copy: it is
+changed in place), so that the turn of the epoch after the store's (`RunReplay.turn`) works out as many
+rewards, over as many validators, as mainnet's does (about 1,200,000 over 1,300), and pays them over as many
+blocks as mainnet's (4,096 a block, `Epoch.rewardsPerBlock`):
+
+- each validator a vote account of 3,762 bytes in the present layout with a BLS key of its own and 10 SOL,
+  enough to pay its admission (`turn` admits it), its last entry of credits for the store's epoch, so that
+  its stakers earn;
+- each stake account 200 bytes, delegated to one of them (spread unevenly), of 1 to 1,000 SOL: most of it
+  active since the chain began, and in every hundred one activating in the store's epoch, one deactivating
+  in it, ten deactivated long ago and three activated in the epoch before; its credits those its validator
+  had before the epoch, so that each earns a reward (the activating one only has its credits noted);
+- the manifest rewritten: the stake accounts among the bank's delegations (where `turn` finds them), the
+  validators with their stake in each epoch's stakes, and the epoch schedule changed so that the epoch after
+  the store's is the first normal one, of SLOTS_PER_EPOCH slots (default 8,192): the warm-up epochs before it
+  stay as they were, the turn comes at the store's epoch's end (slot 480 on snapshot-444, 36 blocks after it),
+  and the payout is not cut short (no more than a tenth of a normal epoch's slots).
+
+With SPREAD (not 0), the stake accounts lie apart in the store, as mainnet's do among a billion others: each
+followed in its shard's log by SPREAD bytes of a record that no index points to (which the store never reads), so
+that each lies in a page of the store of its own; and the bank's delegations list them in a scattered order (not
+the order of the logs), so that reading them in that order, as `turn` does, reads the store at random.
+
+The store's lattice hash and capitalization stay as they were (replays start from them, and only their change
+is checked); so do the sysvars, the epoch schedule's included (only the manifest's is read by replay). -/
+
+/-- A validator's vote account data (3,762 bytes), as `voteData` makes it, but its 64 entries of credits (or
+as many epochs as there are) ending at `epoch`, the last one `earned` more than the one before. -/
+def voteDataAt (vote node : ByteArray) (seed : Nat) (slot epoch earned : UInt64) : ByteArray := Id.run do
+  let mut b := Wire.putU32 (ByteArray.emptyWithCapacity 3762) 3
+  b := ((b ++ node) ++ node) ++ vote ++ vote
+  b := Wire.putU64 (Wire.putU16 (Wire.putU16 b 500) 10000) 0
+  b := (b.push 1 ++ Sha256.hash vote) ++ (Sha256.hash node).extract 0 16
+  b := Wire.putU64 b 31
+  for k in [0:31] do
+    b := Wire.putU32 (Wire.putU64 (b.push 0) (slot - 30 + k.toUInt64)) (31 - k).toUInt64
+  b := Wire.putU64 (b.push 1) (slot - 40)
+  b := Wire.putU64 (Wire.putU64 b 1) epoch ++ node
+  let n : UInt64 := if epoch >= 63 then 64 else epoch + 1
+  b := Wire.putU64 b n
+  let mut total : UInt64 := 0
+  for k in [0:n.toNat] do
+    let before := total
+    total := total + (if k.toUInt64 + 1 == n then earned else 400000 + ((k * 7919 + seed * 104729) % 30000).toUInt64)
+    b := Wire.putU64 (Wire.putU64 (Wire.putU64 b (epoch + 1 - n + k.toUInt64)) total) before
+  b := Wire.putU64 (Wire.putU64 b slot) 1764800000
+  while b.size < 3762 do
+    b := b.push 0
+  return b
+
+/-- What the vote account `voteDataAt` makes holds as its credits before the last epoch. -/
+def creditsBefore (seed : Nat) (epoch : UInt64) : UInt64 := Id.run do
+  let n : UInt64 := if epoch >= 63 then 64 else epoch + 1
+  let mut total : UInt64 := 0
+  for k in [0:n.toNat - 1] do
+    total := total + 400000 + ((k * 7919 + seed * 104729) % 30000).toUInt64
+  return total
+
+/-- Where the manifest's epoch schedule is (slots an epoch, the leader schedule's offset, warm-up, the first
+normal epoch and slot), found as `Snapshot.parse` finds it; `Wire.bad` if not. -/
+def scheduleAt (b : ByteArray) : Nat := Id.run do
+  if b.size < 64 then
+    return Wire.bad
+  let mut o := 8
+  o := if Wire.u8 b o == 1 then o + 33 else o + 1
+  o := Wire.adv b (Wire.skipVec b o 56) 8
+  o := Wire.skipVec b o 16
+  if !(Wire.ok o) || o + 72 > b.size then
+    return Wire.bad
+  o := Wire.skipVec b (o + 72) 16
+  if !(Wire.ok o) || o + 41 > b.size then
+    return Wire.bad
+  o := o + 40
+  o := if Wire.u8 b o == 1 then o + 9 else o + 1
+  if o + 330 > b.size then
+    return Wire.bad
+  return o + 104 + 16 + 33 + 8 + 66
+
+/-- A stake account's data (200 bytes): delegated to `voter`, `stake` of it, active from `activation` to
+`deactivation`, its credits `credits`, staker and withdrawer `owner`. -/
+def stakeData (owner voter : ByteArray) (rentReserve stake activation deactivation credits : UInt64) : ByteArray := Id.run do
+  let mut b := Wire.putU64 (Wire.putU32 (ByteArray.emptyWithCapacity 200) 2) rentReserve
+  b := (b ++ owner) ++ owner
+  -- (no lockup)
+  b := Sbpf.zeros b 48
+  b := Wire.putU64 (Wire.putU64 (Wire.putU64 (b ++ voter) stake) activation) deactivation
+  -- (the old warm-up rate, 0.25, then the credits, and no flags)
+  b := Wire.putU64 (Wire.putU64 b 0x3FD0000000000000) credits
+  return Sbpf.zeros b (200 - b.size)
+
+/-- `ledger stakes STATE VALIDATORS STAKES [SLOTS_PER_EPOCH [SPREAD]]`. -/
+def addStakes (stateDir : String) (count stakeCount : Nat) (slotsPerEpoch : UInt64) (spread : Nat) : IO Unit := do
+  let state ← Sys.readFile s!"{stateDir}/state.json" 65536
+  let shardCount := (RunBlock.number (RunBlock.jsonField state "shards" 0)).toNat
+  let seed := Wire.u64 (Hex.decode (RunBlock.jsonField state "seed" 0)) 0
+  let mfd ← Sys.openFile s!"{stateDir}/manifest.bin" 0
+  let old ← Sys.readAt mfd 0 (← Sys.fileSize mfd).toNat
+  Sys.close mfd
+  let manifest := Snapshot.parse old
+  if manifest.error != "" || shardCount == 0 || count == 0 then
+    IO.println s!"{stateDir}: {manifest.error} (or no shards, or no validators asked for)"
+    return
+  let slot := manifest.slot
+  let epoch := manifest.epoch
+  let schedule := scheduleOf manifest
+  if epoch >= manifest.firstNormalEpoch || !manifest.warmup then
+    IO.println s!"{stateDir}: epoch {epoch} is not a warm-up epoch (the first normal one is {manifest.firstNormalEpoch}): the schedule cannot be changed so"
+    return
+  let turnAt := schedule.firstSlot (epoch + 1)
+  let voteLamports : UInt64 := 10000000000
+  let rentReserve : UInt64 := 2282880
+  -- the validators
+  let mut votes : Array ByteArray := Array.emptyWithCapacity count
+  let mut voteDatas : Array ByteArray := Array.emptyWithCapacity count
+  let mut before : Array UInt64 := Array.emptyWithCapacity count
+  for k in [0:count] do
+    let vote := keyOf s!"stake-vote {k}"
+    let node := keyOf s!"stake-node {k}"
+    -- (about 200 SOL earned by each validator's stakers in the epoch, as mainnet's do)
+    let earned : UInt64 := 150000000000 + ((k * 7919) % 100).toUInt64 * 1000000000
+    votes := votes.push vote
+    voteDatas := voteDatas.push (voteDataAt vote node k slot epoch earned)
+    before := before.push (creditsBefore k epoch)
+  -- the stake accounts, each filed in its shard, and as the bank's delegations list them
+  let mut perShard : Array ByteArray := Array.replicate shardCount ByteArray.empty
+  let mut delegations := ByteArray.emptyWithCapacity (96 * stakeCount)
+  let mut staked : Array UInt64 := Array.replicate count 0
+  let owner := keyOf "stake owner"
+  let mut kinds : Array Nat := Array.replicate 5 0
+  for k in [0:stakeCount] do
+    let key := keyOf s!"stake {k}"
+    -- (spread unevenly: a few validators hold many more than the others)
+    let v := if k % 3 == 0 then (k / 3) % (min count 40) else (k * 7919 + k / count) % count
+    let stake : UInt64 := 1000000000 * (1 + ((k * 31) % 1000).toUInt64)
+    let kind := k % 100
+    let (activation, deactivation, which) : UInt64 × UInt64 × Nat :=
+      if kind == 0 then (epoch, 0xFFFFFFFFFFFFFFFF, 1)
+      else if kind == 1 then (0xFFFFFFFFFFFFFFFF, epoch, 2)
+      else if kind < 12 then (0xFFFFFFFFFFFFFFFF, if epoch > 1 then 1 else 0, 3)
+      else if kind < 15 && epoch >= 1 then (epoch - 1, 0xFFFFFFFFFFFFFFFF, 4)
+      else (0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0)
+    kinds := kinds.set! which (kinds[which]! + 1)
+    let voter := votes[v]!
+    let data := stakeData owner voter rentReserve stake activation deactivation before[v]!
+    let lamports := stake + rentReserve + 1000000
+    if which == 0 || which == 2 then
+      staked := staked.set! v (staked[v]! + stake)
+    -- (the delegation as the bank's stakes keep it: the voter, the stake, the epochs, the old rate)
+    delegations := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 ((delegations ++ key) ++ voter) stake) activation) deactivation) 0x3FD0000000000000
+    let id := Accounts.shardOf key 0 shardCount
+    let held := perShard[id]!
+    perShard := perShard.set! id ByteArray.empty
+    perShard := perShard.set! id (Wire.putU64 ((held ++ key) ++ data) lamports)
+  -- (with SPREAD: listed in a scattered order, the `j`th the one `j` times a prime past them all, wrapped around)
+  if spread != 0 then
+    let mut scattered := ByteArray.emptyWithCapacity (96 * stakeCount)
+    for j in [0:stakeCount] do
+      let k := (j * 2147483647) % stakeCount
+      scattered := delegations.copySlice (96 * k) scattered scattered.size 96
+    delegations := scattered
+  -- (and a record of SPREAD bytes, of an address of its own, that no index points to)
+  let mut fill := keyOf "filler" ++ keyOf "filler owner"
+  for _ in [0:spread] do
+    fill := fill.push 0x5A
+  let filler := Accounts.record fill 0 32 1 Accounts.noRent slot false 64 spread
+  -- the validators, filed in their shards too, and as an epoch's stakes record them
+  let mut entries := ByteArray.emptyWithCapacity (count * 3900)
+  let mut added : UInt64 := 0
+  let mut voteShard : Array (Array Nat) := Array.replicate shardCount (Array.emptyWithCapacity 0)
+  for v in [0:count] do
+    let vote := votes[v]!
+    let data := voteDatas[v]!
+    let stake := staked[v]!
+    added := added + stake
+    entries := Wire.putU64 (Wire.putU64 (Wire.putU64 (entries ++ vote) stake) voteLamports) data.size.toUInt64 ++ data
+    entries := Wire.putU64 ((entries ++ Bank.voteProgram).push 0) 0xFFFFFFFFFFFFFFFF
+    let at_ := Accounts.shardOf vote 0 shardCount
+    voteShard := voteShard.set! at_ ((voteShard[at_]!).push v)
+  for id in [0:shardCount] do
+    let mut shard ← Accounts.Shard.openUpdate stateDir id seed
+    let mut pending := ByteArray.emptyWithCapacity 67108864
+    let mut filed := 0
+    -- (the stake accounts as they were put by shard, 240 bytes each: the address, the data, the lamports;
+    -- then the vote accounts)
+    let mine := perShard[id]!
+    let stakesHere := mine.size / 240
+    let votesHere := voteShard[id]!
+    for j in [0:stakesHere + votesHere.size] do
+      let (buf, lamports) := if j < stakesHere then
+          (((mine.extract (240 * j) (240 * j + 32)) ++ Bank.stakeProgram) ++ mine.extract (240 * j + 32) (240 * j + 232), Wire.u64 mine (240 * j + 232))
+        else
+          let v := votesHere[j - stakesHere]!
+          ((votes[v]! ++ Bank.voteProgram) ++ voteDatas[v]!, voteLamports)
+      let key := buf.extract 0 32
+      let (entry, loc) ← shard.locate pending buf 0
+      if entry == 0 || loc != Accounts.none_ then
+        IO.println s!"{stateDir}: shard {id} cannot take {Base58.encode key}"
+        return
+      let r := Accounts.record buf 0 32 lamports Accounts.noRent slot false 64 (buf.size - 64)
+      shard ← shard.point entry true (Accounts.Shard.keyOf r 0) (shard.flushed + pending.size.toUInt64)
+      pending := pending ++ r
+      if spread != 0 && j < stakesHere then
+        pending := pending ++ filler
+      filed := filed + 1
+      if pending.size > 60000000 then
+        shard ← shard.flush pending
+        pending := ByteArray.emptyWithCapacity 67108864
+    let fresh := s!"{stateDir}/index-{if id < 10 then "0" else ""}{id}.new"
+    shard ← shard.closeTo pending fresh
+    let moved ← if shard.failed then pure false else Sys.rename fresh (Accounts.Shard.path stateDir "index" id)
+    if !moved then
+      IO.println s!"{stateDir}: shard {id} could not be written"
+      return
+    IO.println s!"shard {id}: {filed} accounts filed"
+  -- the manifest: the schedule, the bank's delegations, each epoch's stakes
+  let at_ := scheduleAt old
+  if !(Wire.ok at_) || at_ + 81 > old.size then
+    IO.println s!"{stateDir}/manifest.bin: its epoch schedule could not be found"
+    return
+  let mut b := Sbpf.storeAt (Sbpf.storeAt (Sbpf.storeAt old at_ 8 slotsPerEpoch) (at_ + 17) 8 (epoch + 1)) (at_ + 25) 8 turnAt
+  let (afterVotes, _, _) := Snapshot.voteAccounts b (at_ + 81) false
+  if !(Wire.ok afterVotes) || afterVotes + 8 > b.size then
+    IO.println s!"{stateDir}/manifest.bin: the bank's stakes could not be found"
+    return
+  let n := (Wire.u64 b afterVotes).toNat
+  let listEnd := afterVotes + 8 + 96 * n
+  b := (Wire.putU64 (b.extract 0 afterVotes) (n + stakeCount).toUInt64 ++ b.extract (afterVotes + 8) listEnd) ++ delegations ++ b.extract listEnd b.size
+  match withVoters b entries count added with
+  | none => IO.println s!"{stateDir}/manifest.bin: its epoch stakes could not be found"
+  | some b2 =>
+    let check := Snapshot.parse b2
+    if check.error != "" then
+      IO.println s!"the new manifest does not parse: {check.error}"
+      return
+    if !(← Sys.writeFileMode s!"{stateDir}/manifest.bin" b2 0x1a4) then
+      IO.println s!"cannot write {stateDir}/manifest.bin"
+      return
+    for e in check.epochStakes do
+      IO.println s!"epoch {e.epoch}: {e.voters.size} validators, {e.total} staked"
+    IO.println s!"{check.stakeKeys.size / 32} delegations in the bank's stakes; {stakeCount} stake accounts added: {kinds[0]!} active, {kinds[1]!} activating, {kinds[2]!} deactivating, {kinds[3]!} deactivated, {kinds[4]!} activated in the epoch before"
+    IO.println s!"slot {slot}, epoch {check.epoch}; the schedule now: {check.slotsPerEpoch} slots an epoch from epoch {check.firstNormalEpoch} at slot {check.firstNormalSlot} (warm-up {check.warmup}); the turn at slot {turnAt}, {turnAt - slot} slots after the store's"
+
 def main : IO Unit := do
   let args ← RunProgram.args
   if args.size == 4 && RunProgram.part args 1 == "voters" then
     addVoters (RunProgram.part args 2) (RunBlock.number (RunProgram.part args 3)).toNat
     return
+  if (args.size >= 5 && args.size <= 7) && RunProgram.part args 1 == "stakes" then
+    addStakes (RunProgram.part args 2) (RunBlock.number (RunProgram.part args 3)).toNat (RunBlock.number (RunProgram.part args 4)).toNat
+      (if args.size >= 6 then RunBlock.number (RunProgram.part args 5) else 8192)
+      (if args.size == 7 then (RunBlock.number (RunProgram.part args 6)).toNat else 0)
+    return
   if args.size < 3 then
-    IO.println "ledger STATE OUT [BLOCKS [TRANSACTIONS [VOTES]]]  or  ledger voters STATE COUNT"
+    IO.println "ledger STATE OUT [BLOCKS [TRANSACTIONS [VOTES]]]  or  ledger voters STATE COUNT  or  ledger stakes STATE VALIDATORS STAKES [SLOTS_PER_EPOCH [SPREAD]]"
     return
   let stateDir := RunProgram.part args 1
   let out := RunProgram.part args 2
@@ -312,7 +563,7 @@ def main : IO Unit := do
   -- (the changes go to a log of their own, in OUT)
   Sys.mkdir s!"{out}/log"
   let log ← Accounts.Shard.create s!"{out}/log" 0 seed
-  let mut world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  let mut world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let featureSlots := Features.slots (← featureAccounts world) manifest.slot
   let regimes ← slotRegimes SlotTime.legacy world manifest
   manifest := { manifest with regimes := regimes }
@@ -324,7 +575,7 @@ def main : IO Unit := do
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, ByteArray.empty,
     Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, manifest.lamportsPerSignature,
     manifest.signatureCount⟩
-  let o : Options := ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy⟩
+  let o : Options := ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, Parallel.programCacheDefault⟩
   -- ---- who pays: the richest identity, then the payers it funds
   let voters := (stakesOf manifest (epochOf manifest manifest.slot)).voters
   let mut source := ByteArray.empty
