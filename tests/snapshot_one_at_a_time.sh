@@ -24,6 +24,21 @@ bad() { echo "FAIL  $1"; fail=$((fail + 1)); }
 field() { grep -oE "\"$2\": \"?[0-9A-Za-z]+" "$1/state.json" | sed -E 's/.*: "?//'; }
 s=$W/store
 
+# An ordinary file cannot be opened as a store directory (ENOTDIR).
+: > "$W/not-a-directory"
+$B snapshot --incremental-file "$I736" --accounts "$W/not-a-directory" --nodes 127.0.0.1:9 > "$W/open.txt" 2>&1
+code=$?
+if [ "$code" -ne 0 ] && grep -Fq "cannot open $W/not-a-directory to lock the store (errno 20)" "$W/open.txt"; then
+  ok "a failed directory open is reported before reading the store"
+else
+  bad "continued past a failed store-directory open (exit $code)"
+  tail -2 "$W/open.txt"
+fi
+$B snapshot --incremental-file "$I736" --accounts "$W/missing" --nodes 127.0.0.1:9 > "$W/missing.txt" 2>&1
+code=$?
+[ "$code" -ne 0 ] && grep -Fq "$W/missing holds no store" "$W/missing.txt" &&
+  ok "a missing directory still reports the missing full store" || bad "missing-directory diagnostic changed"
+
 $B snapshot --file $FULL --accounts $s --workers 4 --nodes 127.0.0.1:9 > $W/load.txt 2>&1 &&
   ok "full snapshot of slot 520" || { bad "full snapshot of slot 520"; tail -3 $W/load.txt; }
 mv $s/manifest.bin $W/manifest-520.bin
