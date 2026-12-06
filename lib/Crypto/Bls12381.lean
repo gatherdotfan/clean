@@ -79,172 +79,19 @@ def subRaw (a b : Fp) : Fp :=
   let w4 := Fast.bit (a4 < b4) ||| Fast.bit (e4 < w3)
   #v[a0 - b0, e1 - w0, e2 - w1, e3 - w2, e4 - w3, a5 - b5 - w4]
 
-/-- The six words `r`, less p if they are at least p (`r` below 2p, where it is used). -/
-@[inline] def reduceOnce (r0 r1 r2 r3 r4 r5 : UInt64) : Fp :=
-  let w0 := Fast.bit (r0 < 0xb9feffffffffaaab)
-  let e1 := r1 - 0x1eabfffeb153ffff
-  let w1 := Fast.bit (r1 < 0x1eabfffeb153ffff) ||| Fast.bit (e1 < w0)
-  let e2 := r2 - 0x6730d2a0f6b0f624
-  let w2 := Fast.bit (r2 < 0x6730d2a0f6b0f624) ||| Fast.bit (e2 < w1)
-  let e3 := r3 - 0x64774b84f38512bf
-  let w3 := Fast.bit (r3 < 0x64774b84f38512bf) ||| Fast.bit (e3 < w2)
-  let e4 := r4 - 0x4b1ba7b6434bacd7
-  let w4 := Fast.bit (r4 < 0x4b1ba7b6434bacd7) ||| Fast.bit (e4 < w3)
-  let e5 := r5 - 0x1a0111ea397fe69a
-  let w5 := Fast.bit (r5 < 0x1a0111ea397fe69a) ||| Fast.bit (e5 < w4)
-  -- (no borrow out of the top word: `r` is at least p)
-  if w5 == 0 then #v[r0 - 0xb9feffffffffaaab, e1 - w0, e2 - w1, e3 - w2, e4 - w3, e5 - w4]
-  else #v[r0, r1, r2, r3, r4, r5]
-
-def fadd (a b : Fp) : Fp :=
-  -- (p has three bits to spare in its top word: the sum cannot overflow)
-  let a0 := a[0]'(by omega)
-  let a1 := a[1]'(by omega)
-  let a2 := a[2]'(by omega)
-  let a3 := a[3]'(by omega)
-  let a4 := a[4]'(by omega)
-  let a5 := a[5]'(by omega)
-  let s0 := a0 + b[0]'(by omega)
-  let c0 := Fast.bit (s0 < a0)
-  let t1 := a1 + b[1]'(by omega)
-  let s1 := t1 + c0
-  let c1 := Fast.bit (t1 < a1) ||| Fast.bit (s1 < t1)
-  let t2 := a2 + b[2]'(by omega)
-  let s2 := t2 + c1
-  let c2 := Fast.bit (t2 < a2) ||| Fast.bit (s2 < t2)
-  let t3 := a3 + b[3]'(by omega)
-  let s3 := t3 + c2
-  let c3 := Fast.bit (t3 < a3) ||| Fast.bit (s3 < t3)
-  let t4 := a4 + b[4]'(by omega)
-  let s4 := t4 + c3
-  let c4 := Fast.bit (t4 < a4) ||| Fast.bit (s4 < t4)
-  reduceOnce s0 s1 s2 s3 s4 (a5 + b[5]'(by omega) + c4)
+/-- `a + b`, less p if that is at least p. (p has three bits to spare in its top word: the sum of two
+numbers below p does not overflow.) -/
+@[inline] def fadd (a b : Fp) : Fp := Fast.addMod6 a b p
 
 /-- `a − b`, plus p if that goes below zero. -/
-def fsub (a b : Fp) : Fp :=
-  let a0 := a[0]'(by omega)
-  let a1 := a[1]'(by omega)
-  let a2 := a[2]'(by omega)
-  let a3 := a[3]'(by omega)
-  let a4 := a[4]'(by omega)
-  let a5 := a[5]'(by omega)
-  let b0 := b[0]'(by omega)
-  let b1 := b[1]'(by omega)
-  let b2 := b[2]'(by omega)
-  let b3 := b[3]'(by omega)
-  let b4 := b[4]'(by omega)
-  let b5 := b[5]'(by omega)
-  let w0 := Fast.bit (a0 < b0)
-  let e1 := a1 - b1
-  let w1 := Fast.bit (a1 < b1) ||| Fast.bit (e1 < w0)
-  let e2 := a2 - b2
-  let w2 := Fast.bit (a2 < b2) ||| Fast.bit (e2 < w1)
-  let e3 := a3 - b3
-  let w3 := Fast.bit (a3 < b3) ||| Fast.bit (e3 < w2)
-  let e4 := a4 - b4
-  let w4 := Fast.bit (a4 < b4) ||| Fast.bit (e4 < w3)
-  let e5 := a5 - b5
-  let w5 := Fast.bit (a5 < b5) ||| Fast.bit (e5 < w4)
-  let d0 := a0 - b0
-  let d1 := e1 - w0
-  let d2 := e2 - w1
-  let d3 := e3 - w2
-  let d4 := e4 - w3
-  let d5 := e5 - w4
-  if w5 == 0 then #v[d0, d1, d2, d3, d4, d5]
-  else
-    -- (a borrow out of the top word: p added back, the carry out of the top dropped)
-    let s0 := d0 + 0xb9feffffffffaaab
-    let c0 := Fast.bit (s0 < d0)
-    let t1 := d1 + 0x1eabfffeb153ffff
-    let s1 := t1 + c0
-    let c1 := Fast.bit (t1 < d1) ||| Fast.bit (s1 < t1)
-    let t2 := d2 + 0x6730d2a0f6b0f624
-    let s2 := t2 + c1
-    let c2 := Fast.bit (t2 < d2) ||| Fast.bit (s2 < t2)
-    let t3 := d3 + 0x64774b84f38512bf
-    let s3 := t3 + c2
-    let c3 := Fast.bit (t3 < d3) ||| Fast.bit (s3 < t3)
-    let t4 := d4 + 0x4b1ba7b6434bacd7
-    let s4 := t4 + c3
-    let c4 := Fast.bit (t4 < d4) ||| Fast.bit (s4 < t4)
-    #v[s0, s1, s2, s3, s4, d5 + 0x1a0111ea397fe69a + c4]
+@[inline] def fsub (a b : Fp) : Fp := Fast.subMod6 a b p
 
 def fneg (a : Fp) : Fp := if isZero a then zero else subRaw p a
 
-/-- The Montgomery product: `x × y / 2³⁸⁴` modulo p. One round per word of `y`; a carry out of an
-addition is seen by the sum being smaller than what was added. -/
-def fmul (x y : Fp) : Fp := Id.run do
-  let x0 := x[0]'(by omega)
-  let x1 := x[1]'(by omega)
-  let x2 := x[2]'(by omega)
-  let x3 := x[3]'(by omega)
-  let x4 := x[4]'(by omega)
-  let x5 := x[5]'(by omega)
-  let mut t0 : UInt64 := 0
-  let mut t1 : UInt64 := 0
-  let mut t2 : UInt64 := 0
-  let mut t3 : UInt64 := 0
-  let mut t4 : UInt64 := 0
-  let mut t5 : UInt64 := 0
-  for h : i in [0:6] do
-    have : i < 6 := h.upper
-    let b := y[i]
-    -- add `x` times this word of `y`
-    let l0 := x0 * b
-    let s0 := t0 + l0
-    let c0 := Fast.mulHi x0 b + Fast.bit (s0 < l0)
-    let l1 := x1 * b
-    let u1 := t1 + l1
-    let s1 := u1 + c0
-    let c1 := Fast.mulHi x1 b + Fast.bit (u1 < l1) + Fast.bit (s1 < c0)
-    let l2 := x2 * b
-    let u2 := t2 + l2
-    let s2 := u2 + c1
-    let c2 := Fast.mulHi x2 b + Fast.bit (u2 < l2) + Fast.bit (s2 < c1)
-    let l3 := x3 * b
-    let u3 := t3 + l3
-    let s3 := u3 + c2
-    let c3 := Fast.mulHi x3 b + Fast.bit (u3 < l3) + Fast.bit (s3 < c2)
-    let l4 := x4 * b
-    let u4 := t4 + l4
-    let s4 := u4 + c3
-    let c4 := Fast.mulHi x4 b + Fast.bit (u4 < l4) + Fast.bit (s4 < c3)
-    let l5 := x5 * b
-    let u5 := t5 + l5
-    let s5 := u5 + c4
-    let c5 := Fast.mulHi x5 b + Fast.bit (u5 < l5) + Fast.bit (s5 < c4)
-    -- add the multiple of p that makes the lowest word zero, and drop that word
-    let q := s0 * 0x89f3fffcfffcfffd
-    let m0 := q * 0xb9feffffffffaaab
-    let d0 := Fast.mulHi q 0xb9feffffffffaaab + Fast.bit (s0 + m0 < m0)
-    let m1 := q * 0x1eabfffeb153ffff
-    let v1 := s1 + m1
-    let r1 := v1 + d0
-    let d1 := Fast.mulHi q 0x1eabfffeb153ffff + Fast.bit (v1 < m1) + Fast.bit (r1 < d0)
-    let m2 := q * 0x6730d2a0f6b0f624
-    let v2 := s2 + m2
-    let r2 := v2 + d1
-    let d2 := Fast.mulHi q 0x6730d2a0f6b0f624 + Fast.bit (v2 < m2) + Fast.bit (r2 < d1)
-    let m3 := q * 0x64774b84f38512bf
-    let v3 := s3 + m3
-    let r3 := v3 + d2
-    let d3 := Fast.mulHi q 0x64774b84f38512bf + Fast.bit (v3 < m3) + Fast.bit (r3 < d2)
-    let m4 := q * 0x4b1ba7b6434bacd7
-    let v4 := s4 + m4
-    let r4 := v4 + d3
-    let d4 := Fast.mulHi q 0x4b1ba7b6434bacd7 + Fast.bit (v4 < m4) + Fast.bit (r4 < d3)
-    let m5 := q * 0x1a0111ea397fe69a
-    let v5 := s5 + m5
-    let r5 := v5 + d4
-    let d5 := Fast.mulHi q 0x1a0111ea397fe69a + Fast.bit (v5 < m5) + Fast.bit (r5 < d4)
-    t0 := r1
-    t1 := r2
-    t2 := r3
-    t3 := r4
-    t4 := r5
-    t5 := c5 + d5
-  return reduceOnce t0 t1 t2 t3 t4 t5
+/-- The Montgomery product: `x × y / 2³⁸⁴` modulo p, by `Fast.mulMont6` (one round per word of `y`), whose
+machine code needs `Fast.adx`; 0x89f3fffcfffcfffd is −p⁻¹ modulo 2⁶⁴. -/
+@[inline] def fmul (x y : Fp) : Fp :=
+  if Fast.adx then Fast.mulMont6 x y p 0x89f3fffcfffcfffd else Fast.Ref.mulMont6 x y p 0x89f3fffcfffcfffd
 
 /-- A number below p, into Montgomery form and back. -/
 def enter (a : Fp) : Fp :=
