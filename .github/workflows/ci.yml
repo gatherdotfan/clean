@@ -67,6 +67,8 @@ jobs:
         run: tests/programs_report.sh
       - name: replay with workers says how they spent each interval, in a line that agrees with the phases line
         run: tests/replay_workers.sh
+      - name: replay with --lattice-deltas has the bank hashes of replay without, the check finding no difference
+        run: tests/lattice_deltas.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
       - name: an update that cannot start its processes leaves the store as it was
