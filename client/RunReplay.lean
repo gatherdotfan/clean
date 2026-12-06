@@ -406,9 +406,14 @@ def World.save (w : World) (slot : UInt64) : IO World := do
             overlay ← overlay.flush pending
             pending := ByteArray.emptyWithCapacity 4300000
     overlay ← overlay.flush pending
+    -- (a log not written as it should be, or whose index could not grow, does not hold what was held: letting go of
+    -- `held` then would have later blocks read older accounts, from the store or the cache, so the run stops)
+    if overlay.failed then
+      fail s!"cannot save the state: the log of changes could not be written ({overlay.flushed} bytes long, {overlay.used} accounts in its index)"
     let overlays := overlays0.set 0 overlay (by omega)
-    -- (the cache, which holds what the store holds, takes what the store now has of the accounts held)
-    let cache ← if overlay.failed || !cache0.on then pure cache0 else
+    -- (the cache, which holds what the store holds, takes what the store now has of the accounts held; and is
+    -- turned off, were the save not to stop above, rather than hold what the store may not)
+    let cache ← if overlay.failed then pure AccountCache.off else if !cache0.on then pure cache0 else
       remember ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩ cache0 held
     -- (what was held stays held, now as the log has it, while there is room)
     let next := if held.accounts.size < 1000000 && held.bytes < 2000000000 then

@@ -16,8 +16,11 @@ accounts and change them (closing some, making others where there were none), ar
 blocks what they changed is saved, and every other save the accounts held are let go (as a save does once there
 are many), so that later blocks find them in the cache or the store. Every account read must be the same in the
 three worlds (a digest of all of them is compared), what each says an account adds to the lattice hash must be its
-own or not known, and the three logs of changes the saves wrote must be the same bytes. Last, a cache that does
-not hold what the store does is caught by the check, which stops the run.
+own or not known, and the three logs of changes the saves wrote must be the same bytes.
+
+Last, two ways a run must stop rather than read an account older than it is: a save whose log of changes cannot be
+written (the cache then holds an account the store was to change), and a cache that does not hold what the store
+does, caught by the check.
 (Runs as machine code only: it uses files and system calls.) -/
 
 open RunReplay
@@ -218,6 +221,32 @@ def main : IO Unit := do
   IO.println s!"accounts read: {if smallDigest == offDigest && bigDigest == offDigest then "the same with every cache" else "DIFFERENT"}; from the cache, each checked against the store: {← smallW.cache.counter AccountCache.cHits} with the small one, {← bigW.cache.counter AccountCache.cHits} with the large one, of {← bigW.cache.counter AccountCache.cLookups} not held"
   IO.println s!"lattice hashes: {if offWrong + smallWrong + bigWrong == 0 then "every one known is right" else s!"{offWrong + smallWrong + bigWrong} WRONG"}; {if bigKnown > offKnown then "the large cache knew more of them than none" else "THE CACHE KNEW NO MORE"}"
   IO.println s!"logs of changes: {if offLog.size > 0 && smallLog == offLog && bigLog == offLog then "the same bytes" else "DIFFERENT"}"
+  -- a save whose log cannot be written: it stops, rather than let go of what it held and read the cache's older account
+  let stale ← Sys.fork
+  if stale == 0 then
+    let k := if h : 7 < keys.size then keys[7]'h else ByteArray.empty
+    let mut w ← world snap s!"{snap}-stale" (← AccountCache.create 1073741824 false)
+    let (w1, was) ← read w k
+    w := w1.settle w1.top
+    w := { w with top := Held.empty 1024 }
+    w ← w.save 20
+    w := { w with held := Held.empty 1024 }
+    -- (the log's file, from here on, only to be read: no write to it can succeed)
+    let ro ← Sys.openFile (Accounts.Shard.path s!"{snap}-stale" "accounts" 0) 0
+    let log := w.overlays[0]!
+    w := { w with overlays := #[{ log with fd := ro }] }
+    let now := accountOf k (was.lamports + 1)
+    w := w.keep now true
+    w := w.settle w.top
+    w := { w with top := Held.empty 1024 }
+    w ← w.save 21
+    w := { w with held := Held.empty 1024 }
+    let a ← w.stored k
+    IO.println s!"a log of changes not written: NOT STOPPED (read {a.lamports} lamports, changed to {now.lamports})"
+    Sys.exit 0
+  let (_, staleStatus) ← Sys.waitChild
+  if staleStatus != 0 then
+    IO.println s!"a log of changes not written: the save stopped, the run with it"
   -- the check: a cache holding what the store does not
   let pid ← Sys.fork
   if pid == 0 then

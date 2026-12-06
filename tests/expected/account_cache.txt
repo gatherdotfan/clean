@@ -4,4 +4,5 @@ no cache: 0 cached; a small one: within its bound; a large one: many cached
 accounts read: the same with every cache; from the cache, each checked against the store: 150 with the small one, 5366 with the large one, of 5766 not held
 lattice hashes: every one known is right; the large cache knew more of them than none
 logs of changes: the same bytes
+a log of changes not written: the save stopped, the run with it
 a cache that differs from the store: caught, the run stopped
