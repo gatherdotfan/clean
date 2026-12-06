@@ -62,9 +62,13 @@ structure Slot where
   deriving Inhabited
 
 -- The shared table of verified blocks: 256 entries of 256 bytes, indexed by slot.
---   +0 slot (written last)   +8 linked (0 or 1)   +16 parent slot   +24 hash count of the first entry
+--   +0 slot (written last)   +8 generation + link result (0 pending, 1 holds, 2 differs)   +16 parent slot   +24 hash count of the first entry
 --   +32 blockhash   +64 last Merkle root   +96 root named by the first set   +128 first entry's hash
 --   +160 what the first entry's transactions mix in   +192 whether they mix anything in
+
+/-- The row index already identifies the low eight slot bits. Keep the others in the
+same atomic word as the link result so a check can claim only its own slot. -/
+def linkGeneration (slot : UInt64) : UInt64 := slot - slot % 256
 
 /-- Records a verified block: what its child needs to link to it, and what it needs to link to its parent. -/
 def remember (base : UInt64) (r : Block.Report) (lastRoot : ByteArray) : IO Unit := do
@@ -72,7 +76,7 @@ def remember (base : UInt64) (r : Block.Report) (lastRoot : ByteArray) : IO Unit
   let mixin := if r.firstMixin.size == 32 then r.firstMixin else r.blockhash
   let body := r.blockhash ++ lastRoot ++ r.firstChained ++ r.firstHash ++ mixin
   Mem.store64 at_ 0
-  Mem.store64 (at_ + 8) 0
+  Mem.store64 (at_ + 8) (linkGeneration r.slot)
   Mem.store64 (at_ + 16) r.parentSlot
   Mem.store64 (at_ + 24) r.firstCount
   Mem.copy (at_ + 32) (Unsafe.addr body + 24) 160
@@ -85,7 +89,8 @@ if the block does not follow that parent, 0 if there was nothing to do.
 Safe to call from several tiles at once: only one of them counts the link. -/
 def link (base slot : UInt64) : IO UInt64 := do
   let at_ := base + (slot % 256) * 256
-  if slot == 0 || (← Mem.load64 at_) != slot || (← Mem.load64 (at_ + 8)) != 0 then
+  let pending := linkGeneration slot
+  if slot == 0 || (← Mem.load64 at_) != slot || (← Mem.load64 (at_ + 8)) != pending then
     return 0
   let parent ← Mem.load64 (at_ + 16)
   let from_ := base + (parent % 256) * 256
@@ -102,9 +107,10 @@ def link (base slot : UInt64) : IO UInt64 := do
     return 0
   let mixin := if mixes == 1 then both.extract 128 160 else ByteArray.empty
   let ok := Block.follows (both.extract 160 192) (both.extract 192 224) (both.extract 64 96) count mixin (both.extract 96 128)
-  if (← Mem.cas64 (at_ + 8) 0 (if ok then 1 else 2)) != 0 then
+  let outcome : UInt64 := if ok then 1 else 2
+  if (← Mem.cas64 (at_ + 8) pending (pending + outcome)) != pending then
     return 0
-  return if ok then 1 else 2
+  return outcome
 
 /-- Whether the shred filed at `k` is here. -/
 def arrived (shreds : Array ByteArray) (k : Nat) : Bool := if h : k < shreds.size then shreds[k].size != 0 else false
