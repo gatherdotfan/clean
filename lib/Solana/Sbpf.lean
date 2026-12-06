@@ -262,7 +262,11 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
   if depth > maxInstructionDepth + (if Features.has m.features Features.cpiNesting8 then 4 else 0) then
     return st0.stop callDepthExceeded "programs called one another more levels deep than allowed"
   let frame := st0.trace.size
-  let st0 := { st0 with trace := st0.trace.push ⟨depth, programId, metas, data, 0⟩ }
+  -- Each instruction starts with no return data, whether the transaction runs it or a program calls it:
+  -- Agave makes it the program's address and no bytes before the program runs
+  -- (`process_executable_chain`, program-runtime/src/invoke_context.rs:644-645 in 4.4.1). What a called
+  -- program leaves stays for its caller to read.
+  let st0 := { st0 with trace := st0.trace.push ⟨depth, programId, metas, data, 0⟩, returnData := programId }
   if programId == systemProgram || programId == computeBudgetProgram || programId == loaderId || programId == loaderV1
       || programId == loaderV2 || programId == voteProgram || programId == zkProofProgram
       || (programId == Features.zkTokenProgram && Features.has m.features Features.zkToken) then

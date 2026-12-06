@@ -59,7 +59,8 @@ def usage : String :=
   "                      snapshot it is built on (incremental-snapshot-<base>-<slot>-<hash>.tar.zst;\n" ++
   "                      a URL of only http://HOST:PORT asks the validator for its newest). The store\n" ++
   "                      becomes that of the incremental's slot, verified as a full load is; if anything\n" ++
-  "                      does not check out it is put back as it was\n" ++
+  "                      does not check out it is put back as it was (exit status 1). One that fails\n" ++
+  "                      and cannot be put back leaves DIR with no store, and exits with status 2\n" ++
   "  account ADDRESS     look an account up in a store\n"
 
 def fail (message : String) : IO Unit := do
@@ -739,26 +740,72 @@ def manifestWrong (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) 
   return ""
 
 /-- An update that fails puts the store back: each log cut back to its old length (the old index points into no
-more of it), the new files dropped, and state.json as it was. -/
+more of it), the new files dropped, and state.json as it was. A log that cannot be opened or cut back is not
+as it was, nor then is the store: state.json is not written back, and the store is no store. Exits with
+status 2 when the store is not back as it was, so that whoever ran the update knows the directory holds no store. -/
 def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : IO Unit := do
+  let mut lost := ""
   for h : id in [0:logLengths.size] do
     let fd ← Sys.openFile (Accounts.Shard.path dir "accounts" id) 2
-    if !(Sys.isErr fd) then
-      Sys.truncate fd (logLengths[id]'h.upper)
+    if Sys.isErr fd then
+      lost := if lost == "" then toString id else s!"{lost}, {id}"
+    else
+      if !(← Sys.cutTo fd (logLengths[id]'h.upper)) then
+        lost := if lost == "" then toString id else s!"{lost}, {id}"
       Sys.close fd
     Sys.unlink (newIndex dir id)
   Sys.unlink s!"{dir}/manifest.new"
   Sys.unlink s!"{dir}/status_cache.new"
-  if (← Sys.writeFileAtomic s!"{dir}/state.json" existing) then
+  if lost != "" then
+    IO.println s!"store        {dir}: cannot cut the log of shard {lost} back: load the full snapshot again"
+    Sys.exit 2
+  else if (← Sys.writeFileAtomic s!"{dir}/state.json" existing) then
     IO.println s!"store        {dir} is back as it was"
   else
     IO.println s!"store        {dir}: cannot write state.json back: load the full snapshot again"
+    Sys.exit 2
 
-/-- Says what went wrong and stops; an update (`updating`) puts the store back first. -/
-def failLoad (updating : Bool) (dir : String) (logLengths : Array UInt64) (existing : ByteArray) (message : String) : IO Unit := do
+/-- Removes the directory `path` if it is empty. -/
+def removeDir (path : String) : IO Unit := do
+  let cpath := path.toUTF8.push 0
+  let _ ← Sys.syscall 84 (Unsafe.addr cpath + 24) 0 0 0 0 0
+  pure ()
+
+/-- Where a full load over a store puts the snapshot, beside the store, until it is known to be good. -/
+def beside (dir : String) : String := s!"{dir}/replacing"
+
+/-- Removes what a full load beside a store wrote there (`beside`), and the directory. -/
+def discard (load : String) : IO Unit := do
+  for id in [0:64] do
+    Sys.unlink (Accounts.Shard.path load "accounts" id)
+    Sys.unlink (Accounts.Shard.path load "index" id)
+  Sys.unlink s!"{load}/manifest.bin"
+  Sys.unlink s!"{load}/status_cache.bin"
+  removeDir load
+
+/-- Holds the store in `dir` for this process and the processes it starts, until they end; false if another
+holds it. Two loads or updates of one store at once would each go on from files the other is changing (an update
+from the store's state.json and the lengths of its logs), and one put back would cut the logs back to lengths
+read before the other's work. It is the directory that is held (`flock`), so nothing is left behind by a process
+that ends without letting go. With no directory there, true: there is no store in it to change, and what follows
+says so before writing there. -/
+def holdStore (dir : String) : IO Bool := do
+  -- (O_RDONLY | O_DIRECTORY)
+  let fd ← Sys.openFile dir 0x10000
+  if Sys.isErr fd then
+    return true
+  -- flock(fd, LOCK_EX | LOCK_NB); the descriptor stays open, as long as the process
+  return !(Sys.isErr (← Sys.syscall 73 fd 6 0 0 0 0))
+
+/-- Says what went wrong and stops; an update (`updating`) puts the store back first, and a full load beside a
+store (in `load`, not `dir`) removes what it wrote, leaving the store as it was. -/
+def failLoad (updating : Bool) (dir load : String) (logLengths : Array UInt64) (existing : ByteArray) (message : String) : IO Unit := do
   IO.println message
   if updating then
     putBack dir logLengths existing
+  else if load != dir then
+    discard load
+    IO.println s!"store        {dir} is as it was"
   Sys.exit 1
 
 -- ------------------------------------------------------------------ unpacker
@@ -1007,7 +1054,14 @@ def main : IO Unit := do
   if announced != "" then
     IO.println s!"announced    {announced}"
   -- ---- the store and the processes that fill it
-  let existing ← if peek then pure ByteArray.empty else Sys.readFile s!"{dir}/state.json" 65536
+  if !peek then
+    if !incremental then
+      Sys.mkdir dir
+    if !(← holdStore dir) then
+      fail s!"another leansol snapshot is loading or updating the store in {dir}: wait for it to end"
+  -- (a state.json that is there, empty or unreadable, is a store's all the same: only its absence, ENOENT, says
+  -- there is none)
+  let (markerWhy, existing) ← if peek then pure ((2 : UInt64), ByteArray.empty) else Sys.readFileOrWhy s!"{dir}/state.json" 65536
   let mut seedBytes ← IO.getRandomBytes 8
   -- updating: what the store holds, to which the changes are added
   let mut fullSlot : UInt64 := 0
@@ -1018,16 +1072,26 @@ def main : IO Unit := do
   let mut data0 : UInt64 := 0
   -- and each shard's log as it was, to go back to
   let mut logLengths : Array UInt64 := #[]
+  -- where the accounts go: into the store, or, a full load over a store, beside it until they are known to be
+  -- good (a load that does not check out leaves the store as it was)
+  let mut load := dir
   if !peek && !incremental then
-    if existing.size != 0 && !replace then
-      fail s!"{dir} already holds a store (slot {RunBlock.jsonField existing "slot" 0}); pass --replace to overwrite it"
+    if markerWhy != 2 && !replace then
+      let what := if existing.size != 0 then s!"slot {RunBlock.jsonField existing "slot" 0}" else "its state.json is empty or cannot be read"
+      fail s!"{dir} already holds a store ({what}); pass --replace to overwrite it"
     -- a run that saved its state there would go on from it over the new store: as for an update, it is moved
     -- aside first
     let (bankWhy, _) ← Sys.sizeOrWhy s!"{dir}/live/bank.bin"
     if bankWhy != 2 then
       fail s!"{dir}/live holds the saved state of a run, which is built on the store as it is: move {dir}/live aside to load another snapshot there"
     Sys.mkdir dir
-    Sys.unlink s!"{dir}/state.json"
+    if existing.size != 0 then
+      load := beside dir
+      -- (what an earlier load beside it that stopped may have left)
+      discard load
+      Sys.mkdir load
+    else
+      Sys.unlink s!"{dir}/state.json"
   if !peek && incremental then
     if existing.size == 0 then
       fail s!"{dir} holds no store: load the full snapshot of slot {namedBase} first (leansol snapshot --url ...)"
@@ -1068,8 +1132,6 @@ def main : IO Unit := do
         fail s!"cannot read shard {id} of {dir}"
       logLengths := logLengths.push length
     IO.println s!"store        {dir}: slot {storeSlot}, built on the full snapshot of slot {fullSlot}, {workers} shards"
-    -- not a store until the update is through (and put back if it fails)
-    Sys.unlink s!"{dir}/state.json"
   -- (one page more, for the unpacker)
   let page ← Sys.mmapShared (4096 * (workers.toUInt64 + 1))
   let unpacking := page + 4096 * workers.toUInt64
@@ -1096,10 +1158,10 @@ def main : IO Unit := do
           if k != w then
             Sys.close (readEnds[k]'hk.upper)
         Sys.close src.fd
-        worker dir w seed (readEnds[w]'h.upper) (page + 4096 * w.toUInt64) incremental
+        worker load w seed (readEnds[w]'h.upper) (page + 4096 * w.toUInt64) incremental
         Sys.exit 0
       if Sys.isErr pid then
-        failLoad (incremental && !peek) dir logLengths existing "result       FAILED: cannot start a worker process"
+        failLoad (incremental && !peek) dir load logLengths existing "result       FAILED: cannot start a worker process"
     for fd in readEnds do
       Sys.close fd
   -- ---- the unpacker: reads the archive and undoes its Zstandard, in a process of its own
@@ -1119,11 +1181,15 @@ def main : IO Unit := do
       unpack src writing unpacking
       Sys.exit 0
     if Sys.isErr pid then
-      failLoad (incremental && !peek) dir logLengths existing "result       FAILED: cannot start the process that unpacks the archive"
+      failLoad (incremental && !peek) dir load logLengths existing "result       FAILED: cannot start the process that unpacks the archive"
     Sys.close writing
     Sys.close src.fd
     fromUnpacker := reading
     unpacker := pid
+  -- An update: not a store until it is through (and put back if it fails). Not before the processes are
+  -- started: a pipe or a process that cannot be had stops the load, and the store, untouched, is still one.
+  if incremental && !peek then
+    Sys.unlink s!"{dir}/state.json"
   -- ---- the stream: bytes → Zstandard → tar → accounts
   let tty ← Sys.isTty 2
   -- (on the clock that only moves forward: the wall clock, set back during a load, made the time it took
@@ -1136,6 +1202,8 @@ def main : IO Unit := do
   -- 0 = at a header, 1 = inside an account file, 2 = waiting for all of a small file, 3 = skipping
   let mut mode := 0
   let mut slot : UInt64 := 0
+  -- (the newest slot of an account file)
+  let mut newest : UInt64 := 0
   let mut remaining := 0
   let mut skip := 0
   let mut entryName := ""
@@ -1167,13 +1235,14 @@ def main : IO Unit := do
       if out.size == 0 then
         break
     -- what is left of the last round, then the new bytes
-    if o == buf.size then
+    if o >= buf.size then
+      -- (a place past the end is in an account's padding, which the bytes arrived so far ended inside:
+      -- what is left of it is at the start of the new ones)
+      o := o - buf.size
       buf := out
-    else if o == 0 then
-      buf := buf ++ out
     else
-      buf := buf.extract o buf.size ++ out
-    o := 0
+      buf := (if o == 0 then buf else buf.extract o buf.size) ++ out
+      o := 0
     let mut waiting := false
     -- (the place reached is in what has arrived, or no further past it than an account's padding)
     while !waiting && !finished && error == "" && o <= buf.size + 8 do
@@ -1195,6 +1264,7 @@ def main : IO Unit := do
             | some s =>
               mode := 1
               slot := s
+              newest := max newest s
               remaining := h.size
               skip := Tar.padded h.size - h.size
               files := files + 1
@@ -1253,7 +1323,7 @@ def main : IO Unit := do
           else if entryName == "snapshots/status_cache" then
             statusCache := true
             if !peek then
-              if !(← Sys.writeFileAtomic s!"{dir}/status_cache.{if incremental then "new" else "bin"}" content) then
+              if !(← Sys.writeFileAtomic s!"{load}/status_cache.{if incremental then "new" else "bin"}" content) then
                 error := s!"cannot write {dir}/status_cache.bin"
           else if entrySize >= 1024 && manifest.error != "" then
             manifest := Snapshot.parse content
@@ -1264,7 +1334,7 @@ def main : IO Unit := do
               if namedSlot != 0 && namedSlot != manifest.slot then
                 error := s!"the archive is named for slot {namedSlot} but holds slot {manifest.slot}"
               if !peek then
-                if !(← Sys.writeFileAtomic s!"{dir}/manifest.{if incremental then "new" else "bin"}" content) then
+                if !(← Sys.writeFileAtomic s!"{load}/manifest.{if incremental then "new" else "bin"}" content) then
                   error := s!"cannot write {dir}/manifest.bin"
                 -- the log needs the accounts' data and 96 bytes for each account
                 let free ← Sys.freeSpace dir
@@ -1325,6 +1395,11 @@ def main : IO Unit := do
   -- (an incremental's status cache replaces the store's: without one, the store's would be of another slot)
   if error == "" && incremental && !peek && !statusCache then
     error := "the archive has no status cache"
+  -- (an account file is named after the slot its accounts were last written in, which decides which of two
+  -- versions of an account is the newer, there and in a later update: none can be after the bank's own slot,
+  -- and the lattice hash, which covers no slot, would not tell)
+  if error == "" && !peek && manifest.error == "" && newest > manifest.slot then
+    error := s!"an account file is of slot {newest}, after the snapshot's slot {manifest.slot}"
   -- ---- let the workers finish
   if !peek then
     for h : w in [0:workers] do
@@ -1344,7 +1419,7 @@ def main : IO Unit := do
         error := if pid == unpacker then s!"the process that unpacks the archive ended abnormally (status {status})"
           else s!"a worker process ended abnormally (status {status})"
   if error != "" then
-    failLoad (incremental && !peek) dir logLengths existing s!"result       FAILED: {error}"
+    failLoad (incremental && !peek) dir load logLengths existing s!"result       FAILED: {error}"
   if peek then
     -- (the hash the manifest's lattice hash gives, which a load would hold the accounts to: one that is not the
     -- hash insisted on fails here as the load would)
@@ -1352,7 +1427,7 @@ def main : IO Unit := do
     let which := if expect == namedHash then "the snapshot is named after" else "expected"
     if expect != "" && recorded != expect then
       IO.println s!"lattice hash {recorded} ≠ the hash {which} ({expect})"
-      failLoad false dir logLengths existing "result       INVALID: this is not the snapshot expected"
+      failLoad false dir load logLengths existing "result       INVALID: this is not the snapshot expected"
     IO.println s!"lattice hash {recorded}{if expect != "" then s!" = the hash {which}" else ""}"
     IO.println "result       manifest read; accounts not loaded (--peek)"
     return
@@ -1370,7 +1445,7 @@ def main : IO Unit := do
   for w in [0:workers] do
     let p := page + 4096 * w.toUInt64
     if (← Mem.load64 (p + 64)) != 0 || (← Mem.load64 (p + 72)) != 1 then
-      failLoad (incremental && !peek) dir logLengths existing s!"result       FAILED: worker {w} did not finish its shard (is the disk full?)"
+      failLoad (incremental && !peek) dir load logLengths existing s!"result       FAILED: worker {w} did not finish its shard (is the disk full?)"
     received := received + (← Mem.load64 p)
     distinct := distinct + (← Mem.load64 (p + 8))
     live := live + (← Mem.load64 (p + 16))
@@ -1423,17 +1498,42 @@ def main : IO Unit := do
       wrong := "the accounts do not hold the supply the manifest records"
   else
     IO.println s!"lamports     {sol lamports} SOL in the accounts = the supply the manifest records"
+  -- (an update adds what changed to the count of accounts holding lamports that state.json held, which nothing
+  -- else vouches for: more of them than the store has addresses is a count that cannot be, not to be passed on)
+  if incremental && live > distinct then
+    IO.println s!"accounts     {Fmt.thousands live} would hold lamports, of {Fmt.thousands distinct} addresses in the store"
+    if wrong == "" then
+      wrong := s!"{dir}/state.json counts more accounts holding lamports than the store has addresses"
   if dataBytes != manifest.accountsDataLen then
     IO.println s!"data         {Fmt.thousands dataBytes} bytes (the manifest counts {Fmt.thousands manifest.accountsDataLen})"
   else
     IO.println s!"data         {Fmt.thousands dataBytes} bytes = the manifest's count"
   -- the rest of the manifest, and the status cache, against what the accounts now vouch for
   if wrong == "" then
-    let why ← manifestWrong dir workers seed incremental manifest
+    let why ← manifestWrong load workers seed incremental manifest
     if why != "" then
       wrong := why
   if wrong != "" then
-    failLoad (incremental && !peek) dir logLengths existing s!"result       INVALID: {wrong}"
+    failLoad (incremental && !peek) dir load logLengths existing s!"result       INVALID: {wrong}"
+  -- a full load beside a store is through: its files take the store's places (a stop between leaves no
+  -- state.json, so no store)
+  if load != dir then
+    Sys.unlink s!"{dir}/state.json"
+    let mut moved := true
+    for id in [0:workers] do
+      moved := moved && (← Sys.rename (Accounts.Shard.path load "accounts" id) (Accounts.Shard.path dir "accounts" id))
+      moved := moved && (← Sys.rename (Accounts.Shard.path load "index" id) (Accounts.Shard.path dir "index" id))
+    moved := moved && (← Sys.rename s!"{load}/manifest.bin" s!"{dir}/manifest.bin")
+    moved := moved && (← Sys.rename s!"{load}/status_cache.bin" s!"{dir}/status_cache.bin")
+    if !moved then
+      IO.println s!"result       FAILED: cannot rename the files of {load} into {dir}: load the snapshot again"
+      Sys.exit 1
+    removeDir load
+  -- (a full load: the shards beyond its own number of them are a store's it replaced, and none of this one's)
+  if !incremental then
+    for id in [workers:64] do
+      Sys.unlink (Accounts.Shard.path dir "accounts" id)
+      Sys.unlink (Accounts.Shard.path dir "index" id)
   -- an update is through: the new index, manifest and status cache take the old ones' places (a stop
   -- between leaves no state.json, so no store)
   if incremental then
@@ -1444,14 +1544,17 @@ def main : IO Unit := do
     moved := moved && (← Sys.rename s!"{dir}/status_cache.new" s!"{dir}/status_cache.bin")
     if !moved then
       IO.println s!"result       FAILED: cannot rename the new files of {dir} into place: load the full snapshot again"
-      Sys.exit 1
+      -- (state.json was removed when the update started, and the store is part old, part new: no store, which
+      -- the exit status says)
+      Sys.exit 2
   let state := "{\n" ++ s!"  \"slot\": {manifest.slot},\n  \"hash\": \"{checksum}\",\n  \"bankHash\": \"{Base58.encode manifest.hash}\",\n" ++
     s!"  \"fullSlot\": {if incremental then fullSlot else manifest.slot},\n" ++
     s!"  \"format\": 2,\n  \"shards\": {workers},\n  \"seed\": \"{Hex.encode seedBytes}\",\n  \"accounts\": {live},\n  \"lamports\": {lamports},\n" ++
     s!"  \"dataBytes\": {dataBytes},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
   if !(← Sys.writeFileAtomic s!"{dir}/state.json" state.toUTF8) then
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
-    Sys.exit 1
+    -- (an update's old state.json was removed when it started: no store)
+    Sys.exit (if incremental then 2 else 1)
   IO.println s!"store        {dir}: {workers} shards, {size logBytes}"
   let reconnects ← if oneProcess then pure src.reconnects else Mem.load64 (unpacking + 16)
   IO.println s!"result       {if incremental then "applied, " else ""}verified and stored in {Fmt.tenths ((finishedAt - started) / 100)} s{if reconnects != 0 then s!" ({reconnects} reconnections)" else ""}"
@@ -1488,30 +1591,47 @@ def account : IO Unit := do
   let key := Base58.decode address
   if key.size != 32 then
     fail s!"'{address}' is not an address\n{usage}"
-  let state ← Sys.readFile s!"{dir}/state.json" 65536
-  if state.size == 0 then
-    fail s!"{dir} holds no store (load one with: leansol snapshot)"
-  let shards := (RunBlock.number (RunBlock.jsonField state "shards" 0)).toNat
-  -- (the seed is kept as sixteen hexadecimal digits: as a decimal number it may not fit what the number reader accepts)
-  let seedBytes := Hex.decode (RunBlock.jsonField state "seed" 0)
-  let seed := Wire.u64 seedBytes 0
-  if shards == 0 || seedBytes.size != 8 then
-    fail s!"{dir}/state.json is not readable"
-  if RunBlock.jsonField state "format" 0 != "2" then
-    fail s!"{dir} was written in another format of the store; load the snapshot again"
-  let id := Accounts.shardOf key 0 shards
-  let shard ← Accounts.Shard.openRead dir id seed
-  if shard.failed then
-    fail s!"cannot open shard {id} of {dir}"
-  let (entry, loc) ← shard.locate ByteArray.empty key 0
-  if entry == 0 then
-    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
-  if loc == Accounts.none_ then
+  -- A load or update may replace the store while it is read: between reading state.json and opening the shard,
+  -- the shard can be the new store's while state.json said the old one's slot. So state.json is read again
+  -- after the account, and the account looked up again if it changed (a few times at most).
+  let mut state := ByteArray.empty
+  let mut id := 0
+  let mut found := false
+  let mut r := ByteArray.empty
+  let mut settled := false
+  let mut tries := 0
+  while !settled && tries < 3 do
+    tries := tries + 1
+    state ← Sys.readFile s!"{dir}/state.json" 65536
+    if state.size == 0 then
+      fail s!"{dir} holds no store (load one with: leansol snapshot)"
+    let shards := (RunBlock.number (RunBlock.jsonField state "shards" 0)).toNat
+    -- (the seed is kept as sixteen hexadecimal digits: as a decimal number it may not fit what the number reader accepts)
+    let seedBytes := Hex.decode (RunBlock.jsonField state "seed" 0)
+    let seed := Wire.u64 seedBytes 0
+    if shards == 0 || seedBytes.size != 8 then
+      fail s!"{dir}/state.json is not readable"
+    if RunBlock.jsonField state "format" 0 != "2" then
+      fail s!"{dir} was written in another format of the store; load the snapshot again"
+    id := Accounts.shardOf key 0 shards
+    let shard ← Accounts.Shard.openRead dir id seed
+    if shard.failed then
+      fail s!"cannot open shard {id} of {dir}"
+    let (entry, loc) ← shard.locate ByteArray.empty key 0
+    if entry == 0 then
+      fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
+    found := loc != Accounts.none_
+    if found then
+      r ← shard.recordAt ByteArray.empty loc
+      if r.size == 0 then
+        fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
+    shard.release
+    settled := (← Sys.readFile s!"{dir}/state.json" 65536) == state
+  if !settled then
+    fail s!"the store in {dir} kept changing while the account was read: try again"
+  if !found then
     IO.println s!"{address}: no such account at slot {RunBlock.jsonField state "slot" 0}"
     Sys.exit 1
-  let r ← shard.recordAt ByteArray.empty loc
-  if r.size == 0 then
-    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
   let data := Accounts.recData r
   let dataLen := Accounts.recDataLen r
   if r.size < Accounts.headerSize || data.size != dataLen then

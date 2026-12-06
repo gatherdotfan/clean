@@ -1,0 +1,4 @@
+254 accounts: 256 accounts, 1 instructions, 254 of 254 positions name the right account
+  signed and read back: verifies, 256 accounts
+299 accounts: 301 accounts, 0 instructions, 0 of 299 positions name the right account
+  signing: the message cannot be written: its positions and counts are one byte each, and it names 301 accounts

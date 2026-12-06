@@ -1,0 +1,14 @@
+three bytes: 3 bytes, 414243
+one byte, padded: 1 bytes, 41
+one byte, unpadded: 1 bytes, 41
+two bytes, padded: 2 bytes, 4142
+split by a line end and spaces: 6 bytes, 414243444546
+split by tabs: 6 bytes, 414243444546
+padded, then a line end: 2 bytes, 4142
+padding inside: not Base64
+padding between characters: not Base64
+padding first: not Base64
+three pads: not Base64
+one pad where two are owed: not Base64
+padding after a whole group: not Base64
+a character outside the alphabet: not Base64

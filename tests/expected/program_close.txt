@@ -1,0 +1,11 @@
+create a buffer: success
+write piece 0: success
+write piece 1: success
+deploy the program: success
+call the program: success
+  tally 1
+close the program: success
+  program: 1141440 lamports, 36 bytes
+  program data: no such account
+call the closed program: refused
+  tally 1

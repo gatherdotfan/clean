@@ -1,0 +1,9 @@
+no settings: read: verifies
+  signed again: the same bytes true, read back: verifies
+  read back: v1 true, 3 addresses, 2 instructions, settings the same true
+a unit limit and a limit on loaded data: read: verifies
+  signed again: the same bytes true, read back: verifies
+  read back: v1 true, 3 addresses, 2 instructions, settings the same true
+every setting: read: verifies
+  signed again: the same bytes true, read back: verifies
+  read back: v1 true, 3 addresses, 2 instructions, settings the same true
