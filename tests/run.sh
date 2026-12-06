@@ -7,7 +7,7 @@
 #   tests/run.sh            run the suite (needs only build/leanc)
 #   tests/run.sh --oracle   additionally re-run each test under the official
 #                           toolchain (needs `lake` on PATH) and compare
-#   SHARD=I/N tests/run.sh  only every Nth test, from the Ith (0 <= I < N): CI splits
+#   SHARD=I/N tests/run.sh  only the Ith of N parts of equal time (0 <= I < N): CI splits
 #                           the slow --oracle run over N jobs this way
 set -u
 cd "$(dirname "$0")/.."
@@ -22,7 +22,13 @@ if [ -n "${SHARD:-}" ]; then
   case "$SHARD_I$SHARD_N" in ''|*[!0-9]*) echo "SHARD must be I/N, two whole numbers"; exit 2 ;; esac
   [ "$SHARD_N" -ge 1 ] && [ "$SHARD_I" -lt "$SHARD_N" ] || { echo "SHARD must be I/N with 0 <= I < N"; exit 2; }
 fi
-index=0
+# The tests of this shard: each test, the slowest first, goes to the shard with the least time so far, by the
+# seconds tests/oracle_seconds.txt gives it under --oracle (20 for one it does not list), so that no shard waits
+# on two slow tests while another has none.
+SHARD_TESTS=$(for src in tests/*.lean; do basename "$src" .lean; done |
+  LC_ALL=C awk 'NR == FNR { s[$1] = $2; next } { print (($1 in s) ? s[$1] : 20), $1 }' tests/oracle_seconds.txt - |
+  LC_ALL=C sort -k1,1nr -k2,2 |
+  awk -v n="$SHARD_N" -v i="$SHARD_I" '{ b = 0; for (k = 1; k < n; k++) if (load[k] < load[b]) b = k; load[b] += $1; if (b == i) print $2 }')
 # Tests that use raw syscalls only exist as machine code: the official
 # interpreter has no implementation of the leanc_* intrinsics.
 NATIVE_ONLY="ipc net_out panic inplace store store_update identity_file send_deadline vote_record_file led_file resume_file stakes_file stop_signals follow_stakes_retry free_space read_file fetch_deadline follow_repair fetch_asking clocks inplace_tracker inplace_links worker_exit spool_unwritable store_read_error save_unreadable_log spool_writers"
@@ -33,9 +39,8 @@ pass=0
 fail=0
 
 for src in tests/*.lean; do
-  index=$((index + 1))
-  [ $(((index - 1) % SHARD_N)) -eq "$SHARD_I" ] || continue
   name=$(basename "$src" .lean)
+  case " $(echo $SHARD_TESTS) " in *" $name "*) ;; *) continue ;; esac
   bin=build/tests/$name
   if ! $LEANC $PROVEN -I rt -I lib -I client -o "$bin" "$src" 2> build/tests/$name.err; then
     echo "FAIL  $name (does not compile)"; cat build/tests/$name.err; fail=$((fail + 1)); continue
