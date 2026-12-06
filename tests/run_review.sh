@@ -36,6 +36,14 @@ printf '%s' 'timing: slot 77: new bank 7' >> "$tmp/partial/replay.log"
 grep -Fx '  10 11 n/a n/a n/a' "$tmp/sparse"
 grep -Fx 'Maximum slots behind: n/a' "$tmp/sparse"
 grep -Fx 'Egress (MB): n/a' "$tmp/sparse"
+grep -Fx '  n/a (no cause counters in metrics.prom)' "$tmp/sparse"
+# An older scrape has only accepted records. A scrape with cause counters all at zero records a measured zero.
+printf '%s\n' 'leansol_records_total{type="contact"} 5' > "$tmp/partial/metrics.prom"
+"$review" "$tmp/partial" > "$tmp/old"
+grep -Fx '  n/a (no cause counters in metrics.prom)' "$tmp/old"
+printf '%s\n' 'leansol_records_malformed_by_cause_total{cause="retired_tag_8"} 0' >> "$tmp/partial/metrics.prom"
+"$review" "$tmp/partial" > "$tmp/zero"
+grep -Fx '  none' "$tmp/zero"
 # Until stop writes its final egress reading, use the last watcher sample.
 sed '/stopped\. egress this run:/d' "$fixture/step2/watch.log" > "$tmp/partial/watch.log"
 "$review" "$tmp/partial" > "$tmp/running"
@@ -81,3 +89,28 @@ echo '2026-12-06T08:00:00Z workers(9) - 0 0 0 - 4000 -' > "$tmp/monitor/procs.lo
 grep -Fx '  n/a (no per-process RSS samples)' "$tmp/aggregate"
 grep -Fx 'Accounts read >= 300 ms: 0 of 1 timed blocks [OK]' "$tmp/sparse"
 grep -Fx 'Footer worked out ahead no: n/a' "$tmp/sparse"
+
+# Run the actual sampler with a local curl stub, including a failed scrape with a partial response.
+(
+  . tests/step2_fixture.sh
+  run="$DATA/step2"
+  date +%s > "$run/t0"
+  echo 0 > "$run/tx0"
+  : > "$run/replay.log"
+  export SAMPLE="$repo/$fixture/step2/metrics.prom" CALLS="$tmp/calls"
+  cat > "$tmp/bin/curl" <<'STUB'
+#!/bin/sh
+echo call >> "$CALLS"
+if [ -n "${SHORT:-}" ]; then echo partial; exit 18; fi
+cat "$SAMPLE"
+STUB
+  printf '%s\n' '#!/bin/sh' 'echo "default dev lo"' > "$tmp/bin/ip"
+  chmod +x "$tmp/bin/ip"
+  "$step2" status > "$tmp/status"
+  cmp "$SAMPLE" "$run/metrics.prom"
+  [ "$(wc -l < "$CALLS")" -eq 1 ]
+  grep -F 'blocks verified 4, invalid 3, bad signatures 1, repairs served 21' "$tmp/status"
+  SHORT=1 "$step2" status > "$tmp/failed"
+  cmp "$SAMPLE" "$run/metrics.prom"
+  grep -F 'tip ?' "$tmp/failed"
+)

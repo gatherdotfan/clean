@@ -1,0 +1,25 @@
+help exit 0
+stdout
+@usage@
+stderr
+dispatch exit 1
+stdout
+stderr
+leansol replay: --dispatch takes 0 to 7 (a sum of 1, 2 and 4), not 8
+spin exit 1
+stdout
+stderr
+leansol replay: --worker-spin-us takes a number of microseconds, not invalid
+cache exit 1
+stdout
+stderr
+leansol replay: --program-cache needs a number of MB (0: no bound), not "invalid"
+@usage@
+
+unknown exit 1
+stdout
+stderr
+leansol replay: unknown option --unknown
+@usage@
+
+end

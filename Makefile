@@ -33,6 +33,7 @@ run: build/leansol
 
 test: $(LEANC)
 	tests/run.sh
+	tests/leanc_checks.sh
 
 # Incremental snapshots applied to a store, on archives Agave wrote (needs the client): with the archive
 # unpacked in a process of its own, then in the one that reads the tar.
@@ -76,6 +77,26 @@ check-field6:
 	sed -n '/^static const u8 code_mul_mont6/,/};$$/p; /^static const u8 code_add_mod6/,/};$$/p; /^static const u8 code_sub_mod6/,/};$$/p' leanc/gen.c > build/field6.gen
 	cmp build/field6.made build/field6.gen
 	@echo "field6: gen.c's routines are what leanc/code/field6.py makes"
+
+# The same for Ed25519's field arithmetic (Ed25519.Fe.Machine): leanc/code/fe25519.py's assembly.
+check-fe25519:
+	@mkdir -p build
+	python3 leanc/code/fe25519.py > build/fe25519.s
+	$(CC) -target x86_64-linux-gnu -c build/fe25519.s -o build/fe25519.o
+	python3 leanc/code/blob.py build/fe25519.o fe_mul fe_sq fe_add fe_sub > build/fe25519.made
+	sed -n '/^static const u8 code_fe_mul/,/};$$/p; /^static const u8 code_fe_sq/,/};$$/p; /^static const u8 code_fe_add/,/};$$/p; /^static const u8 code_fe_sub/,/};$$/p' leanc/gen.c > build/fe25519.gen
+	cmp build/fe25519.made build/fe25519.gen
+	@echo "fe25519: gen.c's routines are what leanc/code/fe25519.py makes"
+
+# The same for Ed25519's point operations (Ed25519.Proj.Machine.dbl and the others): leanc/code/ed25519_points.py.
+check-points:
+	@mkdir -p build
+	python3 leanc/code/ed25519_points.py > build/points.s
+	$(CC) -target x86_64-linux-gnu -c build/points.s -o build/points.o
+	python3 leanc/code/blob.py build/points.o pt_dbl pt_to_proj pt_to_point pt_add_cached pt_sub_cached > build/points.made
+	sed -n '/^static const u8 code_pt_/,/};$$/p' leanc/gen.c > build/points.gen
+	cmp build/points.made build/points.gen
+	@echo "points: gen.c's routines are what leanc/code/ed25519_points.py makes"
 
 # libzstd's decoder as machine code (lib/Encoding/ZstdCode.lean), made from leanc/code/zstd/ by leanc/code/zstd.py
 # with the clang and ld.lld of the Lean toolchain that lean-toolchain names: one pinned compiler, so the bytes
@@ -219,4 +240,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 zstd-code check-zstd-code programs oracle votor-diff conformance lean-check lean-gaps proofs clean
+.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 zstd-code check-zstd-code check-fe25519 check-points programs oracle votor-diff conformance lean-check lean-gaps proofs clean

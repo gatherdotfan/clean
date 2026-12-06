@@ -152,6 +152,9 @@ def sha : Bool := cpuBits &&& 0x20000020 == 0x20000020
 /-- The shifts whose count is in any register (`shlx`, `shrx`, `sarx`: BMI2). -/
 def anyShift : Bool := cpuBits &&& 0x100 != 0
 
+/-- `mulx`, `shrx` and `bzhi` (BMI2): what Ed25519's field arithmetic (`Ed25519.Fe.Machine`) is made of. -/
+def bmi2 : Bool := cpuBits &&& 0x100 != 0
+
 /-- `mulx` (BMI2), and the additions that carry in either of two flags, `adcx` and `adox` (ADX): what
 `mulMont6` is made of. -/
 def adx : Bool := cpuBits &&& 0x80100 == 0x80100
@@ -166,16 +169,16 @@ def adx : Bool := cpuBits &&& 0x80100 == 0x80100
 address, or 0 if this machine will not run code made here. -/
 def codeReserve (size : Nat) : UInt64 := if size == 0 then 0 else 0
 
-/-- Writes `bytes` at `at_`, inside what `codeReserve` set aside, where the processor may then run them.
-Returns `at_`, or 0 if it could not. -/
-def codeWrite (at_ : UInt64) (bytes : ByteArray) : UInt64 := if bytes.size == 0 then 0 else 0
+/-- Writes `bytes` at `_at`, inside what `codeReserve` set aside, where the processor may then run them.
+Returns `_at`, or 0 if it could not. -/
+def codeWrite (_at : UInt64) (bytes : ByteArray) : UInt64 := if bytes.size == 0 then 0 else 0
 
 /-- The eight bytes at `at_`, inside what `codeReserve` set aside. -/
 def codeRead (at_ : UInt64) : UInt64 := if at_ == 0 then 0 else 0
 
-/-- Gives back the memory behind `size` bytes at `at_` (a whole number of pages, inside what `codeReserve`
-set aside), which then read as zeros again. Returns `at_`, or 0 if it could not. -/
-def codeDiscard (at_ : UInt64) (size : Nat) : UInt64 := if size == 0 then 0 else 0
+/-- Gives back the memory behind `size` bytes at `_at` (a whole number of pages, inside what `codeReserve`
+set aside), which then read as zeros again. Returns `_at`, or 0 if it could not. -/
+def codeDiscard (_at : UInt64) (size : Nat) : UInt64 := if size == 0 then 0 else 0
 
 /-- Calls the code at `entry` (an address inside something `codeReserve` set aside) with the addresses of the
 words of `cpu` and of the bytes of `mem` and `ro`, and returns `cpu` and `mem` as that code left them.

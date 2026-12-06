@@ -253,6 +253,14 @@ def bytesAt (b : ByteArray) (o : Nat) : ByteArray :=
   let stop := afterBytes b o
   if Wire.ok stop then b.extract start stop else ByteArray.empty
 
+-- These fields are common to many messages and never change.
+private def noBytes : ByteArray := ByteArray.empty
+private def noLookups : Array Lookup := Array.emptyWithCapacity 0
+private def noSettings : ByteArray := Wire.putU32 (ByteArray.emptyWithCapacity 4) 0
+
+@[inline] private def fieldBytes (b : ByteArray) (start stop : Nat) : ByteArray :=
+  if start == stop then noBytes else b.extract start stop
+
 /-- Parses a "v1" transaction (the first byte is 0x81). Unlike the older
 layouts it starts with the message and ends with the signatures, uses
 fixed-width counts, and carries its compute budget in the message:
@@ -285,16 +293,19 @@ def parseV1 (b : ByteArray) (at_ : Nat) : Transaction × Nat := Id.run do
     let dataLen := (Wire.u16 b (h + 2)).toNat
     if o > b.size || o + accounts + dataLen > b.size then
       return (failed "an instruction is truncated", Wire.bad)
-    instructions := instructions.push ⟨(Wire.u8 b h).toNat, b.extract o (o + accounts), b.extract (o + accounts) (o + accounts + dataLen)⟩
+    instructions := instructions.push ⟨(Wire.u8 b h).toNat, fieldBytes b o (o + accounts),
+      fieldBytes b (o + accounts) (o + accounts + dataLen)⟩
     o := o + accounts + dataLen
   if o > b.size || o + 64 * signers > b.size then
     return (failed "the signatures are truncated", Wire.bad)
   let mut signatures : Array ByteArray := Array.emptyWithCapacity signers
   for i in [0:signers] do
     signatures := signatures.push (b.extract (o + 64 * i) (o + 64 * i + 64))
-  let config := b.extract (at_ + 4) (at_ + 8) ++ b.extract (keysAt + 32 * keyCount) headersAt
+  let config := if mask == 0 then noSettings else
+    let out := b.copySlice (at_ + 4) (ByteArray.emptyWithCapacity (4 + settings)) 0 4
+    b.copySlice (keysAt + 32 * keyCount) out 4 settings
   return (⟨signatures, ⟨false, signers, (Wire.u8 b (at_ + 2)).toNat, (Wire.u8 b (at_ + 3)).toNat, keys,
-    b.extract (at_ + 8) (at_ + 40), instructions, Array.emptyWithCapacity 0, true, config⟩, b.extract at_ o, ""⟩,
+    b.extract (at_ + 8) (at_ + 40), instructions, noLookups, true, config⟩, b.extract at_ o, ""⟩,
     o + 64 * signers)
 
 /-- Parses the transaction that starts at offset `at_` of `b`. Returns it and the offset just past it
@@ -340,29 +351,38 @@ def parseAt (b : ByteArray) (at_ : Nat) : Transaction × Nat := Id.run do
   let mut instructions : Array Compiled := Array.emptyWithCapacity ixCount.toNat
   for _ in [0:ixCount.toNat] do
     let program := (Wire.u8 b o).toNat
-    let accountsAt := Wire.adv b o 1
-    let dataAt := afterBytes b accountsAt
-    let next := afterBytes b dataAt
+    let accountsLen := Wire.adv b o 1
+    let accounts := Wire.skipVarint b accountsLen
+    let dataLen := Wire.skipN b accounts (Wire.varint b accountsLen) 1
+    let data := Wire.skipVarint b dataLen
+    let next := Wire.skipN b data (Wire.varint b dataLen) 1
     if !(Wire.ok next) then
       return (failed "an instruction is truncated", Wire.bad)
-    instructions := instructions.push ⟨program, bytesAt b accountsAt, bytesAt b dataAt⟩
+    instructions := instructions.push ⟨program, fieldBytes b accounts dataLen, fieldBytes b data next⟩
     o := next
-  let mut lookups : Array Lookup := Array.emptyWithCapacity 0
+  let mut lookups := noLookups
   if versioned then
     let tableCount := Wire.varint b o
     o := Wire.skipVarint b o
     if !(Wire.ok o) || tableCount > b.size.toUInt64 then
       return (failed "the address table lookups are truncated", Wire.bad)
+    -- Each table needs its key and two length prefixes, even if both lists are empty.
+    if tableCount.toNat > (b.size - o) / 34 then
+      return (failed "an address table lookup is truncated", Wire.bad)
+    if tableCount != 0 then
+      lookups := Array.emptyWithCapacity tableCount.toNat
     for _ in [0:tableCount.toNat] do
-      let writableAt := Wire.adv b o 32
-      let readonlyAt := afterBytes b writableAt
-      let next := afterBytes b readonlyAt
+      let writableLen := Wire.adv b o 32
+      let writable := Wire.skipVarint b writableLen
+      let readonlyLen := Wire.skipN b writable (Wire.varint b writableLen) 1
+      let readonly := Wire.skipVarint b readonlyLen
+      let next := Wire.skipN b readonly (Wire.varint b readonlyLen) 1
       if !(Wire.ok next) then
         return (failed "an address table lookup is truncated", Wire.bad)
-      lookups := lookups.push ⟨b.extract o writableAt, bytesAt b writableAt, bytesAt b readonlyAt⟩
+      lookups := lookups.push ⟨b.extract o writableLen, fieldBytes b writable readonlyLen, fieldBytes b readonly next⟩
       o := next
   return (⟨signatures, ⟨versioned, signers, readonlySigned, readonlyUnsigned, keys, blockhash, instructions, lookups, false,
-    ByteArray.empty⟩, b.extract start o, ""⟩, o)
+    noBytes⟩, b.extract start o, ""⟩, o)
 
 /-- Parses a serialized transaction, which must be all of `b`. -/
 def parse (b : ByteArray) : Transaction :=

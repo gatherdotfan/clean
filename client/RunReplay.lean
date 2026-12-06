@@ -3828,10 +3828,33 @@ def status (slot executed early certified tip savedSlot : UInt64) (stopped : Boo
     if b then recentEarly := recentEarly + 1
   return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"recentFinal\": {min recentAt recent.size.toUInt64}, \"recentEarly\": {recentEarly}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}, \"phases\": {phases}, \"fetch\": {fetch}}".toUTF8
 
--- (the options of every flag the executor takes: more than the default heartbeats for the official compiler)
-set_option maxHeartbeats 400000 in
-def main : IO Unit := do
-  let args ← RunProgram.args
+/-- Flags used to open a replay and the block options they select. The store supplies the
+snapshot cache and the genesis file can supply a different slot-time regime. -/
+structure ReplayOptions where
+  block : Options
+  stateDir : String
+  blocksDir : String
+  count : UInt64
+  resume : Bool
+  until_ : UInt64
+  node : String
+  fetchers : Nat
+  votes : UInt16
+  interpret : Bool
+  checkers : Nat
+  certsAside : Bool
+  workerCount : Nat
+  workerSpinUs : UInt64
+  identityFile : String
+  shadow : UInt64
+  transactions : String
+  genesisFile : String
+  cacheMost : UInt64
+  cacheCheck : Bool
+  warmMost : UInt64
+
+/-- Read replay's command line. Help finishes here before any files or processes are opened. -/
+def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut stateDir := ""
   let mut blocksDir := ""
   let mut count : UInt64 := 0
@@ -3898,10 +3921,10 @@ def main : IO Unit := do
       i := i + 1
     else if a == "--help" then
       IO.print usage
-      return
+      return none
     else if i + 1 >= args.size then
       fail s!"{a} needs a value\n{usage}"
-      return
+      return none
     else
       let v := RunProgram.part args (i + 1)
       if a == "--state" then
@@ -3923,28 +3946,28 @@ def main : IO Unit := do
         | some us => workerSpinUs := min us 60000000
         | none =>
           fail s!"--worker-spin-us takes a number of microseconds, not {v}"
-          return
+          return none
       else if a == "--dispatch" then
         match RunProgram.number v with
         | some n =>
           if n > 7 then
             fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
-            return
+            return none
           dispatch := n.toNat
         | none =>
           fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
-          return
+          return none
       else if a == "--program-cache" then
         -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
         match RunProgram.number v with
         | some mb =>
           if mb > 0xFFFFFFFFFFF then
             fail s!"--program-cache {v}: more MB than there can be\n{usage}"
-            return
+            return none
           programCache := 1048576 * mb
         | none =>
           fail s!"--program-cache needs a number of MB (0: no bound), not \"{v}\"\n{usage}"
-          return
+          return none
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
@@ -3977,12 +4000,46 @@ def main : IO Unit := do
       i := i + 2
   if live && follow then
     fail "--follow is not for --live: a live run never builds on a block whose bank hash differs from the one its footer states"
-    return
+    return none
   if stateDir == "" || blocksDir == "" then
     fail usage
+  let block : Options := {
+    live := live, lines := lines, timing := timing, follow := follow,
+    trace := trace, traceSlot := traceSlot, cap := cap, choose := false,
+    stopFile := if live then s!"{blocksDir}/replay.json" else "",
+    snapshot := StatusCache.empty, genesis := SlotTime.legacy,
+    dispatch := dispatch, programCache := programCache }
+  let replay : ReplayOptions := {
+    block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
+    resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
+    interpret := interpret, checkers := checkers, certsAside := certsAside,
+    workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
+    shadow := shadow, transactions := transactions, genesisFile := genesisFile,
+    cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost }
+  return some replay
+
+/-- Open the state and execute the requested blocks with the parsed replay flags. -/
+def run (opts : ReplayOptions) : IO Unit := do
+  let live := opts.block.live
+  let timing := opts.block.timing
+  let stateDir := opts.stateDir
+  let blocksDir := opts.blocksDir
+  let mut count := opts.count
+  let resume := opts.resume
+  let node := opts.node
+  let fetchers := opts.fetchers
+  let votes := opts.votes
+  let mut checkers := opts.checkers
+  let mut workerCount := opts.workerCount
+  let identityFile := opts.identityFile
+  let shadow := opts.shadow
+  let transactions := opts.transactions
+  let genesisFile := opts.genesisFile
+  let cacheMost := opts.cacheMost
+  let warmMost := opts.warmMost
   -- how long the genesis made slots (`SlotTime.genesis`): mainnet's, 400 ms, unless given
   let mut genesisTicks : UInt64 := 0
-  let mut genesis := SlotTime.legacy
+  let mut genesis := opts.block.genesis
   if genesisFile != "" then
     let (why, file) ← Sys.readFileOrWhy genesisFile (0x4000000 + 1)
     if why != 0 || file.size > 0x4000000 then
@@ -3999,7 +4056,7 @@ def main : IO Unit := do
   else if count == 0 then
     count := 1
   -- (with --live, a stop is said where the node finds the executor's status, with its reason)
-  let stopFile := if live then s!"{blocksDir}/replay.json" else ""
+  let stopFile := opts.block.stopFile
   -- (with --live, SIGTERM and SIGINT stop it at the next block's boundary, with the state saved as the
   -- periodic save saves it: held back from here, so that the processes forked below hold them back too and a
   -- stop sent to the process group is this process's to act on; a second one, during the save, waits)
@@ -4041,8 +4098,8 @@ def main : IO Unit := do
     let waiter ← Ipc.Waiter.create
     -- (and one more, which hashes accounts as each block goes: see `step`)
     for wi in [0:workerCount + 1] do
-      let ask ← Ipc.Ring.createLazy (Parallel.slotsOf dispatch) (Parallel.messageMost + 4096) (← Ipc.Waiter.create)
-      let hear ← Ipc.Ring.createLazy (Parallel.slotsOf dispatch) (Parallel.messageMost + 4096) waiter
+      let ask ← Ipc.Ring.createLazy (Parallel.slotsOf opts.block.dispatch) (Parallel.messageMost + 4096) (← Ipc.Waiter.create)
+      let hear ← Ipc.Ring.createLazy (Parallel.slotsOf opts.block.dispatch) (Parallel.messageMost + 4096) waiter
       let pid ← Sys.fork
       if pid == 0 then
         Sys.dieWithParent
@@ -4050,7 +4107,7 @@ def main : IO Unit := do
           Sys.close fd
         for fd in hearChecker do
           Sys.close fd
-        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" workerSpinUs
+        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"
@@ -4059,7 +4116,7 @@ def main : IO Unit := do
         Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
   -- ---- with --live --certs-aside: the process that checks finality certificates (`Prover`)
   let mut prover := Prover.none_
-  if live && certsAside then
+  if live && opts.certsAside then
     prover ← Prover.start 16777216
     if !prover.on then
       fail "cannot start a process to check certificates"
@@ -4144,7 +4201,7 @@ def main : IO Unit := do
   -- block on (`StatusCache`): going on from a saved state, the chain's own of its last 151 blocks, saved with it;
   -- from the snapshot, the snapshot's, of the slots before it (Agave's `StatusCache::append`)
   let mut processed0 : Array (Array UInt64) := Array.emptyWithCapacity 151
-  let mut snapshotCache := StatusCache.empty
+  let mut snapshotCache := opts.block.snapshot
   if resumed then
     let (why, file) ← Sys.readFileOrWhy s!"{livePath}/processed-{slot}.bin" (0x8000000 + 1)
     let (wrong, kept) := Resume.processedOf slot why file 0x8000000
@@ -4170,8 +4227,8 @@ def main : IO Unit := do
   if memTotal != 0 && most > memTotal / 2 then
     IO.println s!"account cache: {most / 1073741824} GiB is more than half the machine's {memTotal / 1073741824} GiB: {memTotal / 2 / 1073741824} GiB at most"
     most := memTotal / 2
-  let cache ← AccountCache.create most cacheCheck
-  IO.println s!"account cache {cache.most / 1048576} MB at most{if cacheCheck then ", every account found there checked against the store" else ""}"
+  let cache ← AccountCache.create most opts.cacheCheck
+  IO.println s!"account cache {cache.most / 1048576} MB at most{if opts.cacheCheck then ", every account found there checked against the store" else ""}"
   let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, cache⟩
   -- (a snapshot taken while an epoch's stake rewards are being paid: what is still owed is not known here)
   if !resumed then
@@ -4249,7 +4306,7 @@ def main : IO Unit := do
   manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
   IO.println s!"inflation    counted from slot {manifest.inflationFrom}"
   manifest := { manifest with inflation := inflationAfter manifest featureSlots manifest.slot }
-  let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := interpret, features := features }
+  let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := opts.interpret, features := features }
   -- the last block known to be final, and the blocks executed since that are not yet known to be
   let mut final : Chain := ⟨slot, ByteArray.empty, 0, ByteArray.empty, bankHash, sum, latest, recent, supply, height, machine, manifest,
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, owing, owingFrom, Array.emptyWithCapacity 0,
@@ -4343,7 +4400,7 @@ def main : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache, genesis, dispatch, programCache⟩
+  let o := { opts.block with snapshot := snapshotCache, genesis := genesis }
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)
@@ -4531,7 +4588,7 @@ def main : IO Unit := do
         let addr := addressOf book root
         IO.println s!"slot {target}: as its leader this node would make block {Base58.encode w.id} on slot {leadChain.slot}: {r.kept.size} of {offered.size} transactions, {rewarding w.final}, {r.stream.count} shreds, bank hash {Base58.encode r.chain.bankHash}, {if ok then "valid" else s!"NOT VALID ({if r.error != "" then r.error else check.error})"}, in {took} ms; its first shred to {Base58.encode root} at {if addr == 0 then "no known address" else s!"{Ip.toString (addr >>> 16).toUInt32}:{addr &&& 0xFFFF}"}"
       phases ← Phase.lap phases Phase.lead
-    if (count != 0 && n == count) || (until_ != 0 && final.slot >= until_) then
+    if (count != 0 && n == count) || (opts.until_ != 0 && final.slot >= opts.until_) then
       break
     -- (the vote service is told again every ten seconds, in case it started since)
     if votes != 0 && (← Sys.monoMs) - announcedAt >= 10000 then
@@ -4930,5 +4987,11 @@ def main : IO Unit := do
     Sys.close fd
   if checkers != 0 then
     IO.println s!"signatures   {Fmt.thousands signaturesChecked} checked in {checkers} processes, {signaturesBad} did not verify"
+
+/-- The replay command. -/
+def main : IO Unit := do
+  match ← parseOptions (← RunProgram.args) with
+  | none => pure ()
+  | some opts => run opts
 
 end RunReplay
