@@ -99,5 +99,14 @@ $B snapshot --find --base 1200 --private --nodes 127.0.0.1:$BOTH > $W/base.txt 2
 [ "$(first $W/base.txt)" = "http://127.0.0.1:$SLOW/$NAME" ] && ! grep -q "read from each" $W/base.txt &&
   ok "--base: nothing read, gossip's order" || no "--base" $W/base.txt
 
+# A mistyped base must stop discovery before it can suggest an unrelated snapshot.
+$B snapshot --find --base 12OO --private --nodes 127.0.0.1:$ONE > $W/bad-base.txt 2>&1
+rc=$?
+if [ "$rc" = 1 ] && grep -Fq -- '--base needs a decimal slot' $W/bad-base.txt && [ -z "$(first $W/bad-base.txt)" ]; then
+  ok "a mistyped base is rejected"
+else
+  no "a mistyped base was accepted or produced a snapshot suggestion" $W/bad-base.txt
+fi
+
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]

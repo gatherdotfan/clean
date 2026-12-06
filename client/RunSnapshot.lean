@@ -955,7 +955,9 @@ def main : IO Unit := do
       else if a == "--nodes" then
         nodes := v
       else if a == "--base" then
-        findBase := RunBlock.number v
+        match RunProgram.number v with
+        | some slot => findBase := slot
+        | none => fail s!"--base needs a decimal slot, got '{v}'"
       else if a == "--workers" then
         workers := (RunBlock.number v).toNat
       else
