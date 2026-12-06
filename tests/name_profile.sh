@@ -143,7 +143,16 @@ grep -F '100.00%  Main.next' "$tmp/out" >/dev/null
 # Test both capture commands with a local shell and sleep as the sampled
 # processes. The on-disk fixture client deliberately has a different hash.
 cp "$repo/deploy/ec2/step2-follow.sh" "$tree/deploy/ec2/"
-printf '#!/bin/sh\nexit 0\n' > "$tree/deploy/ec2/name-profile.sh"
+cat > "$tree/deploy/ec2/name-profile.sh" <<'STUB'
+#!/bin/sh
+set -eu
+[ "$#" = 2 ]
+for data do
+  [ -s "$data.sha256" ] || exit 1
+  echo "named $(basename "$data")"
+done
+if [ "${FAIL_NAMER:-}" = yes ]; then echo "profile hash mismatch" >&2; exit 1; fi
+STUB
 cat > "$tmp/bin/id" <<'STUB'
 #!/bin/sh
 [ "$1" = -u ] && echo 1000
@@ -162,6 +171,8 @@ for command in profile profile-at; do
   mkdir -p "$DATA/step2"
   echo "$MAIN_PID" > "$DATA/step2/replay.pid"
   echo 'slot 25: 1 blocks executed' > "$DATA/step2/replay.log"
+  mkdir -p "$DATA/step2/perf"
+  touch "$DATA/step2/perf/stale.data"
   set -- "$command" 1
   if [ "$command" = profile-at ]; then set -- "$command" 25 1; fi
   "$tree/deploy/ec2/step2-follow.sh" "$@" > "$tmp/out"
@@ -173,6 +184,16 @@ for command in profile profile-at; do
     [ "$(cat "$1")" = "recorded $p" ]
     sha256sum < "/proc/$p/exe" | cut -d' ' -f1 > "$tmp/expected-hash"
     cmp "$1.sha256" "$tmp/expected-hash"
+    grep -Fx "named $(basename "$1")" "$tmp/out" >/dev/null ||
+      { echo "$command did not name the new $name profile"; exit 1; }
+    grep -Fx "named $(basename "$1")" "$DATA/step2"/profile-*.txt >/dev/null
   done
+  rm -f "$DATA/step2/perf/"*.data "$DATA/step2/perf/"*.sha256
+  set -- "$command" 1
+  if [ "$command" = profile-at ]; then set -- "$command" 25 1; fi
+  if FAIL_NAMER=yes "$tree/deploy/ec2/step2-follow.sh" "$@" > "$tmp/out" 2> "$tmp/err"; then
+    echo "$command reported success after naming failed"; exit 1
+  fi
+  grep -F 'profile hash mismatch' "$tmp/err" >/dev/null
 done
 echo 'shell checks passed'

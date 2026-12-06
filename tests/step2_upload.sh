@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+. "$(dirname "$0")/step2_fixture.sh"
+export STUB_LOG="$tmp/writes" DEST='s3://fixture/run'
+mkdir -p "$DATA/state-pre" "$DATA/state-partial.part" "$DATA/state" "$DATA/step2/blocks"
+printf aaa > "$DATA/state-pre/ok"
+printf bbbbb > "$DATA/state-pre/failed"
+printf ccccccc > "$DATA/step2/blocks/a block"
+printf ddddddddddd > "$DATA/state/state.json"
+printf x > "$DATA/state/private"
+printf y > "$DATA/state-partial.part/unfinished"
+cat > "$tmp/bin/aws" <<'STUB'
+#!/usr/bin/env python3
+from pathlib import Path
+import os, sys
+args = sys.argv[1:]
+if args[:2] != ['s3', 'cp']:
+    sys.exit('AccessDenied: only PutObject is granted')
+paths = [a for a in args[2:] if not a.startswith('--')]
+source, target = Path(paths[0]), paths[1]
+assert target.startswith(os.environ['DEST'] + '/')
+assert ('--recursive' in args) == source.is_dir()
+files = sorted(p for p in source.rglob('*') if p.is_file()) if source.is_dir() else [source]
+failed = False
+with open(os.environ['STUB_LOG'], 'a') as log:
+    for f in files:
+        dest = target.rstrip('/') + '/' + str(f.relative_to(source)) if source.is_dir() else target
+        if os.environ.get('FAIL_ONE') and f.name == 'failed':
+            print('upload failed: ' + str(f) + ' to ' + dest, file=sys.stderr)
+            failed = True
+        else:
+            print(f'{f.stat().st_size} {dest}', file=log)
+            if '--only-show-errors' not in args:
+                print(f'upload: {os.path.relpath(f)} to {dest}')
+sys.exit(int(failed))
+STUB
+(cd "$DATA" && sha256sum 'step2/blocks/a block' state*/[!w]* > "$tmp/before")
+for FAIL_ONE in yes ''; do
+  export FAIL_ONE
+  : > "$STUB_LOG"
+  rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
+  if [ -n "$FAIL_ONE" ]; then
+    [ "$rc" != 0 ] && grep -F 'FAILED in part' "$tmp/out" >/dev/null
+    grep -F 'upload failed:' "$DATA/step2/upload.log" >/dev/null ||
+      { echo 'the failed object was not reported'; cat "$DATA/step2/upload.log"; exit 1; }
+  else
+    [ "$rc" = 0 ] || { cat "$tmp/out"; exit 1; }
+    grep -F '5 s3://fixture/run/state-pre/failed' "$STUB_LOG" >/dev/null
+  fi
+  grep -F '7 s3://fixture/run/step2/blocks/a block' "$STUB_LOG" >/dev/null
+  grep -F '3 s3://fixture/run/state-pre/ok' "$STUB_LOG" >/dev/null
+  grep -F '11 s3://fixture/run/state-final/state.json' "$STUB_LOG" >/dev/null
+  if grep -Eq 'unfinished|private' "$STUB_LOG"; then echo 'uploaded an excluded file'; exit 1; fi
+  bytes=$(awk '{sum += $1} END {print sum + 0}' "$STUB_LOG")
+  grep -F "$bytes bytes sent" "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
+done
+(cd "$DATA" && sha256sum -c "$tmp/before" > /dev/null)
+echo 'shell checks passed'
