@@ -284,6 +284,8 @@ def locationError (location : String) : String := Id.run do
   for c in location.toUTF8 do
     if c <= 32 || c == 127 then
       return "redirect Location contains a space or control character"
+  if Wire.u8 location.toUTF8 0 == 35 then
+    return "redirect Location names only a fragment"
   return ""
 
 /-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server: its
@@ -294,8 +296,6 @@ def redirectPath (ip : UInt32) (port : UInt16) (path location : String) : String
     return ""
   let raw := location.toUTF8
   let fragment := RunBlock.findAt raw "#".toUTF8 0
-  if fragment == 0 then
-    return path
   let b := raw.extract 0 fragment
   -- a URL (or a reference that starts with the server, `//HOST:PORT/...`): the same server, or none
   let hostAt := if Wire.eqAt b 0 "http://".toUTF8 0 7 then 7 else if Wire.eqAt b 0 "//".toUTF8 0 2 then 2 else 0
