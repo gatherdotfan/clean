@@ -121,7 +121,7 @@ def main : IO Unit := do
   let empty := Sbpf.Machine.create ⟨300000100, 0, 700, 701, 0⟩ 200000
   let ring ← Ipc.Ring.createLazy 2 4096 (← Ipc.Waiter.create)
   let fresh : Parallel.Worker := ⟨ring, ring, Array.emptyWithCapacity 0, Array.replicate 64 0,
-    Array.emptyWithCapacity 64, Array.emptyWithCapacity 0, false, 0⟩
+    Array.emptyWithCapacity 64, Array.emptyWithCapacity 0, false, 0, Array.emptyWithCapacity 0⟩
   let mut digest := Sha256.hash ByteArray.empty
   let mut out := ""
   for count in #[4, 8, 12, 16, 32, 64] do
