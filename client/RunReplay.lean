@@ -471,12 +471,20 @@ def hotKeys (w : World) (most : UInt64) : ByteArray := Id.run do
         n := n + 1
   return hotMagic ++ Wire.putU64 (ByteArray.emptyWithCapacity 8) n ++ out
 
-/-- The addresses a file of `hotKeys` holds (none if it is not one). -/
-def hotKeysOf (file : ByteArray) : ByteArray :=
+/-- The first `most` of the addresses a file of `hotKeys` holds, or of what was read of it (`file`, at least
+`hotKeysRead most` bytes of it if it has them); none if it is not one, or is cut short before them. -/
+def hotKeysOf (file : ByteArray) (most : UInt64) : ByteArray :=
   if file.size < 16 || file.extract 0 8 != hotMagic then ByteArray.empty
   else
-    let n := Wire.u64 file 8
+    let n := if Wire.u64 file 8 < most then Wire.u64 file 8 else most
     if n > (file.size.toUInt64 - 16) / 32 then ByteArray.empty else file.extract 16 (16 + 32 * n).toNat
+
+/-- How much of a file of `hotKeys` to read for its first `most` addresses: enough for them, in one of a few
+sizes (each a constant, as `Sys.readFileOrWhy` needs; `--warm` is at most 100,000,000), never 4 GiB whatever
+`--warm` says; for the default, just enough. -/
+def hotKeysRead (most : UInt64) : Nat :=
+  if most <= 1000 then 32016 else if most <= 100000 then 3200016 else if most <= 2000000 then 64000016
+  else if most <= 10000000 then 320000016 else 3200000016
 
 /-- Waits for child `pid` to end. -/
 def waitFor (pid : UInt64) : IO Unit := do
@@ -3879,10 +3887,10 @@ def main : IO Unit := do
   -- fetchers are started, as the workers are before there is much to copy, so that none of them shares the
   -- pages of what is read here)
   if live && warmMost != 0 && world.cache.on then
-    let (why, file) ← Sys.readFileOrWhy (hotKeysFile livePath) (0x100000000 + 1)
-    let keys := hotKeysOf file
+    let (why, file) ← Sys.readFileOrWhy (hotKeysFile livePath) (hotKeysRead warmMost)
+    let keys := hotKeysOf file warmMost
     if why == 0 && keys.size != 0 then
-      let (warmed, took, read) ← warm world (keys.extract 0 (32 * warmMost).toNat) 32
+      let (warmed, took, read) ← warm world keys 32
       world := warmed
       IO.println s!"state        warmed {world.cache.count} accounts ({world.cache.bytes / 1048576} MB) of {keys.size / 32} in {took} ms: read from the store by 32 processes in {read} ms, then into the cache"
   -- ---- with --votes: the vote service is told who the validators are, of this epoch and of those after

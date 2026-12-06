@@ -276,7 +276,7 @@ def main : IO Unit := do
   IO.println s!"logs of changes: {if offLog.size > 0 && smallLog == offLog && bigLog == offLog then "the same bytes" else "DIFFERENT"}"
   -- starting warm: the addresses in use, written down and read back, then read into a new world's cache
   let file := hotKeys bigW 1000000
-  let keysBack := hotKeysOf file
+  let keysBack := hotKeysOf file 2000000
   let fresh ← world snap s!"{snap}-warm" (← AccountCache.create 1073741824 true)
   let (warmed, _, _) ← warm { fresh with overlays := bigW.overlays } keysBack 4
   let mut same := true
@@ -288,7 +288,7 @@ def main : IO Unit := do
       if !(a.key == key && AccountCache.same a s) then
         same := false
     | none => same := false
-  IO.println s!"starting warm: {keysBack.size / 32} addresses written down (of {bigW.held.accounts.size} held and {bigW.cache.count} cached), {if warmed.cache.count.toNat == keysBack.size / 32 && same then "each in the cache as the store has it" else "SOME WRONG"}; {if (hotKeysOf (file.extract 0 20)).size == 0 && (hotKeysOf ("hotkeys2".toUTF8 ++ file.extract 8 file.size)).size == 0 then "a file cut short or of another kind gives none" else "A BAD FILE GIVES SOME"}"
+  IO.println s!"starting warm: {keysBack.size / 32} addresses written down (of {bigW.held.accounts.size} held and {bigW.cache.count} cached), {if warmed.cache.count.toNat == keysBack.size / 32 && same then "each in the cache as the store has it" else "SOME WRONG"}; {if (hotKeysOf (file.extract 0 20) 2000000).size == 0 && (hotKeysOf ("hotkeys2".toUTF8 ++ file.extract 8 file.size) 2000000).size == 0 then "a file cut short or of another kind gives none" else "A BAD FILE GIVES SOME"}; {if (hotKeysOf file 10) == keysBack.extract 0 320 && (hotKeysOf (file.extract 0 (16 + 320)) 10) == keysBack.extract 0 320 && hotKeysRead 2000000 == 16 + 32 * 2000000 then "of a longer file, only the first as many as asked for, read alone" else "OF A LONGER FILE, NOT THE FIRST"}"
   -- (into a cache with room for few: the first addresses, the most used, as many as fit; made smaller, it keeps the first)
   let few ← world snap s!"{snap}-warm-few" (← AccountCache.create 30000 false)
   let (fewW, _, _) ← warm { few with overlays := bigW.overlays } keysBack 4
