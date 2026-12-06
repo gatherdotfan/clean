@@ -3,4 +3,4 @@ with a shred port: stop 85 of 85, gossip port 8001, shred port 7000, same addres
 with a shred port: stop 85 of 85, gossip port 8001, shred port 9000, same address true
 with a shred port: stop 84 of 84, gossip port 8001, shred port 8001, same address true
 with a vote port too: stop 87 of 87, gossip port 8003, shred port 8003, vote port 8004, same address true
-accepted 7771, rejected 8229, digest 18419170668789695055
+accepted 7771, rejected 8229, digest 6634829964296157205
