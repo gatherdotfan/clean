@@ -182,7 +182,8 @@ or not, once the slot is passed or the executor stops. `copy-state` refuses whil
 saves its state as it stops), and writes `$DATA/state-NAME.part` first, renamed when whole: on the i4i's ext4
 RAID there is no reflink, so 210 GB takes minutes. `upload` also refuses while anything runs, since what it
 sends leaves by the network interface and would count against `EGRESS_CAP_GB`; it sends `$DATA/step2` (logs,
-samples, profiles, the blocks kept), each `$DATA/state-*` copy, and from the state only `rewards.bin`,
-`stakes-*.bin`, `bank.bin` and `state.json`. It needs the AWS CLI (`sudo snap install aws-cli --classic`)
+samples, profiles, the blocks kept), and each `$DATA/state-*` copy. Under `state-final/` it stores
+`live/` (the saved bank, stakes and rewards), `replay/` (including the program cache), and `state.json`.
+It needs the AWS CLI (`sudo snap install aws-cli --classic`)
 and an instance role allowed to put objects in the bucket. It reports the bytes successfully uploaded,
 including on a partial failure. A rerun copies the files again.

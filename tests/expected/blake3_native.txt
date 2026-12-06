@@ -1,0 +1,3 @@
+edges: 3179 inputs in 158 groups (and each group from its second input), differ 0
+random: 15918 inputs in 500 groups, differ 0
+chain: 20000 steps, differ 0, ends d49ef993f4c0563ac7e7e62b1fed0074bb185cb38fd601d69518e17b223e41ff

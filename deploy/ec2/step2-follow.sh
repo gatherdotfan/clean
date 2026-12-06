@@ -675,7 +675,7 @@ PY
 }
 
 cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with nothing running
-  local dest=${1:-} rc=0 sent=0 d f t=$SECONDS
+  local dest=${1:-} rc=0 sent=0 d t=$SECONDS
   case "$dest" in s3://?*) ;; *) echo "step2: upload s3://BUCKET/PREFIX"; exit 1 ;; esac
   dest=${dest%/}
   # (after the run only: what goes to S3 leaves by the network interface, which the egress cap counts)
@@ -689,11 +689,14 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
     say "upload: $d ($(du -sh "$d" | cut -f1)) to $dest/$(basename "$d")"
     upload_path "$d" "$dest/$(basename "$d")" --recursive || rc=1
   done
-  # (the state itself is the size of the copies: only what an epoch's turn and the last save leave beside it)
-  for f in "$STATE"/rewards.bin "$STATE"/stakes-*.bin "$STATE"/bank.bin "$STATE"/state.json; do
-    [ -f "$f" ] || continue
-    upload_path "$f" "$dest/state-final/$(basename "$f")" || rc=1
+  # Keep the executor's final checkpoint and replay cache without copying the account store again.
+  for d in live replay; do
+    [ -d "$STATE/$d" ] || continue
+    upload_path "$STATE/$d" "$dest/state-final/$d" --recursive || rc=1
   done
+  if [ -f "$STATE/state.json" ]; then
+    upload_path "$STATE/state.json" "$dest/state-final/state.json" || rc=1
+  fi
   upload_path "$RUN/upload.log" "$dest/step2/upload.log" || rc=1
   if [ "$rc" = 0 ]; then say "upload: done in $((SECONDS - t)) s, $sent bytes sent"
   else say "upload: FAILED in part after $((SECONDS - t)) s, $sent bytes sent (see $RUN/upload.log)"; exit 1; fi

@@ -53,7 +53,7 @@ def executor : IO Unit := do
     let pid ← Sys.fork
     if pid == 0 then
       Sys.dieWithParent
-      Parallel.worker ask hear s!"build/tests/worker_exit-programs-{wi}.bin" Parallel.spinDefault
+      Parallel.worker ask hear s!"build/tests/worker_exit-programs-{wi}.bin" Parallel.spinDefault 0
       Sys.exit 0
     pids := pids.push pid
     pool := pool.push ⟨ask, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
@@ -62,9 +62,9 @@ def executor : IO Unit := do
   Sys.kill pids[1]! 9
   waitFor pids[1]!
   let xs := inputs 256
-  let got ← Parallel.hashAll pool xs "" 0
+  let got ← Parallel.hashAll pool xs "" 0 0
   -- (what it returns, if it returns, is the hashes of all of them, worked out somewhere)
-  Sys.exit (if got == Parallel.hashes xs 0 xs.size then 0 else 1)
+  Sys.exit (if got == Parallel.hashes xs 0 xs.size 0 then 0 else 1)
 
 def main : IO Unit := do
   let pid ← Sys.fork

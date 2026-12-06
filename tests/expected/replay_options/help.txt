@@ -42,6 +42,19 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  it, those called there least lately are forgotten, and read and verified again when next called.
                  Approximate: a program counts as its program data account's size; the memory it holds
                  registered is about 1.2 to 4 times that
+  --lattice-deltas  with --workers: each worker works out what its transactions move the lattice hash by,
+                 and a block's end adds those up, hashing here only what the executor changed itself
+                 (the footer, the sysvars, rewards, fees); by default every account a block changed is
+                 hashed at its end as it found it and as it left it. The sum is the same either way
+  --lattice-deltas-check  --lattice-deltas, and the sum worked out the default way too: the run stops at the
+                 first block where they differ
+  --send-most B  with --workers: a transaction whose message to a worker would come to B bytes or more runs
+                 here instead (default and most: 96 MiB, what a worker's ring takes; for tests)
+  --reward-workers N  at an epoch's first block, work out the stake rewards in N processes, each a share of
+                 the stake accounts (default 0: in this one, with 32 more reading the accounts ahead; at
+                 most 64). The same rewards either way
+  --blake3 native  the lattice hash's BLAKE3 by BLAKE3 1.8.9's own AVX-512 code (leanc/code/blake3), the same
+                 bytes in far fewer instructions; on a processor without AVX-512, the Lean code (default: lean)
   --lines        print one line per transaction: its outcome, fee, compute units and balances
   --follow       without --live: after a block whose hash differs (which is still said), continue from the
                  block's own hash. Not with --live, which never builds on a block whose hash differs
@@ -50,8 +63,12 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
   --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and
                  go on executing blocks meanwhile (by default the loop checks each before it goes on)
   --signatures N check every transaction's signatures, in N other processes, and every footer's
-                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified
-                 by whoever saved them and whose certificates are checked as they are relied on
+                 certificate (default 3; 0 = not at all). With --live, whose blocks were verified by
+                 whoever saved them and whose certificates are checked as they are relied on, the N
+                 processes only work out what the signature-checking programs' instructions find
+                 (`Bank.precompileCodes`), which they do in either case without --workers, a block ahead
+  --check-precompiles  work out what the signature checkers send for those instructions here too, and
+                 stop at the first difference
   --trace N      print the log of transaction N of the first block
   --account-cache GB  keep accounts read from the store decoded in memory, up to GB GiB (0: not at all;
                  default: a third of the memory available at the start less 8, at most 64; at most half

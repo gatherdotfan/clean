@@ -39,6 +39,12 @@ jobs:
         run: tests/offline_lookup.sh
       - name: benchmark account-store paths preserve spaces
         run: tests/benchmark_paths.sh
+      - name: the offline testbed sweeps a fixed block range and counts every replay process
+        run: |
+          tests/testbed_coverage.sh
+          tests/testbed.sh
+          sh tests/testbed_cpu.sh
+          python3 tests/testbed_snapshot.py
       - name: the offline runner builds current probes and records results
         run: tests/offline_runner.sh
       - name: a current-rules instruction difference fails the conformance target
@@ -236,6 +242,8 @@ jobs:
       - run: make
       - name: libzstd's decoder in lib/Encoding/ZstdCode.lean is what leanc/code/zstd/ makes, by the toolchain's clang
         run: make check-zstd-code
+      - name: BLAKE3's code in lib/Crypto/Blake3Code.lean is what leanc/code/blake3/ makes, by the toolchain's clang
+        run: make check-blake3-code
       - name: the suite reports official Lean failures and warnings
         run: SHARD=1/2 tests/oracle_exit.sh --diagnostics
       - run: make lean-gaps
