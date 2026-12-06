@@ -74,6 +74,9 @@ def usage : String :=
   "  --fetchers N   with --live: processes fetching missing blocks (default 24, at most 1024)\n" ++
   "  --workers N    run the transactions of each block on N processes, each as soon as those it depends on\n" ++
   "                 are kept (default 0: here, one after another)\n" ++
+  "  --worker-spin-us N  with --workers: a worker with nothing to do looks for its next transaction for N\n" ++
+  "                 microseconds, then sleeps until it is sent one (0: sleeps at once). By default it looks\n" ++
+  "                 2,000,000 times, a few milliseconds, as fast as it can\n" ++
   "  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond\n" ++
   "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
   "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
@@ -3842,6 +3845,7 @@ def main : IO Unit := do
   let mut interpret := false
   let mut checkers := 3
   let mut workerCount := 0
+  let mut workerSpinUs := Parallel.spinDefault
   let mut programCache := Parallel.programCacheDefault
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
@@ -3902,6 +3906,12 @@ def main : IO Unit := do
         votes := (RunBlock.number v).toUInt16
       else if a == "--workers" then
         workerCount := (RunBlock.number v).toNat
+      else if a == "--worker-spin-us" then
+        match RunProgram.number v with
+        | some us => workerSpinUs := min us 60000000
+        | none =>
+          fail s!"--worker-spin-us takes a number of microseconds, not {v}"
+          return
       else if a == "--program-cache" then
         -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
         match RunProgram.number v with
@@ -4018,7 +4028,7 @@ def main : IO Unit := do
           Sys.close fd
         for fd in hearChecker do
           Sys.close fd
-        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin"
+        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" workerSpinUs
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"
