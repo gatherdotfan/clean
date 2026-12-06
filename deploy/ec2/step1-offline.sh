@@ -24,6 +24,8 @@ SELF="$REPO/deploy/ec2/step1-offline.sh"
 DATA=${DATA:-/var/lib/leansol}
 REPS=${REPS:-5}
 OUT=${OUT:-$DATA/results/step1-$(date -u +%Y%m%dT%H%M%SZ)}
+# OUT is relative to the caller, including after the restart and cd below.
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 
 if [ "${INSIDE_NETNS:-}" != 1 ]; then
   [ "$(id -u)" != 0 ] || { echo "step1: run as the test user, not as root"; exit 1; }
