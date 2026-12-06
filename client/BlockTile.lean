@@ -39,19 +39,20 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
   let mut scheduleError := ""
   let mut lastSlot : UInt64 := 0
   let mut turn : UInt64 := 0
+  let mut snap := Directory.unavailable
   repeat
     Rt.sleepMs (cfg.blockInterval * 1000)
     let tip ← m.get M.tipSlot
-    let snap ← Directory.read sh.directory
+    snap ← Directory.refresh sh.directory snap
     -- validators that serve repair on our cluster
     let mut known : Array RunBlock.Peer := Array.emptyWithCapacity 4096
     for row in [0:snap.count] do
       let repair := snap.field row Nodes.fRepair
       if repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
         known := known.push ⟨snap.keys.extract (32 * row) (32 * row + 32), addrIp repair, addrPort repair, 0⟩
-    if tip > 64 && lastSlot < tip && known.size >= 8 then
-      -- a slot old enough that validators have all of it, and not one already done
-      let slot := if tip - 24 > lastSlot then tip - 24 else lastSlot + 1
+    if tip > 64 && lastSlot < tip - 24 && known.size >= 8 then
+      -- Wait for the next eligible slot even when the cluster tip stays put.
+      let slot := tip - 24
       if cfg.stateDir != "" && slot >= covered then
         let (more, wrong) ← LeaderSchedule.extend cfg.epochSchedule schedule s!"{cfg.stateDir}/live" 0
         schedule := more

@@ -90,7 +90,7 @@ def main : IO Unit := do
     let ask ← Ipc.Ring.createLazy 4 (Parallel.messageMost + 4096) (← Ipc.Waiter.create)
     let hear ← Ipc.Ring.createLazy 4 (Parallel.messageMost + 4096) waiter
     pool := pool.push ⟨ask, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
-      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, 0⟩
+      Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, 0, Array.emptyWithCapacity 0⟩
   -- (each worker's answer, and the sum the answers must give)
   let mut inputs0 : Array ByteArray := Array.emptyWithCapacity count
   let mut bytes := 0
