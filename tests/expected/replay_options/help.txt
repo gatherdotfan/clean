@@ -1,0 +1,64 @@
+usage: leansol replay --state DIR --blocks DIR [--count N] [options]
+       leansol replay --state DIR --blocks DIR --live [options]
+
+  --state DIR    the store loaded by `leansol snapshot`
+  --blocks DIR   blocks saved by `leansol block SLOT --save DIR/SLOT.block`, or by a node run with --spool DIR
+  --count N      how many blocks (default 1; with --live, no limit)
+  --live         follow the chain: execute each block in DIR as soon as its parent has been, and take it
+                 as final once a later block's footer proves it is (a certificate signed by enough of the
+                 stake, which is checked); wait for more, fetch the ones that are missing, and save the
+                 state as of the last final block in STATE/live every few minutes, where the next run
+                 with --live goes on from. Blocks are deleted once the state past them is saved. A block
+                 whose bank hash differs is not built on; one the chain makes final stops it. SIGTERM or
+                 SIGINT stops it between blocks, with the state saved as of the last final block.
+  --votes PORT   tell a vote service on 127.0.0.1:PORT (UDP) of each block executed, each block made
+                 final, and the validators of each epoch (written to STATE/replay/signers-EPOCH.bin)
+  --identity FILE with --live: the node's identity key (32 bytes). In the slots the schedule gives it, it
+                 leads: once the vote service finds a window of its ready to be built on (STATE/replay/ready.bin),
+                 it makes each block, executes it, and sends its shreds out; each slot at most once, ever
+                 (the last led is on disk, STATE/replay/led.bin, before its first shred goes)
+  --shadow N     with --live: for every Nth window of four slots, make the block this node would make as
+                 its leader, execute and check it, and say so; nothing is sent or kept. Without --live:
+                 make every Nth block again from its own transactions as this node would lead it, and say
+                 whether all went in and left the accounts as the block did
+  --transactions FILE  with --live: take the transactions the node's TPU passes on in the ring kept in FILE
+                 (the node's --transactions), and put those that may go in the blocks this node leads
+  --until SLOT   with --live: save the state and stop once this slot is reached
+  --resume       without --live: start from the state --live last saved instead of the snapshot's,
+                 leaving it as it is (not while a run with --live is going)
+  --node A:P     with --live: the running node that says where the chain is and whom to ask for blocks
+                 (default 127.0.0.1:9184)
+  --fetchers N   with --live: processes fetching missing blocks (default 24, at most 1024)
+  --workers N    run the transactions of each block on N processes, each as soon as those it depends on
+                 are kept (default 0: here, one after another)
+  --worker-spin-us N  with --workers: a worker with nothing to do looks for its next transaction for N
+                 microseconds, then sleeps until it is sent one (0: sleeps at once). By default it looks
+                 2,000,000 times, a few milliseconds, as fast as it can
+  --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go
+                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go
+                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3
+                 (default 0: free ones go only to an empty worker, first in the block first)
+  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond
+                 it, those called there least lately are forgotten, and read and verified again when next called.
+                 Approximate: a program counts as its program data account's size; the memory it holds
+                 registered is about 1.2 to 4 times that
+  --lines        print one line per transaction: its outcome, fee, compute units and balances
+  --follow       without --live: after a block whose hash differs (which is still said), continue from the
+                 block's own hash. Not with --live, which never builds on a block whose hash differs
+  --timing       say where each block's time went
+  --interpret    run every program with the interpreter, none as machine code
+  --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and
+                 go on executing blocks meanwhile (by default the loop checks each before it goes on)
+  --signatures N check every transaction's signatures, in N other processes, and every footer's
+                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified
+                 by whoever saved them and whose certificates are checked as they are relied on
+  --trace N      print the log of transaction N of the first block
+  --account-cache GB  keep accounts read from the store decoded in memory, up to GB GiB (0: not at all;
+                 default: a third of the memory available at the start less 8, at most 64; at most half
+                 the machine's; smaller for a while at any save where little memory is left)
+  --account-cache-check  read every account the cache gives from the store too, and stop if they differ
+  --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),
+                 and a start reads them back into the account cache, many at once, before following (0: not)
+  --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted
+                 before a slot-time feature shortened them (default 400 ms, mainnet's, as any genesis
+                 made with the defaults); give it on every run for a cluster whose genesis differs
