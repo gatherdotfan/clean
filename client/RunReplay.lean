@@ -3524,6 +3524,12 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut hereWas : Array Sbpf.Account := Array.emptyWithCapacity (if deltas then 2048 else 0)
   let mut hereNow : Array Sbpf.Account := Array.emptyWithCapacity (if deltas then 2048 else 0)
   let mut hereHash : Array ByteArray := Array.emptyWithCapacity (if deltas then 2048 else 0)
+  -- (and with --lattice-deltas, a payout's changes, made here at the block's start: the workers work out what they
+  -- move the lattice hash by while the block goes, a share each (`Parallel.sendChanges`), as for their own
+  -- transactions; any not sent go with the changes made here)
+  let mut payWas : Array Sbpf.Account := Array.emptyWithCapacity 0
+  let mut payNow : Array Sbpf.Account := Array.emptyWithCapacity 0
+  let mut payHash : Array ByteArray := Array.emptyWithCapacity 0
   -- ---- a new bank: the parent's hash joins the recent slot hashes, and the clock moves to this slot
   let oldHashes ← world.get Sbpf.slotHashesSysvar
   let newHashes := { oldHashes with data := slotHashesWith oldHashes.data parent c.bankHash }
@@ -3593,6 +3599,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
   let mut opening : Array Sbpf.Account := Array.emptyWithCapacity 2
+  let mut paying := false
   -- (the accounts of `opening` as a payout found them, where it did)
   let mut openingFound : Array Sbpf.Account := Array.emptyWithCapacity 0
   if turning then
@@ -3622,6 +3629,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       if h : share < owingFrom.size ∧ share + 1 < owingFrom.size then
         IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'h.2 - owingFrom[share]'h.1} accounts paid in {took} ms"
     opening := writes
+    paying := writes.size != 0
     openingFound := found
     supply := supply + created
     owing := owingNow
@@ -3638,9 +3646,14 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let wasHash := world.hashOf was.key
     touchedHashes := touchedHashes.push (if oldWay then wasHash else ByteArray.empty)
     if deltas && !(same was a) then
-      hereWas := hereWas.push was
-      hereNow := hereNow.push a
-      hereHash := hereHash.push wasHash
+      if paying && i < opening.size then
+        payWas := payWas.push was
+        payNow := payNow.push a
+        payHash := payHash.push wasHash
+      else
+        hereWas := hereWas.push was
+        hereNow := hereNow.push a
+        hereHash := hereHash.push wasHash
     world := world.keep a true
   let schedule ← world.get Sbpf.epochScheduleSysvar
   let rewards ← world.get Sbpf.epochRewardsSysvar
@@ -3663,6 +3676,47 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let message := Parallel.blockMessage machine
     for x in pool do
       let _ ← x.ask.push 0 message
+  -- (a payout's changes, with --lattice-deltas: a share to each worker, after the block's settings and before its
+  -- transactions; one worker for fewer than 256. Those that cannot be sent are counted here at the end, as the
+  -- changes made here are, and before them: they were made first)
+  if payNow.size != 0 then
+    let shares := if payNow.size >= 256 then pool.size else min pool.size 1
+    let mut backWas : Array Sbpf.Account := Array.emptyWithCapacity 0
+    let mut backNow : Array Sbpf.Account := Array.emptyWithCapacity 0
+    let mut backHash : Array ByteArray := Array.emptyWithCapacity 0
+    let mut sentTo : UInt64 := 0
+    let mut sentCount : UInt64 := 0
+    for hw : wi in [0:pool.size] do
+      if wi < shares then
+        let lo := (wi.toUInt64 * payNow.size.toUInt64 / shares.toUInt64).toNat
+        let hi := ((wi.toUInt64 + 1) * payNow.size.toUInt64 / shares.toUInt64).toNat
+        let sent ← if parallel then Parallel.sendChanges pool[wi].ask payWas payNow payHash lo hi else pure false
+        if sent then
+          sentTo := sentTo + 1
+          sentCount := sentCount + (min hi payNow.size - min lo (min hi payNow.size)).toUInt64
+          if ha : wi < answersFrom.size then
+            answersFrom := answersFrom.set wi (answersFrom[wi] + 1) ha
+        else
+          for k in [lo:min hi payNow.size] do
+            if hk : k < payWas.size ∧ k < payNow.size ∧ k < payHash.size then
+              backWas := backWas.push payWas[k]
+              backNow := backNow.push payNow[k]
+              backHash := backHash.push payHash[k]
+    if shares == 0 then
+      backWas := payWas
+      backNow := payNow
+      backHash := payHash
+    for a in hereWas do
+      backWas := backWas.push a
+    for a in hereNow do
+      backNow := backNow.push a
+    for x in hereHash do
+      backHash := backHash.push x
+    hereWas := backWas
+    hereNow := backNow
+    hereHash := backHash
+    if o.timing then
+      IO.println s!"timing: slot {slot}: the payout's {payNow.size} changes sent to {sentTo} workers to move the lattice hash by ({payNow.size.toUInt64 - sentCount} counted here)"
   -- (with workers: the accounts each transaction uses, which earlier ones it waits for, the place of each of
   -- its accounts and the address first entered at each place (`Parallel.plan`), which may change an address
   -- table, and whom each frees once kept)
