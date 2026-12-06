@@ -21,6 +21,7 @@ import Solana.StatusCache
 import Ipc
 import Parallel
 import Prover
+import BlockWatch
 import RunBlock
 import Asking
 import AccountCache
@@ -93,6 +94,9 @@ def usage : String :=
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
   "  --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and\n" ++
   "                 go on executing blocks meanwhile (by default the loop checks each before it goes on)\n" ++
+  "  --block-watch  with --live: watch the blocks directory, reading only the files that arrive and waking as\n" ++
+  "                 they do (by default each pass looks for the next 256 slots' files, and sleeps 20 ms\n" ++
+  "                 when there is nothing to do); every slot is still looked for once a second\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
@@ -3843,6 +3847,7 @@ structure ReplayOptions where
   interpret : Bool
   checkers : Nat
   certsAside : Bool
+  blockWatch : Bool
   workerCount : Nat
   workerSpinUs : UInt64
   identityFile : String
@@ -3875,6 +3880,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut checkers := 3
   -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
   let mut certsAside := false
+  -- (with --live: the blocks directory watched, `BlockWatch`)
+  let mut blockWatch := false
   let mut workerCount := 0
   let mut workerSpinUs := Parallel.spinDefault
   let mut dispatch := 0
@@ -3918,6 +3925,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
+      i := i + 1
+    else if a == "--block-watch" then
+      blockWatch := true
       i := i + 1
     else if a == "--help" then
       IO.print usage
@@ -4012,12 +4022,22 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
-    interpret := interpret, checkers := checkers, certsAside := certsAside,
+    interpret := interpret, checkers := checkers, certsAside := certsAside, blockWatch := blockWatch,
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost }
   return some replay
 
+/-- The wait between passes when there is nothing to do: up to 20 ms, or until the answer about a certificate
+comes, if one was asked for (`Prover.State.wait`). With --block-watch, or until a block's file arrives if no
+answer is to come; if one is, it is waited for 5 ms at a time, so that a file that arrives meanwhile waits less. -/
+def idle (watch : BlockWatch.State) (prover : Prover.State) : IO Prover.State := do
+  if watch.on && !(prover.on && prover.out) then
+    watch.wait 20
+    return prover
+  prover.wait (if watch.on then 5 else 20)
+
+set_option maxHeartbeats 400000 in
 /-- Open the state and execute the requested blocks with the parsed replay flags. -/
 def run (opts : ReplayOptions) : IO Unit := do
   let live := opts.block.live
@@ -4120,6 +4140,12 @@ def run (opts : ReplayOptions) : IO Unit := do
     prover ← Prover.start 16777216
     if !prover.on then
       fail "cannot start a process to check certificates"
+  -- ---- with --live --block-watch: the blocks directory watched (`BlockWatch`)
+  let mut watch := BlockWatch.off
+  if live && opts.blockWatch then
+    watch ← BlockWatch.start blocksDir
+    if !watch.on then
+      IO.println s!"cannot watch {blocksDir}: its blocks are looked for as without --block-watch"
   let mut signaturesChecked : UInt64 := 0
   let mut signaturesBad : UInt64 := 0
   -- ---- the state
@@ -4610,12 +4636,17 @@ def run (opts : ReplayOptions) : IO Unit := do
     if live then
       -- what has arrived in the directory since
       phases ← Phase.lap phases Phase.loop
-      for s in [1:257] do
-        let sl := final.slot + s.toUInt64
+      -- (the next 256 slots' files; with --block-watch, those named as arrived since, and all once a second)
+      let (watched, looks, every) ← watch.next final.slot 256
+      watch := watched
+      for sl in looks do
         if waitingAt waiting sl == Sbpf.notFound then
           let w ← savedBlock blocksDir sl
           if w.block.error == "" then
             waiting := waiting.push w
+            -- (with --timing: how long after its file was written it was found, and how)
+            if timing then
+              BlockWatch.sayFound blocksDir sl watch.on every
             -- (found: when it was asked for, if it was, for the `fetch` line)
             let wasAsked := askSlot[sl.toNat % 4096]'(by omega) == sl
             let first := askFirst[sl.toNat % 4096]'(by omega)
@@ -4964,8 +4995,9 @@ def run (opts : ReplayOptions) : IO Unit := do
         phases := Phase.restart phases
         sinceN := n
       phases ← Phase.lap phases Phase.loop
-    -- (or until the answer about a certificate comes, if one was asked for)
-    prover ← prover.wait 20
+    -- (or until the answer about a certificate comes, if one was asked for; with --block-watch, or until a
+    -- file arrives, if no answer is to come: one that is waits on its ring, 5 ms at a time)
+    prover ← idle watch prover
     phases ← Phase.lap phases Phase.sleep
   if live || timing then
     phases ← Phase.lap phases Phase.loop
