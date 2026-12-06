@@ -227,7 +227,15 @@ def main : IO Unit := do
   if argv.size < 3 then
     IO.println "usage: conformance LIST FEATURES   (LIST: fixture paths, one a line; FEATURES: every feature Agave knows)"
     return
-  let files := lines (← Sys.readFile (part argv 1) 0x10000000)
+  let listPath := part argv 1
+  let (why, list) ← Sys.readFileOrWhy listPath 0x10000000
+  if why != 0 then
+    IO.eprintln s!"conformance: cannot read fixture list {listPath} (error {why})"
+    Sys.exit 1
+  let files := lines list
+  if files.size == 0 then
+    IO.eprintln s!"conformance: fixture list {listPath} contains no paths"
+    Sys.exit 1
   let known := prefixes (lines (← Sys.readFile (part argv 2) 0x1000000))
   let pending := prefixes Features.ids
   let mut onMainnet : Array UInt64 := Array.emptyWithCapacity known.size
@@ -238,9 +246,13 @@ def main : IO Unit := do
   let mut counts : Array UInt64 := Array.emptyWithCapacity 96
   let mut shown := 0
   for path in files do
+    let (readError, fixture) ← Sys.readFileOrWhy path 0x8000000
+    if readError != 0 then
+      IO.eprintln s!"conformance: cannot read fixture {path} (error {readError})"
+      Sys.exit 1
     let parts := RunProgram.split path 47
     let folder := part parts (parts.size - 2)
-    let (kind, why) := check (← Sys.readFile path 0x8000000) onMainnet known
+    let (kind, why) := check fixture onMainnet known
     let mut at_ := folders.size
     for hf : i in [0:folders.size] do
       if folders[i]'hf.upper == folder then at_ := i

@@ -21,12 +21,26 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
+      - name: the offline benchmark reports failed workloads
+        run: tests/offline_benchmark.sh
+      - name: all ten benchmark account lookups must succeed
+        run: tests/offline_lookup.sh
+      - name: benchmark account-store paths preserve spaces
+        run: tests/benchmark_paths.sh
+      - name: the offline runner builds current probes and records results
+        run: tests/offline_runner.sh
       - name: a current-rules instruction difference fails the conformance target
         run: tests/conformance_exit.sh
       - name: a Lean program calls the token programs, from the command line
         run: examples/amm.sh | grep -q 'units     4,690 of 200,000'
+      - name: automatic block selection waits for a usable tip
+        run: tests/block_tip.sh
+      - name: offline block verification validates all its arguments
+        run: tests/block_file_args.sh
       - name: a block of mainnet verifies offline
         run: ./build/leansol block --file tests/blocks/mainnet-474319150.block | grep -q '203 signatures, all valid'
+      - name: conformance requires a complete fixture list
+        run: tests/conformance_list.sh
       - name: a snapshot written by Agave loads, verifies and answers lookups
         run: |
           ./build/leansol snapshot --file tests/snapshots/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst --accounts build/state --workers 4 | grep -q '= the hash the snapshot is named after'
@@ -35,34 +49,84 @@ jobs:
         run: tests/snapshot_load.sh
       - name: that test fails when the loads it compares fail, or when there is nothing to load
         run: tests/snapshot_load_control.sh
+      - name: an archive sent in HTTP chunks is refused, saying why, not passed on with the chunks' lengths in it
+        run: tests/snapshot_chunked.sh
+      - name: a snapshot loads when the bytes unpacked so far end inside an account's padding
+        run: tests/snapshot_padding.sh
       - name: replay --live with workers writes its report of program time without --votes
         run: tests/programs_report.sh
       - name: replay with workers says how they spent each interval, in a line that agrees with the phases line
         run: tests/replay_workers.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
+      - name: an update that cannot start its processes leaves the store as it was
+        run: tests/snapshot_no_pipe.sh
       - name: the systemd units in deploy/ are wired to one another, and the executor's tells the vote service
         run: tests/deploy_units.sh
+      - name: local cluster launcher
+        run: tests/local_cluster.sh
+      - name: local cluster reports an early launcher exit
+        run: tests/local_cluster_start.sh
+      - name: local cluster reports any failed transfer
+        run: tests/local_cluster_transfer.sh
+      - name: local cluster status follows the slot query
+        run: tests/local_cluster_status.sh
       - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
         run: tests/snapshot_clock.sh
+      - name: a load's progress gives the rate the archive is read at over the time gone by
+        run: tests/snapshot_progress.sh
+      - name: a snapshot with an account file named after a slot past the bank's is refused
+        run: tests/snapshot_file_slot.sh
       - name: a node that receives blocks refuses to start with no follow tiles, rather than count valid shreds as bad
         run: tests/follow_tiles.sh
+      - name: startup validates ports before discovery
+        run: tests/startup_ports.sh
+      - name: the supervisor reports a failed final JSON export
+        run: tests/final_json.sh
       - name: timeouts run on a clock that only moves forward, with the wall clock set back
         run: tests/quic_clock.sh
       - name: --peek fails, and says why, on an archive it cannot read the manifest of
         run: tests/snapshot_peek.sh
+      - name: a snapshot URL with a query is named by its path, not by what follows it
+        run: tests/snapshot_url.sh
       - name: a snapshot is not loaded over the saved state of a replay, which would go on from it
         run: tests/snapshot_replace.sh
+      - name: a snapshot redirect to a relative path or a URL of the same server is followed, and one to another server refused
+        run: tests/snapshot_redirect.sh
       - name: of two sources of a snapshot, the faster is listed first, and the load takes it
         run: tests/snapshot_source.sh
+      - name: of two hashes announced for one slot, --find lists both, each with the source that serves it
+        run: tests/snapshot_find.sh
+      - name: an update that cannot cut a shard's log back does not say the store is back as it was
+        run: tests/snapshot_put_back.sh
+      - name: a full snapshot that does not check out leaves the store it would have replaced as it was
+        run: tests/snapshot_replace_rejected.sh
+      - name: an update is refused over a store whose state.json counts more accounts holding lamports than it has addresses
+        run: tests/snapshot_counts.sh
       - name: a restart many epochs past its snapshot has the validators of its epoch and the next, or refuses to start
         run: tests/resume_epochs.sh
+      - name: a full snapshot is not loaded without --replace over a store whose state.json is empty or cannot be read
+        run: tests/snapshot_marker.sh
       - name: replay --follow goes on from a footer's bank hash offline, still saying the block differs, and is refused with --live
         run: tests/live_follow.sh
+      - name: one load or update of a store at a time, a second while one is under way refused
+        run: tests/snapshot_one_at_a_time.sh
       - name: account --data fails when it cannot write the file
         run: tests/account_data.sh
+      - name: deploy/ec2/bench.py run twice in one work directory times loads both times
+        run: tests/bench_repeat.sh
+      - name: a full snapshot of fewer shards than the store it replaces leaves none of the old shards behind
+        run: tests/snapshot_fewer_shards.sh
+      - name: conformance reports unreadable fixtures as input errors
+        run: tests/conformance_fixture_read.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
         run: tests/vote_summary.sh
+      - name: the voting comparison rejects incomplete traces
+        run: tests/votor_diff_coverage.sh
+      - name: an update that leaves no store exits with status 2, one put back as it was with 1
+        run: tests/snapshot_no_store_left.sh
+      - name: leansol account during an update shows one store, not the new store's account with the old store's slot
+        run: tests/snapshot_account_during_update.sh
       - name: a checkpoint is on the disk before it counts, and one the disk refuses stops the run
         run: |
           command -v strace > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace > /dev/null; }
@@ -77,6 +141,8 @@ jobs:
         run: |
           file build/leanc build/leansol
           ./build/leansol --help
+      - name: verifier commands use a digest or the published image tag
+        run: tests/verify_base_image.sh
       - name: the checked-in compiler matches its source
         run: |
           make verify-seed
@@ -121,6 +187,8 @@ jobs:
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-${{ hashFiles('rt/**/*.lean', 'lib/**/*.lean', 'client/**/*.lean', 'proofs/**/*.lean', 'tests/**/*.lean', 'conformance/**/*.lean') }}
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
+      - name: the suite catches a failing official Lean run even when its output matches
+        run: tests/oracle_exit.sh
       - run: make lean-gaps
       - run: make proofs
       - name: keep Lean's build of the library for the next pull requests

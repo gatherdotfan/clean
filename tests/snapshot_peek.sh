@@ -28,6 +28,18 @@ check() {
 }
 
 check "a whole archive" 0 "^result       manifest read" --file $FULL --peek
+# a hash insisted on that the manifest's lattice hash does not give fails, as the load does (it said so and exited
+# 0, and called the hash given the archive's name); so does an archive named after another hash
+check "another hash expected" 1 "^result       INVALID: this is not the snapshot expected" --file $FULL --peek \
+  --expect 11111111111111111111111111111111
+check "  said so" 1 "≠ the hash expected \(11111111111111111111111111111111\)" --file $FULL --peek \
+  --expect 11111111111111111111111111111111
+cp $FULL $W/archive.tar.zst
+check "its own hash expected, of an archive named otherwise" 0 "= the hash expected$" --file $W/archive.tar.zst --peek \
+  --expect 9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs
+cp $FULL $W/snapshot-1200-11111111111111111111111111111111.tar.zst
+check "named after another hash" 1 "≠ the hash the snapshot is named after" \
+  --file $W/snapshot-1200-11111111111111111111111111111111.tar.zst --peek
 # (each manifest starts past the first 1,000 bytes of the archive; of the incremental, within its first 20,000,
 # so that much is enough to peek at it)
 head -c 1000 $FULL > $W/snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst
@@ -62,6 +74,13 @@ check "a tar with no manifest" 1 "^result       FAILED: the archive has no manif
 # (loaded, not peeked at, it was never taken for good: there is nothing to check the accounts against)
 check "a tar with no manifest, loaded" 1 "^result       INVALID: the manifest records no lattice hash" \
   --file $W/snapshot-1-11111111111111111111111111111111.tar.zst --accounts $W/store --workers 2 --replace
+
+# the archive of slot 444 with its version file taken out, nothing else changed: the format it is in is not
+# known, and Agave loads no archive without one (it was peeked at, and loaded, verified and stored)
+NOVERSION=tests/snapshots/no-version/snapshot-444-CFJEVKJdfZAFvBh57ZeCE3KD8LvuWbL753ScyFwGvvio.tar.zst
+check "an archive with no version file" 1 "^result       FAILED: the archive has no version file" --file $NOVERSION --peek
+check "an archive with no version file, loaded" 1 "^result       FAILED: the archive has no version file" \
+  --file $NOVERSION --accounts $W/store --workers 2 --replace
 
 echo "snapshot_peek: $pass passed, $fail failed"
 [ $fail -eq 0 ]
