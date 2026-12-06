@@ -35,6 +35,8 @@ jobs:
         run: tests/snapshot_load.sh
       - name: that test fails when the loads it compares fail, or when there is nothing to load
         run: tests/snapshot_load_control.sh
+      - name: an archive sent in HTTP chunks is refused, saying why, not passed on with the chunks' lengths in it
+        run: tests/snapshot_chunked.sh
       - name: a snapshot loads when the bytes unpacked so far end inside an account's padding
         run: tests/snapshot_padding.sh
       - name: replay --live with workers writes its report of program time without --votes
@@ -49,6 +51,8 @@ jobs:
         run: tests/deploy_units.sh
       - name: a load's time is measured on a clock that only moves forward, with the wall clock set back
         run: tests/snapshot_clock.sh
+      - name: a load's progress gives the rate the archive is read at over the time gone by
+        run: tests/snapshot_progress.sh
       - name: a snapshot with an account file named after a slot past the bank's is refused
         run: tests/snapshot_file_slot.sh
       - name: a node that receives blocks refuses to start with no follow tiles, rather than count valid shreds as bad
@@ -57,14 +61,20 @@ jobs:
         run: tests/quic_clock.sh
       - name: --peek fails, and says why, on an archive it cannot read the manifest of
         run: tests/snapshot_peek.sh
-      - name: an update that cannot cut a shard's log back does not say the store is back as it was
-        run: tests/snapshot_put_back.sh
+      - name: a snapshot URL with a query is named by its path, not by what follows it
+        run: tests/snapshot_url.sh
       - name: a snapshot is not loaded over the saved state of a replay, which would go on from it
         run: tests/snapshot_replace.sh
-      - name: a full snapshot that does not check out leaves the store it would have replaced as it was
-        run: tests/snapshot_replace_rejected.sh
+      - name: a snapshot redirect to a relative path or a URL of the same server is followed, and one to another server refused
+        run: tests/snapshot_redirect.sh
       - name: of two sources of a snapshot, the faster is listed first, and the load takes it
         run: tests/snapshot_source.sh
+      - name: of two hashes announced for one slot, --find lists both, each with the source that serves it
+        run: tests/snapshot_find.sh
+      - name: an update that cannot cut a shard's log back does not say the store is back as it was
+        run: tests/snapshot_put_back.sh
+      - name: a full snapshot that does not check out leaves the store it would have replaced as it was
+        run: tests/snapshot_replace_rejected.sh
       - name: an update is refused over a store whose state.json counts more accounts holding lamports than it has addresses
         run: tests/snapshot_counts.sh
       - name: a restart many epochs past its snapshot has the validators of its epoch and the next, or refuses to start
@@ -77,6 +87,8 @@ jobs:
         run: tests/snapshot_one_at_a_time.sh
       - name: account --data fails when it cannot write the file
         run: tests/account_data.sh
+      - name: deploy/ec2/bench.py run twice in one work directory times loads both times
+        run: tests/bench_repeat.sh
       - name: a full snapshot of fewer shards than the store it replaces leaves none of the old shards behind
         run: tests/snapshot_fewer_shards.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
