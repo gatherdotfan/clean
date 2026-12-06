@@ -58,7 +58,17 @@ def main : IO Unit := do
   let resumed ← sawRequest fd 79 15000
   Sys.kill pid 9
   let _ ← Sys.waitChild
-  Sys.close fd
   IO.println s!"first sample at slot 76: {first}"
   IO.println s!"requested slot 77 while tip held at 76: {beyond}"
   IO.println s!"sampled slot 79 after tip advanced to 103: {resumed}"
+  -- 4,294,968 seconds becomes 704 ms if the milliseconds are narrowed to UInt32.
+  sh.metrics.set M.tipSlot 200
+  let delayed ← startSampler sh { cfg with blockInterval := 4294968 }
+  if Sys.isErr delayed then
+    IO.println "could not start delayed sampler"
+    return
+  let early ← sawRequest fd 176 4000
+  Sys.kill delayed 9
+  let _ ← Sys.waitChild
+  Sys.close fd
+  IO.println s!"sampled within four seconds on a 4294968-second interval: {early}"

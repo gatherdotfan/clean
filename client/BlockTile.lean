@@ -36,7 +36,7 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
   let mut lastSlot : UInt64 := 0
   let mut turn : UInt64 := 0
   repeat
-    IO.sleep (cfg.blockInterval * 1000).toUInt32
+    Rt.sleepMs (cfg.blockInterval * 1000)
     let tip ← m.get M.tipSlot
     let snap ← Directory.read sh.directory
     -- validators that serve repair on our cluster
