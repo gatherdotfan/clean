@@ -75,9 +75,10 @@ note ""
 } > "$OUT/system.log" 2>&1
 note "machine: $(lscpu | awk -F': *' '/^Model name/ {print $2; exit}'), $(nproc) threads, $(free -g | awk '/^Mem:/ {print $2}') GiB"
 
-[ -x build/ec2-cpu ] || build/leanc -I rt -I lib -o build/ec2-cpu deploy/ec2/bench/cpu.lean
-[ -x build/ec2-crypto ] || build/leanc -I rt -I lib -o build/ec2-crypto deploy/ec2/bench/crypto.lean
-[ -x build/ec2-snapload ] || build/leanc -I rt -I lib -o build/ec2-snapload deploy/ec2/bench/snapload.lean
+# These probes include code from rt and lib and must match this checkout and compiler.
+for probe in cpu crypto snapload; do
+  build/leanc -I rt -I lib -o "build/ec2-$probe" "deploy/ec2/bench/$probe.lean" || exit 1
+done
 note "cpu: $(build/ec2-cpu)"
 note ""
 

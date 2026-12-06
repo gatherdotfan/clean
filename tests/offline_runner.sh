@@ -17,9 +17,38 @@ for probe in cpu crypto snapload; do
   printf '#!/bin/sh\necho "existing probe"\n' > "$repo/build/ec2-$probe"
   chmod +x "$repo/build/ec2-$probe"
 done
+mkdir -p "$repo/deploy/ec2/bench"
+for probe in cpu crypto snapload; do
+  echo 'def main : IO Unit := IO.println "current probe"' > "$repo/deploy/ec2/bench/$probe.lean"
+done
+cat > "$repo/build/leanc" <<'CMD'
+#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do shift; done
+out=$2
+echo "$out" >> build/compile.log
+[ "$out" != "build/ec2-${FAIL_PROBE:-}" ] || exit 3
+printf '#!/bin/sh\necho "current probe"\n' > "$out"
+chmod +x "$out"
+CMD
+chmod +x "$repo/build/leanc"
 export PATH="$tmp/bin:$PATH" INSIDE_NETNS=1 DATA="$tmp/data" REPS=1
 cd "$caller"
 runner="$repo/deploy/ec2/step1-offline.sh"
+mkdir "$tmp/probes" "$tmp/failed-build"
+OUT="$tmp/probes" bash "$runner" > probes.log 2>&1
+if [ ! -f "$repo/build/compile.log" ] || ! grep -Fxq 'current probe' "$tmp/probes/crypto.log"; then
+  echo 'the benchmark reused the previous crypto probe'
+  exit 1
+fi
+for probe in cpu crypto snapload; do
+  grep -Fxq "build/ec2-$probe" "$repo/build/compile.log"
+done
+if FAIL_PROBE=crypto OUT="$tmp/failed-build" bash "$runner" > failed-build.log 2>&1; then
+  echo 'the benchmark accepted a failed probe build'
+  exit 1
+fi
+test ! -e "$tmp/failed-build/crypto.log"
 OUT=results bash "$runner" > run.log 2>&1 || :
 if [ ! -s results/results.txt ] || [ ! -f results/bench.log ]; then
   echo 'the caller’s results directory is missing the summary or benchmark log'
