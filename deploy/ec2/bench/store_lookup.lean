@@ -8,8 +8,9 @@ otherwise: the lookup alone, on a store of synthetic accounts (`RunReplay.World.
 Writes a shard of ACCOUNTS accounts (random addresses; 165 bytes of data, half of them zeros, as a token
 account's) to DIR, then looks up LOOKUPS addresses in a random order, nine in ten of them there, four ways:
 
-- `store`: as replay does today: the index (a file of 16-byte entries, mapped) and three reads of the log
-  (`pread`): 32 bytes to be sure of the address, the record's header, the rest; then the record taken apart.
+- `store`: as replay does today: the index (a file of 16-byte entries, mapped) and one read of the log
+  (`pread`, `Accounts.Shard.find`: the address, the header and the data of a record of up to 512 bytes); then the
+  record taken apart.
 - `mapped`: the same index, but the log mapped too: the address checked and the record copied from memory,
   with no system call.
 - `full-key`: an index in this process's memory holding whole addresses (32 bytes) and where each record is,

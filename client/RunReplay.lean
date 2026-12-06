@@ -257,10 +257,9 @@ def unreadable (s : Accounts.Shard) (loc : UInt64) : IO Unit := do
 its record cannot be read, where `strict` stops the run instead (`unreadable`). -/
 def World.fromStoreOr (w : World) (key : ByteArray) (strict : Bool) : IO (Option Sbpf.Account) := do
   for overlay in w.overlays do
-    -- (`locate` that cannot read the log gives an entry of 0, and where the record is)
-    let (entry, loc) ← overlay.locate ByteArray.empty key 0
+    -- (`find` that cannot read the log gives an entry of 0 or no record, and where the record is)
+    let (entry, loc, r) ← overlay.find ByteArray.empty key
     if loc != Accounts.none_ then
-      let r ← overlay.recordAt ByteArray.empty loc
       if entry == 0 || r.size == 0 then
         if strict then
           unreadable overlay loc
@@ -270,11 +269,10 @@ def World.fromStoreOr (w : World) (key : ByteArray) (strict : Bool) : IO (Option
   let id := Accounts.shardOf key 0 w.shards.size
   if h : id < w.shards.size then
     let shard := w.shards[id]
-    let (entry, found) ← shard.locate ByteArray.empty key 0
+    let (entry, found, r) ← shard.find ByteArray.empty key
     if found == Accounts.none_ then
       w.cache.bump AccountCache.cAbsent 1
       return some (absent key)
-    let r ← shard.recordAt ByteArray.empty found
     if entry == 0 || r.size == 0 then
       if strict then
         unreadable shard found
@@ -876,14 +874,14 @@ def World.peek (w : World) (key : ByteArray) : IO Sbpf.Account := do
   | some a => return a
   | none =>
     for overlay in w.overlays do
-      let (_, loc) ← overlay.locate ByteArray.empty key 0
+      let (_, loc, r) ← overlay.find ByteArray.empty key
       if loc != Accounts.none_ then
-        return ofRecord (← overlay.recordAt ByteArray.empty loc)
+        return ofRecord r
     let id := Accounts.shardOf key 0 w.shards.size
     if h : id < w.shards.size then
-      let (_, loc) ← w.shards[id].locate ByteArray.empty key 0
+      let (_, loc, r) ← w.shards[id].find ByteArray.empty key
       if loc != Accounts.none_ then
-        return ofRecord (← w.shards[id].recordAt ByteArray.empty loc)
+        return ofRecord r
     return absent key
 
 /-- How many processes read ahead of `turn` (`readAhead`). Each has one read of the store in flight at a time. -/
