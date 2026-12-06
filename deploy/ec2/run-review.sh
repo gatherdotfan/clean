@@ -263,6 +263,22 @@ def counters_report(run):
         if re.match(r"^\[\d+:\d\d:\d\d\] nodes=", line):
             counters = dict(re.findall(r"(?:^| )([a-z]+)=(\d+)(?= |$)", line))
     print("\nNode:", " ".join(f"{key}={counters.get(key, 'n/a')}" for key in names))
+
+    causes = {}
+    for line in lines(run / "metrics.prom"):
+        sample = re.fullmatch(r'leansol_records_malformed_by_cause_total\{cause="([a-z0-9_]+)"\}\s+([0-9]+)', line)
+        if sample:
+            causes[sample[1]] = int(sample[2])
+    print("Malformed gossip messages by cause (last metrics scrape, a message can have several causes)")
+    if not causes:
+        print("  n/a (no cause counters in metrics.prom)")
+    elif not any(causes.values()):
+        print("  none")
+    else:
+        for cause, count in sorted(causes.items(), key=lambda item: (-item[1], item[0])):
+            if count:
+                print(f"  {cause} {count}")
+
     egress = "n/a"
     for line in lines(run / "watch.log"):
         match = re.search(r"\begress(?: this run:)? (\d+) MB\b", line)
