@@ -258,9 +258,10 @@ structure Announced where
   incrCount : UInt64
   deriving Inhabited
 
-/-- Whether a redirect status. -/
+/-- Whether a redirect status: Agave's RPC answers the generic name with 303; a server in front of it may use
+any of the others, 308 (permanent, as 301, the method kept) among them. -/
 def redirected (status : Nat) : Bool :=
-  status == 303 || status == 302 || status == 301 || status == 307
+  status == 303 || status == 302 || status == 301 || status == 307 || status == 308
 
 /-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server: its
 `location` may name a path from the root (as Agave's RPC does: `/snapshot-<slot>-<hash>.tar.zst`), a URL of the
@@ -949,7 +950,7 @@ def main : IO Unit := do
     let mut r ← httpOpen "GET" ip port path 0 30000
     -- a validator answers the generic name with the name of its newest snapshot
     let mut hops := 0
-    while (r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307) && hops < 3 do
+    while redirected r.status && hops < 3 do
       Sys.close r.fd
       -- (a path from the root, as Agave's RPC sends; one relative to the path asked for; or a URL of this server)
       let to := redirectPath ip port path r.location
