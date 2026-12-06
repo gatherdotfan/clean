@@ -54,7 +54,7 @@ def slotOf (name : ByteArray) : Option UInt64 := Id.run do
     return none
   let mut slot : UInt64 := 0
   for k in [0:digits] do
-    let c := name[k]!
+    let c := if h : k < name.size then name[k] else 0
     if c < 48 || c > 57 then
       return none
     slot := 10 * slot + (c - 48).toUInt64

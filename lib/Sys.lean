@@ -1128,9 +1128,13 @@ def watchDir (fd : UInt64) (dir : String) : IO Bool := do
   return !(isErr r)
 
 /-- The 4-byte little-endian number at `o` in `b` (0 for bytes past its end). -/
-def le32 (b : ByteArray) (o : UInt64) : UInt64 :=
-  b[o.toNat]!.toUInt64 ||| (b[(o + 1).toNat]!.toUInt64 <<< 8) ||| (b[(o + 2).toNat]!.toUInt64 <<< 16) |||
-    (b[(o + 3).toNat]!.toUInt64 <<< 24)
+def le32 (b : ByteArray) (o : UInt64) : UInt64 := Id.run do
+  let mut v : UInt64 := 0
+  for k in [0:4] do
+    let i := o.toNat + k
+    if h : i < b.size then
+      v := v ||| (b[i].toUInt64 <<< (8 * k).toUInt64)
+  return v
 
 /-- The names of the files `fd` (`watchInit`) has told of since it was last asked, in the order they came; and
 whether the kernel dropped some (IN_Q_OVERFLOW: its queue was full). -/
@@ -1151,8 +1155,11 @@ def watched (fd : UInt64) : IO (Array ByteArray × Bool) := do
         lost := true
       let mut name := ByteArray.emptyWithCapacity 32
       let mut k : UInt64 := o + 16
-      while k < o + 16 + len && k < size && b[k.toNat]! != 0 do
-        name := name.push b[k.toNat]!
+      while k < o + 16 + len do
+        let c := if h : k.toNat < b.size then b[k.toNat] else 0
+        if c == 0 then
+          break
+        name := name.push c
         k := k + 1
       if name.size != 0 then
         names := names.push name
