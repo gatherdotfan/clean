@@ -27,6 +27,7 @@ def main : IO Unit := do
   let st := State.create 2 (Nodes.create 2)
   let _ ← pullRound sh cfg st 1
   let _ ← pullRound sh cfg st 2
+  IO.println s!"pulls queued across two rounds: {← sh.metrics.get M.pullsTx}"
   let before ← sh.toNet.dropped
   let pid ← Sys.fork
   if pid == 0 then

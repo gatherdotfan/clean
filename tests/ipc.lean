@@ -1,4 +1,5 @@
 import Ipc
+import Directory
 
 /-! Two processes, one ring, one futex: the producer sends 200000 numbered
 messages, the consumer checks order and content and reports through a
@@ -49,3 +50,19 @@ def main : IO Unit := do
   let got ← m.get 0
   let bad ← m.get 1
   IO.println s!"sent {sent} messages, checksum match: {got == sum}, order errors: {bad}, consumer done: {(← m.get 2) == 1}"
+
+  -- Hold a writer between its start and publication. Readers should still see the previous table.
+  let dir ← Directory.create
+  let key := Fast.zeroed 32 32
+  let nodes := ((Nodes.create 4).append key 0).set 0 Nodes.fClient 9
+  Directory.write dir nodes
+  let version ← Mem.load64 dir
+  Mem.store64 dir (version + 1)
+  let prior ← Directory.read dir
+  IO.println s!"last publication during a write: {prior.count} rows, client {prior.field 0 Nodes.fClient}"
+  Mem.store64 dir version
+  Directory.write dir (nodes.set 0 Nodes.fClient 12)
+  let next ← Directory.read dir
+  IO.println s!"next publication: {next.count} rows, client {next.field 0 Nodes.fClient}"
+  Directory.write dir (Nodes.create 4)
+  IO.println s!"empty publication: {(← Directory.read dir).count} rows"
