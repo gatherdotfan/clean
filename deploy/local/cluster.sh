@@ -46,18 +46,26 @@ DATA=${DATA:-/var/tmp/lc-local}
 SPOOL=${SPOOL:-$DATA/spool}
 NS=${NS:-lcnet}
 GOSSIP=8000; RPC=8899; NODE_PORT=9001; TPU_PORT=9007; VOTE_PORT=9004; EVENTS_PORT=9005; METRICS=127.0.0.1:9184
-RING=/dev/shm/lc-local-tx
 
-mkdir -p "$DATA/run"
+mkdir -p "$DATA/run" || exit 1
+# Keep the queue on tmpfs, with one name per cluster run directory.
+RING=$(stat -Lc '/dev/shm/lc-local-tx-%d-%i' "$DATA/run") || exit 1
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 in_ns() {  # runs a command as this user in the namespace, once the namespace is checked to have no way out
   cmd_netns > /dev/null || exit 1
   sudo ip netns exec "$NS" sudo -u "$(id -un)" env HOME="$HOME" PATH="$PATH" "$@"
 }
 started() {  # started NAME CMD...: runs CMD in the namespace, in the background, its log in run/NAME.log
-  local name=$1; shift
+  local name=$1 pid status=0; shift
   setsid "$0" _in_ns "$@" >> "$DATA/run/$name.log" 2>&1 < /dev/null &
-  echo $! > "$DATA/run/$name.pid"
+  pid=$!
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid" || status=$?
+    say "$name exited during startup (status $status, log $DATA/run/$name.log)" >&2
+    return "$((status == 0 ? 1 : status))"
+  fi
+  echo "$pid" > "$DATA/run/$name.pid"
   say "$name started (log $DATA/run/$name.log)"
 }
 key_json() { echo "$DATA/keys/$1.json"; }
@@ -142,7 +150,7 @@ cmd_node() {  # (again after `snapshot`: it stops the node that runs and starts 
   [ -d "$DATA/state" ] && state=(--state "$DATA/state")
   started node "$BIN" --plain --entrypoint 127.0.0.1:$GOSSIP --identity "$DATA/keys/ours.key" \
     --port $NODE_PORT --tvu-port $NODE_PORT --metrics $METRICS --spool "$SPOOL" --spool-min-free "${SPOOL_MIN_FREE:-2}" \
-    --tpu-port $TPU_PORT --transactions $RING --vote-port $VOTE_PORT "${state[@]}"
+    --tpu-port $TPU_PORT --transactions "$RING" --vote-port $VOTE_PORT "${state[@]}"
 }
 
 cmd_snapshot() {
@@ -155,7 +163,7 @@ cmd_snapshot() {
 
 cmd_replay() {
   started replay "$BIN" replay --state "$DATA/state" --blocks "$SPOOL" --live --node $METRICS \
-    --transactions $RING --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2 \
+    --transactions "$RING" --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2 \
     --genesis "$DATA/ledger/genesis.bin"
 }
 
@@ -165,17 +173,25 @@ cmd_vote() {
 }
 
 cmd_transfer() {
-  local to i
+  local to i status=0
   to=$(pubkey ours)
   for i in 1 2 3 4 5; do
     in_ns "$AGAVE/solana" -u http://127.0.0.1:$RPC transfer --from "$(key_json faucet)" \
-      --fee-payer "$(key_json faucet)" "$to" "0.0$i" --allow-unfunded-recipient 2>&1 | grep -E 'Signature|rror'
+      --fee-payer "$(key_json faucet)" "$to" "0.0$i" --allow-unfunded-recipient 2>&1 | sed -nE '/Signature|rror/p' || status=1
   done
+  return "$status"
 }
 
 cmd_status() {
   local rpc='{"jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"finalized"}]}'
-  say "agave finalized slot: $(in_ns curl -s -H 'content-type: application/json' -d "$rpc" http://127.0.0.1:$RPC | grep -oE '"result":[0-9]+' | cut -d: -f2)"
+  local slot status=0
+  if slot=$(in_ns curl -fsS -H 'content-type: application/json' -d "$rpc" http://127.0.0.1:$RPC |
+      grep -oE '"result"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$'); then
+    say "agave finalized slot: $slot"
+  else
+    say "cannot read the finalized slot from Agave" >&2
+    status=1
+  fi
   [ -f "$DATA/run/node.log" ] && say "node: $(tail -1 "$DATA/run/node.log" | cut -c1-220)"
   if [ -f "$DATA/run/replay.log" ]; then
     # (live, it says each block's hash only when it differs; the summary lines count the ones that match)
@@ -183,6 +199,7 @@ cmd_status() {
     say "replay: $(grep -cE '\(differs\)|differs from' "$DATA/run/replay.log") bank hashes differed; $(grep -cE '^slot [0-9]+: led' "$DATA/run/replay.log") blocks led"
   fi
   [ -f "$DATA/run/vote.log" ] && say "vote: $(grep -E '^root' "$DATA/run/vote.log" | tail -1 | cut -c1-300)"
+  return "$status"
 }
 
 cmd_stop() {  # TERM, to each one's process group: none handles INT, and a script's background jobs ignore it
