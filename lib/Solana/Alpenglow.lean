@@ -302,43 +302,47 @@ structure VoteState where
 def notVoteState : VoteState := ⟨false, ByteArray.empty, ByteArray.empty, false, 0, ByteArray.empty, ByteArray.empty, 0, 0, 0⟩
 
 
-/-- Authorised voters (a count, then epoch and key, 40 bytes each) as Agave holds them, in a map by epoch:
-in order of epoch, and of two for one epoch the later. (Read back from an account, they come out so.) -/
-def byEpoch (voters : ByteArray) : ByteArray := Id.run do
-  let declared := Wire.u64 voters 0
-  let count := min declared.toNat ((voters.size - min voters.size 8) / 40)
-  -- A serialized BTreeMap already has strictly increasing epochs. Reuse its packed bytes.
-  if declared == count.toUInt64 && voters.size == 8 + 40 * count then
-    let mut previous := Wire.u64 voters 8
+/-- Normalize the packed voters in one range of an account. Keep offsets into the input
+until the keys that survive sorting and replacement are known. -/
+private def byEpochAt (d : ByteArray) (start len : Nat) : ByteArray := Id.run do
+  let declared := Wire.u64 d start
+  let count := min declared.toNat ((len - min len 8) / 40)
+  if declared == count.toUInt64 && len == 8 + 40 * count then
+    let mut previous := Wire.u64 d (start + 8)
     let mut ordered := true
     for k in [1:count] do
-      let epoch := Wire.u64 voters (8 + 40 * k)
+      let epoch := Wire.u64 d (start + 8 + 40 * k)
       if epoch <= previous then
         ordered := false
         break
       previous := epoch
-    if ordered then return voters
-  let mut entries : Array ByteArray := Array.emptyWithCapacity count
+    if ordered then
+      if start == 0 && len == d.size then return d
+      return d.extract start (start + len)
+  let mut entries : Array Nat := Array.emptyWithCapacity count
   for k in [0:count] do
-    let e := voters.extract (8 + 40 * k) (48 + 40 * k)
-    let epoch := Wire.u64 e 0
-    -- (insertion: an equal epoch is replaced, a larger one moves along)
+    let pos := start + 8 + 40 * k
+    let epoch := Wire.u64 d pos
     let mut placed := false
-    let mut next : Array ByteArray := Array.emptyWithCapacity (entries.size + 1)
+    let mut next : Array Nat := Array.emptyWithCapacity (entries.size + 1)
     for x in entries do
-      if !placed && Wire.u64 x 0 == epoch then
-        next := next.push e
+      if !placed && Wire.u64 d x == epoch then
+        next := next.push pos
         placed := true
-      else if !placed && Wire.u64 x 0 > epoch then
-        next := (next.push e).push x
+      else if !placed && Wire.u64 d x > epoch then
+        next := (next.push pos).push x
         placed := true
       else
         next := next.push x
-    entries := if placed then next else next.push e
+    entries := if placed then next else next.push pos
   let mut out := Wire.putU64 (ByteArray.emptyWithCapacity (8 + 40 * entries.size)) entries.size.toUInt64
-  for x in entries do
-    out := out ++ x
+  for pos in entries do
+    out := d.copySlice pos out out.size 40
   return out
+
+/-- Authorised voters (a count, then epoch and key, 40 bytes each) as Agave holds them, in a map by epoch:
+in order of epoch, and of two for one epoch the later. (Read back from an account, they come out so.) -/
+def byEpoch (voters : ByteArray) : ByteArray := byEpochAt voters 0 voters.size
 
 /-- A vote account's state, read from the present layout (3) or one of the two before it (1 and 2),
 which accounts untouched since still have: a shorter head, a list of earlier voters (1,545 bytes) before
@@ -379,38 +383,46 @@ def VoteState.read (d key : ByteArray) : VoteState := Id.run do
     return notVoteState
   let credits := d.extract (o + 8) (o + 8 + 24 * creditsCount.toNat)
   let after := o + 8 + 24 * creditsCount.toNat
-  let mut head := d.extract 0 votesAt
-  let mut votes := d.extract votesAt votesEnd
-  if layout < 3 then
-    let node := d.extract 4 36
-    head := Wire.putU32 (ByteArray.emptyWithCapacity 145) 3 ++ node ++ d.extract 36 68 ++ key ++ node
-    head := (Wire.putU64 (Wire.putU16 (Wire.putU16 head ((d[68]'(by omega)).toUInt64 * 100)) 10000) 0).push 0
-  if layout == 1 then
-    -- (a vote gains a first byte: how late it landed, unknown)
-    votes := d.extract votesAt (votesAt + 8)
+  let head := if layout == 3 then d.extract 0 votesAt else Id.run do
+    let mut b := Wire.putU32 (ByteArray.emptyWithCapacity (113 + key.size)) 3
+    b := d.copySlice 4 b b.size 64  -- node and withdrawer
+    b := b ++ key
+    b := d.copySlice 4 b b.size 32  -- the node also collects block fees
+    return (Wire.putU64 (Wire.putU16 (Wire.putU16 b ((d[68]'(by omega)).toUInt64 * 100)) 10000) 0).push 0
+  let votes := if layout != 1 then d.extract votesAt votesEnd else Id.run do
+    let mut b := Wire.putU64 (ByteArray.emptyWithCapacity (8 + 13 * count.toNat)) count
     for k in [0:count.toNat] do
-      votes := votes.push 0 ++ d.extract (votesAt + 8 + 12 * k) (votesAt + 20 + 12 * k)
-  return ⟨true, head, votes, hasRoot, root, byEpoch (d.extract votersAt votersEnd), credits, Wire.u64 d after, Wire.u64 d (after + 8), d.size⟩
+      b := b.push 0  -- the old layout has no landing latency
+      b := d.copySlice (votesAt + 8 + 12 * k) b b.size 12
+    return b
+  return ⟨true, head, votes, hasRoot, root, byEpochAt d votersAt (votersEnd - votersAt),
+    credits, Wire.u64 d after, Wire.u64 d (after + 8), d.size⟩
 
 /-- The state of a vote account in the present layout. -/
 def VoteState.parse (d : ByteArray) : VoteState := if d.size >= 200 && Wire.u32 d 0 == 3 then VoteState.read d ByteArray.empty else notVoteState
 
-/-- The state as it is written into an account, in the present layout. -/
-def VoteState.serial (s : VoteState) : ByteArray := Id.run do
-  let mut b := ByteArray.emptyWithCapacity 3762
-  b := b ++ s.head ++ s.votes
+/-- Write each field straight into the result, reserving room for any account padding up front. -/
+private def encodeState (s : VoteState) (padded : Bool) : ByteArray := Id.run do
+  let used := s.head.size + s.votes.size + (if s.hasRoot then 9 else 1) + s.voters.size + 8 + s.credits.size + 16
+  if padded && used > s.size then return ByteArray.empty
+  let mut b := ByteArray.emptyWithCapacity (if padded then s.size else used)
+  b := b ++ s.head
+  b := b ++ s.votes
   if s.hasRoot then
     b := Wire.putU64 (b.push 1) s.root
   else
     b := b.push 0
   b := b ++ s.voters
-  b := Wire.putU64 b (s.credits.size / 24).toUInt64 ++ s.credits
-  return Wire.putU64 (Wire.putU64 b s.timestampSlot) s.timestamp
+  b := Wire.putU64 b (s.credits.size / 24).toUInt64
+  b := b ++ s.credits
+  b := Wire.putU64 (Wire.putU64 b s.timestampSlot) s.timestamp
+  return if padded then Fast.pushZeros b (s.size - used) else b
+
+/-- The state as it is written into an account, in the present layout. -/
+def VoteState.serial (s : VoteState) : ByteArray := encodeState s false
 
 /-- The state as account data again, padded to the account's size. Empty if it no longer fits. -/
-def VoteState.bytes (s : VoteState) : ByteArray :=
-  let b := s.serial
-  if b.size > s.size then ByteArray.empty else Fast.pushZeros b (s.size - b.size)
+def VoteState.bytes (s : VoteState) : ByteArray := encodeState s true
 
 /-- The state of a vote account just set up: no votes, no credits, one voter from `epoch` on; the account
 collects the rewards' commission (`commission` percent) and the node all of the block fees. -/
@@ -555,10 +567,10 @@ def VoteState.credit (s : VoteState) (migrationEpoch epoch new : UInt64) : VoteS
 
 -- ------------------------------------------------------------------ rewards
 
-/-- `a × b / (c × d)` for 64-bit numbers whose products need 128 bits (the quotient must fit 64). -/
-def ratio (a b c d : UInt64) : UInt64 := Id.run do
-  let (nh, nl) := LeaderSchedule.wide a b
-  let (dh, dl) := LeaderSchedule.wide c d
+/-- `ratio` when `c × d` needs more than 64 bits (and as `ratio` was worked out before, for every case, which the
+tests compare it with): the 128-bit numerator `nh nl` over the denominator `dh dl`, by long division, a bit at a
+time; the quotient's low 64 bits. -/
+def ratioBits (nh nl dh dl : UInt64) : UInt64 := Id.run do
   if dh == 0 && dl == 0 then
     return 0
   -- long division, a bit at a time: the remainder is kept in 128 bits
@@ -577,5 +589,59 @@ def ratio (a b c d : UInt64) : UInt64 := Id.run do
       rh := rh - dh - borrow
       q := q ||| 1
   return q
+
+/-- The 128-bit number `hi lo` over `v`, where `hi < v` (so that the quotient fits 64 bits): Knuth's long
+division with two 32-bit digits (Hacker's Delight's `divlu`), the divisor first shifted up until its top bit is
+set. -/
+def divWide (hi lo v : UInt64) : UInt64 := Id.run do
+  -- (how far `v` must go up for its top bit to be set)
+  let mut s : UInt64 := 0
+  let mut w := v
+  for step in [0:6] do
+    let k : UInt64 := (32 : UInt64) >>> step.toUInt64
+    if w >>> (64 - k) == 0 then
+      s := s + k
+      w := w <<< k
+  let vn1 := w >>> 32
+  let vn0 := w &&& 0xFFFFFFFF
+  let un32 := if s == 0 then hi else (hi <<< s) ||| (lo >>> (64 - s))
+  let un10 := lo <<< s
+  let un1 := un10 >>> 32
+  let un0 := un10 &&& 0xFFFFFFFF
+  -- the high digit: a guess from the top digits, at most two too high
+  let mut q1 := un32 / vn1
+  let mut rhat := un32 - q1 * vn1
+  for _ in [0:2] do
+    if q1 >= 0x100000000 || q1 * vn0 > (rhat <<< 32) + un1 then
+      q1 := q1 - 1
+      rhat := rhat + vn1
+      if rhat >= 0x100000000 then
+        break
+    else
+      break
+  let un21 := (un32 <<< 32) + un1 - q1 * w
+  -- the low digit, the same way
+  let mut q0 := un21 / vn1
+  rhat := un21 - q0 * vn1
+  for _ in [0:2] do
+    if q0 >= 0x100000000 || q0 * vn0 > (rhat <<< 32) + un0 then
+      q0 := q0 - 1
+      rhat := rhat + vn1
+      if rhat >= 0x100000000 then
+        break
+    else
+      break
+  return (q1 <<< 32) + q0
+
+/-- `a × b / (c × d)` for 64-bit numbers whose products need 128 bits (the quotient must fit 64; if it does not,
+its low 64 bits). When `c × d` fits 64 bits, as it does wherever the chain's rewards divide, by two word
+divisions (`divWide`); else a bit at a time (`ratioBits`). The same quotient either way. -/
+def ratio (a b c d : UInt64) : UInt64 :=
+  let (nh, nl) := LeaderSchedule.wide a b
+  let (dh, dl) := LeaderSchedule.wide c d
+  if dh != 0 then ratioBits nh nl dh dl
+  else if dl == 0 then 0
+  -- (the quotient's high half is `nh / dl`, of which only the remainder carries into the low half)
+  else divWide (nh % dl) nl dl
 
 end Alpenglow

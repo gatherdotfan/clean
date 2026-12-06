@@ -138,9 +138,11 @@ structure Held where
   /-- how many of them were held, unchanged, when they were last written to a log (`World.save` keeps them,
   so that the blocks after a save do not read them all again) -/
   kept : Nat
+  /-- Present address bits for a completed block in `World.below`. Absent on an unfiltered table. -/
+  present : Option (Array UInt64) := none
 
 def Held.empty (size : Nat) : Held :=
-  ⟨Array.replicate size 0, Array.emptyWithCapacity 1024, 0, Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, ByteArray.empty, 0⟩
+  ⟨Array.replicate size 0, Array.emptyWithCapacity 1024, 0, Array.emptyWithCapacity 1024, Array.emptyWithCapacity 1024, ByteArray.empty, 0, none⟩
 
 /-- A held table is `Sbpf.accountAt`'s, but each slot holds 32 bits of its address (its last four bytes:
 `slotOf` reads others) above the position + 1, which stays below 2^32 as `Sbpf.notFound` does. A slot of
@@ -177,6 +179,33 @@ def heldLink (slots : Array UInt64) (accounts : Array Sbpf.Account) (key : ByteA
 /-- Where the account at `key` is among those held, or `Sbpf.notFound`. -/
 def Held.find (l : Held) (key : ByteArray) : Nat := heldAt l.slots l.accounts key
 
+/-- Use a word from the middle of the address: chosen addresses often share their first or last bytes.
+A collision only requires the usual full table lookup. -/
+@[inline] def layerWord (key : ByteArray) : UInt64 := Wire.u64 key 16
+
+/-- Build the filter once when a block becomes a layer. About eight bits per account, rounded up to
+a power of two, so each query uses one word. Forks that share the layer share these bits as well. -/
+def Held.seal (l : Held) : Held := Id.run do
+  let mut words : UInt64 := 1
+  let need := l.accounts.size.toUInt64 / 8 + (if l.accounts.size % 8 == 0 then 0 else 1)
+  while words < need do
+    words := words * 2
+  let mut present : Array UInt64 := Array.replicate words.toNat 0
+  for a in l.accounts do
+    let word := layerWord a.key
+    let i := ((word >>> 6) &&& (words - 1)).toNat
+    if h : i < present.size then
+      present := present.set i (present[i] ||| ((1 : UInt64) <<< (word &&& 63))) h
+  return { l with present := some present }
+
+/-- A clear bit rules out the key; an unsealed table must be searched. -/
+@[inline] def Held.mayHave (l : Held) (word : UInt64) : Bool :=
+  match l.present with
+  | none => true
+  | some bits =>
+    let i := ((word >>> 6) &&& (bits.size.toUInt64 - 1)).toNat
+    if h : i < bits.size then bits[i] &&& ((1 : UInt64) <<< (word &&& 63)) != 0 else true
+
 def Held.hashAt (l : Held) (at_ : Nat) : ByteArray := if h : at_ < l.hashes.size then l.hashes[at_] else ByteArray.empty
 
 /-- A table for `accounts` twice the size of `slots`. -/
@@ -189,27 +218,27 @@ def relinked (slots : Array UInt64) (accounts : Array Sbpf.Account) : Array UInt
 /-- Holds an account as it is now, with what it adds to the lattice hash (empty if not known); `changed`
 says it differs from what the logs and the snapshot have. -/
 def Held.keep (l : Held) (a : Sbpf.Account) (changed : Bool) (hash : ByteArray) : Held :=
-  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
+  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩ := l
   let at_ := heldAt slots accounts a.key
   -- (what is held of each account lies side by side: an account held has all of it)
   if h : at_ < accounts.size ∧ at_ < hashes.size ∧ at_ < unsaved.size then
     let before := (accounts[at_]'h.left).data.size.toUInt64
     ⟨slots, accounts.set at_ a h.left, bytes + a.data.size.toUInt64 - before, hashes.set at_ hash h.right.left,
-      (if changed then unsaved.set at_ 1 h.right.right else unsaved), stakes, kept⟩
+      (if changed then unsaved.set at_ 1 h.right.right else unsaved), stakes, kept, present⟩
   else
     -- (the table is kept at most half full)
     let room := if accounts.size >= slots.size / 2 then relinked slots accounts else slots
     ⟨heldLink room accounts a.key accounts.size, accounts.push a, bytes + a.data.size.toUInt64, hashes.push hash,
-      unsaved.push (if changed then 1 else 0), stakes, kept⟩
+      unsaved.push (if changed then 1 else 0), stakes, kept, none⟩
 
 def Held.noteHash (l : Held) (key c : ByteArray) : Held :=
-  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
+  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩ := l
   let at_ := heldAt slots accounts key
-  ⟨slots, accounts, bytes, (if h : at_ < hashes.size then hashes.set at_ c h else hashes), unsaved, stakes, kept⟩
+  ⟨slots, accounts, bytes, (if h : at_ < hashes.size then hashes.set at_ c h else hashes), unsaved, stakes, kept, present⟩
 
 def Held.staked (l : Held) (key : ByteArray) : Held :=
-  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept⟩ := l
-  ⟨slots, accounts, bytes, hashes, unsaved, stakes ++ key, kept⟩
+  let ⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩ := l
+  ⟨slots, accounts, bytes, hashes, unsaved, stakes ++ key, kept, present⟩
 
 /-- The store a snapshot left, and what has changed since. Changes stay in memory until `save` writes
 them to a log: an account rewritten by every block is then written once. What a block changes is held
@@ -241,12 +270,15 @@ def World.recent (w : World) (key : ByteArray) : Option Sbpf.Account := Id.run d
   let at_ := w.top.find key
   if h : at_ < w.top.accounts.size then
     return some w.top.accounts[at_]
-  for hk : k in [0:w.below.size] do
-    have : k < w.below.size := hk.upper
-    let l := w.below[w.below.size - 1 - k]'(by omega)
-    let at_ := l.find key
-    if h : at_ < l.accounts.size then
-      return some l.accounts[at_]
+  if w.below.size != 0 then
+    let word := layerWord key
+    for hk : k in [0:w.below.size] do
+      have : k < w.below.size := hk.upper
+      let l := w.below[w.below.size - 1 - k]'(by omega)
+      if l.mayHave word then
+        let at_ := l.find key
+        if h : at_ < l.accounts.size then
+          return some l.accounts[at_]
   let at_ := w.held.find key
   if h : at_ < w.held.accounts.size then
     return some w.held.accounts[at_]
@@ -1196,7 +1228,7 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   let mut which : Array Nat := Array.emptyWithCapacity (rows.size / 56)
   let mut starts : Vector UInt64 (partitions + 1) := Vector.replicate (partitions + 1) 0
   for k in [0:rows.size / 56] do
-    let p := (Epoch.partition blockhash (rows.extract (56 * k) (56 * k + 32)) partitions.toUInt64).toNat
+    let p := (Epoch.partitionAt blockhash rows (56 * k) partitions.toUInt64).toNat
     which := which.push p
     if h : p < partitions then
       starts := starts.set (p + 1) (starts[p + 1]'(by omega) + 1) (by omega)
@@ -1224,12 +1256,14 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
 /-- Pays the stake rewards `rows[from_, to)` of the epoch `ended` (see `turn`): each stake account gains
 its reward and takes on the stake and credits worked out for it, the stake no more than its balance can
 back. Returns the accounts as it leaves them, among them the record of what has been paid, which `last`
-closes; and the lamports created. -/
+closes; each of them as it found it, in the same order (so that the block need not read them again); and the
+lamports created. -/
 def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : Nat) (ended : UInt64) (last : Bool)
-    : IO (Array Sbpf.Account × UInt64) := do
+    : IO (Array Sbpf.Account × Array Sbpf.Account × UInt64) := do
   -- (no further than the rows there are)
   let stop := min to (rows.size / 56)
   let mut writes : Array Sbpf.Account := Array.emptyWithCapacity (stop - from_ + 1)
+  let mut found : Array Sbpf.Account := Array.emptyWithCapacity (stop - from_ + 1)
   let mut created : UInt64 := 0
   let mut owed : UInt64 := 0
   for k in [from_:stop] do
@@ -1245,30 +1279,32 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
       if stake == 0 && Wire.u64 rows (56 * k + 40) != 0 then
         data := Sbpf.storeAt data 172 8 ended
       writes := writes.push { a with lamports := a.lamports + reward, data := data }
+      found := found.push a
       created := created + reward
   -- (the record: what has been paid at 72, and whether payments go on at 80)
   let record ← world.get Sbpf.epochRewardsSysvar
   let mut data := if record.data.size >= 80 then Sbpf.storeAt record.data 72 8 (Wire.u64 record.data 72 + owed) else record.data
   if h : last ∧ data.size > 80 then
     data := data.set 80 0 h.right
-  return (writes.push { record with data := data }, created)
+  return (writes.push { record with data := data }, found.push record, created)
 
 /-- What the block at `height` of `epoch` (not its first) pays of the stake rewards being paid (`owing`, grouped
 by block as `owingFrom` says; see `turn`): its share (`pay`), from the height the EpochRewards sysvar records
 on. Returns the accounts as it leaves them, the lamports created, and what is owed after it. A payout goes on
 while `owingFrom` says it does, whether or not there are rewards: an epoch with none still pays over one block,
-which ends it (and sets the sysvar inactive), as Agave's `distribute_partitioned_epoch_rewards` does. -/
+which ends it (and sets the sysvar inactive), as Agave's `distribute_partitioned_epoch_rewards` does. With the
+accounts, each as it was found (`pay`). -/
 def payShare (world : World) (machine : Sbpf.Machine) (owing : ByteArray) (owingFrom : Array UInt64) (height epoch : UInt64)
-    : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64) := do
+    : IO (Array Sbpf.Account × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64) := do
   if owingFrom.size == 0 then
-    return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+    return (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, owing, owingFrom)
   let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
   let share := (height - first).toNat
   if hs : height >= first ∧ share < owingFrom.size ∧ share + 1 < owingFrom.size then
     let last := share + 2 == owingFrom.size
-    let (writes, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) last
-    return (writes, created, (if last then ByteArray.empty else owing), (if last then Array.emptyWithCapacity 0 else owingFrom))
-  return (Array.emptyWithCapacity 0, 0, owing, owingFrom)
+    let (writes, found, created) ← pay world machine owing (owingFrom[share]'(by omega)).toNat (owingFrom[share + 1]'(by omega)).toNat (epoch - 1) last
+    return (writes, found, created, (if last then ByteArray.empty else owing), (if last then Array.emptyWithCapacity 0 else owingFrom))
+  return (Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, owing, owingFrom)
 
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
@@ -2335,10 +2371,12 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
     let was := touched[k]'(by omega)
     let now := nows[k]'(by omega)
     let noted := touchedHashes[k]'(by omega)
-    let mut before := noted
+    -- (what it added before: on record, or among those hashed now, taken out where it lies in `outs`)
     if noted.size != 2048 && was.lamports != 0 then
-      before := outs.extract (2048 * beforeAt).toNat (2048 * beforeAt + 2048).toNat
+      sumFile := LtHash.addToFileAt sumFile outs (2048 * beforeAt) true Fast.quick
       beforeAt := beforeAt + 1
+    else
+      sumFile := LtHash.addToFile sumFile noted true Fast.quick
     let mut after := ByteArray.empty
     let e := if h : k < earlyAt.size then earlyAt[k] else Sbpf.notFound
     if now.lamports != 0 then
@@ -2347,7 +2385,7 @@ def latticeMoved (world0 : World) (pool : Array Parallel.Worker) (sum0 : Array U
       else
         after := outs.extract (2048 * hashed).toNat (2048 * hashed + 2048).toNat
         hashed := hashed + 1
-    sumFile := LtHash.addToFile (LtHash.addToFile sumFile before true Fast.quick) after false Fast.quick
+    sumFile := LtHash.addToFile sumFile after false Fast.quick
     world := world.noteHash now.key after
   return (world, LtHash.ofFile sumFile, inputs.size)
 
@@ -2822,9 +2860,10 @@ programs' instructions find, which is read before its transactions run. As a lea
 `stream0`), the block's transactions are those of `stream0.offered` that may go in, and more as they come
 until the stream's deadline; they go out in batches as they are chosen, and the block's blockhash and time
 are the stream's. With workers (`pool0`), the transactions run on them (`Parallel`); what was worked out ahead for this block is `ahead0` (`Ahead`), and
-while they run, what can be for the block expected next, `following` (returned in `Executed.ahead`). -/
+while they run, what can be for the block expected next, `following` (returned in `Executed.ahead`).
+`keepLayer` builds the lookup filter when descendants may use this layer. -/
 def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bool) (askChecker hearChecker : Array UInt64)
-    (stream0 : Stream) (pool0 : Array Parallel.Worker) (ahead0 : Ahead) (following : Option Waiting) : IO Executed := do
+    (stream0 : Stream) (pool0 : Array Parallel.Worker) (ahead0 : Ahead) (following : Option Waiting) (keepLayer : Bool) : IO Executed := do
   let slot := w.slot
   let parent := c.slot
   let block := w.block
@@ -2959,6 +2998,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
   let mut opening : Array Sbpf.Account := Array.emptyWithCapacity 2
+  -- (the accounts of `opening` as a payout found them, where it did)
+  let mut openingFound : Array Sbpf.Account := Array.emptyWithCapacity 0
   if turning then
     -- (the stake rewards a block pays: by the slot params of this, the epoch's first block, the slot-time
     -- features just turned on included, as Agave sets them before it counts the blocks)
@@ -2979,18 +3020,24 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   else
     -- the blocks after it each pay a share of the stake rewards
     let payFrom ← Sys.monoMs
-    let (writes, created, owingNow, owingFromNow) ← payShare world machine owing owingFrom height epoch
+    let (writes, found, created, owingNow, owingFromNow) ← payShare world machine owing owingFrom height epoch
     if o.timing && owingFrom.size >= 2 then
       let took := (← Sys.monoMs) - payFrom
       let share := (height - Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0).toNat
       if h : share < owingFrom.size ∧ share + 1 < owingFrom.size then
         IO.println s!"slot {slot}: stake rewards of epoch {epoch - 1}, block {share + 1} of {owingFrom.size - 1}: {owingFrom[share + 1]'h.2 - owingFrom[share]'h.1} accounts paid in {took} ms"
     opening := writes
+    openingFound := found
     supply := supply + created
     owing := owingNow
     owingFrom := owingFromNow
-  for a in (opening.push newHashes).push newClock do
-    let was ← world.get a.key
+  let openingAll := (opening.push newHashes).push newClock
+  for h : i in [0:openingAll.size] do
+    let a := openingAll[i]'h.upper
+    -- (a stake account a payout found is as it found it still, unless one before it here changed it)
+    let was ← if h2 : i < openingFound.size then
+        if Sbpf.accountAt touchedSlots touched a.key == Sbpf.notFound then pure (openingFound[i]'h2) else world.get a.key
+      else world.get a.key
     touchedSlots := Sbpf.accountLinkGrowing touchedSlots touched was.key
     touched := touched.push was
     touchedHashes := touchedHashes.push (world.hashOf was.key)
@@ -3714,8 +3761,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   -- the programs' machine code, kept within its budget (`Sbpf.Machine.trim`)
   machine := machine.trim codeBudget slot
+  let layer := if keepLayer then world.top.seal else world.top
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
-    leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push world.top, processed,
+    leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push layer, processed,
     lamportsPerSignature, signatures⟩
   -- (what was worked out for the next block, less what read an address table this block changed)
   return ⟨next, "", signatures, bad, kept, stream, pool, us, ahead.check touchedSlots touched⟩
@@ -3795,7 +3843,7 @@ def lead (world : World) (c : Chain) (o0 : Options) (stream0 : Stream) (chained 
   let block : Block.Contents := ⟨"", offered, Sha256.hash c.latest, ByteArray.empty, (if at_ != 0 then max s0.low (min at_ s0.high) else 0),
     certs, c.id⟩
   let w0 : Waiting := ⟨stream0.slot, c.slot, ByteArray.empty, stream0.version, Alpenglow.parse certs, true, block, true⟩
-  let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0) Ahead.none none
+  let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0) Ahead.none none true
   -- then the footer, with the bank hash, and the tick that ends the slot
   let s2 ← r.stream.cut (Block.footer r.chain.bankHash r.stream.time producer r.stream.certs) 64 false
   let (tick, _) := Block.entries s2.hash #[#[]]
@@ -4897,11 +4945,11 @@ def run (opts : ReplayOptions) : IO Unit := do
             if earlier.contains (Leader.key tx) then
               again_ := again_ + 1
           let replayed ← step world final { lw with block := { lw.block with bankHash := ByteArray.empty } } { o with live := true }
-            false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0) Ahead.none none
+            false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) noStream (Array.emptyWithCapacity 0) Ahead.none none false
           pure (some (lr, (Block.verify lr.stream.data leadKey 0 final.latest (Sbpf.zeros ByteArray.empty 32)).error, replayed, again_))
         phases ← Phase.lap phases Phase.lead
         checksAsked ← askChecks askChecker checksAsked w (nextOn waiting w)
-        let r ← step world final w o (n == 0) askChecker hearChecker noStream workers ahead (nextOn waiting w)
+        let r ← step world final w o (n == 0) askChecker hearChecker noStream workers ahead (nextOn waiting w) false
         phases ← Phase.ofStep phases r.phases
         workers := r.workers
         ahead := r.ahead
@@ -5015,7 +5063,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       phases ← Phase.lap phases Phase.certs
       checksAsked ← askChecks askChecker checksAsked x (nextOn waiting x)
       let r ← step world (if hp : p < tree.size then tree[p]'hp else final) x o false askChecker hearChecker noStream workers ahead
-        (nextOn waiting x)
+        (nextOn waiting x) true
       phases ← Phase.ofStep phases r.phases
       workers := r.workers
       ahead := r.ahead
