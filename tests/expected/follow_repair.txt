@@ -1,2 +1,3 @@
+first eligible row in a 61-row directory is 6: true
 two eligible directory rows reached: true
 repair reply filed: true, mixed block verified: true
