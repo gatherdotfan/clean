@@ -101,3 +101,22 @@ Results go in `/var/lib/leansol/results/step1-<time>/`:
 - `bench.jsonl`: every run.
 
 Copy the directory off the instance. The VM figures to compare against are in the benchmark report.
+
+## Run-4 offline test bed
+
+On the Linux test bed, inspect the installed binary and its planned cells before staging data.
+
+```sh
+deploy/ec2/testbed.sh --dry-run
+deploy/ec2/testbed.sh --input /data/run4 --first FIRST_SLOT --last LAST_SLOT --out /data/sweep-1
+```
+
+The coverage check reads the top-level, replay and snapshot help screens in a loopback-only namespace. An advertised replay or snapshot flag must appear in a cell or in `testbed-excluded.txt`. A new flag blocks the sweep before it reads S3 or creates output. `--allow-uncovered` runs the existing cells and still prints the gaps. The top-level node flags are informational. The report lists flags due on the next live run. Current builds accept `--warm` and `--certs-aside` offline, but only a live run exercises their behavior.
+
+Stage the starting store under `state-pre/`, the selected `SLOT.block` files under `step2/blocks/`, and one matching full and incremental `.tar.zst` pair under `archive/`. Without `--input`, the script reads individual objects under the run4 S3 prefix using the keys in `step2/upload.log`. If tonight's archive keys are absent from that log, give `--full-key archive/snapshot-SLOT-HASH.tar.zst` and `--incremental-key archive/incremental-snapshot-BASE-SLOT-HASH.tar.zst`, or supply a complete local key list with `--manifest`. No bucket listing is needed.
+
+Use a new output directory on the same reflink-capable filesystem as the starting state. The sweep probes a real clone from `state-pre` to the output, reports the filesystem and checks the XFS reflink setting when available. `--allow-slow-copy` permits a full state copy per replay cell if that probe fails.
+
+Replay varies one setting per comparison. Worker settings use seven workers as their control. Accuracy cells enable the corresponding feature and stop the sweep at the first discrepancy. Every cell starts from a fresh state copy. `results.tsv` records slot range, bank-hash matches, per-block percentiles, phase sums, maximum individual RSS and CPU by process.
+
+Each snapshot cell loads the full archive and applies its incremental to that same store. Both stages must match the corresponding default load, including the verified lattice hash, account logs, manifest and searchable index entries. Independent loads choose different index seeds. Verification compares the entries each seed makes searchable. `snapshots.tsv` reports wall time, total user and system CPU and the largest individual process peak RSS per stage. Store comparison time is outside those measurements.
