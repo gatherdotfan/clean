@@ -1,6 +1,6 @@
 import Sys
 import Fmt
-import Solana.Sbpf
+import Solana.Bank
 import Encoding.Hex
 
 /-!
@@ -24,7 +24,7 @@ def usage : String :=
   "                      KEY and OWNER are Base58 addresses, or `program` (the program being run),\n" ++
   "                      `system`, or any other word, which becomes a stand-in address.\n" ++
   "                      FLAGS: s = signer, w = writable.\n" ++
-  "                      A SPEC that is only a KEY names a loaded program (or `system`) as an account.\n" ++
+  "                      A SPEC that is only a KEY names a loaded program or runtime builtin as an account.\n" ++
   "  --program KEY=FILE  another program this one may call, loaded under address KEY; repeatable\n" ++
   "  --program-id ADDR   the address of the program being run (default: a stand-in)\n" ++
   "  --slot N            the slot the Clock sysvar reports (default 0)\n" ++
@@ -65,13 +65,16 @@ def isHex (s : String) : Bool := Id.run do
 /-- A decimal number that fits in 64 bits, or `none`. -/
 def number (s : String) : Option UInt64 := Id.run do
   let b := s.toUTF8
-  if b.size == 0 || b.size > 19 then
+  if b.size == 0 then
     return none
   let mut v : UInt64 := 0
   for c in b do
     if c < 48 || c > 57 then
       return none
-    v := v * 10 + (c - 48).toUInt64
+    let digit := (c - 48).toUInt64
+    if v > (0xFFFFFFFFFFFFFFFF - digit) / 10 then
+      return none
+    v := v * 10 + digit
   return some v
 
 def fail (msg : String) : IO Unit := do
@@ -93,6 +96,10 @@ def preview (data : ByteArray) : String :=
   if data.size == 0 then "(no data)"
   else if data.size <= 48 then Hex.encode data
   else s!"{Hex.encode (data.extract 0 48)}… ({data.size} bytes)"
+
+/-- Use the transaction simulator's names for returned program errors. -/
+def outcome (st : Sbpf.State) : String :=
+  if st.status == Sbpf.programFailed then Bank.programError st.r0 else Sbpf.outcome st
 
 def main : IO Unit := do
   let args ← args
@@ -143,6 +150,12 @@ def main : IO Unit := do
         fail s!"unknown option {a}"
       i := i + 2
 
+  let programId := address programName ByteArray.empty
+  let bank := Bank.create ⟨slot, 0, 0, 0, 0⟩
+  let base := { bank.machine with budget := budget }
+  if programId.size != 32 || base.isBuiltin programId then
+    fail s!"--program-id {programName} must name an address available for the supplied program"
+    return
   let elf ← Sys.readFile path 0x1000000
   if elf.size == 0 then
     fail s!"cannot read {path}"
@@ -151,12 +164,15 @@ def main : IO Unit := do
   if program.error != "" then
     fail s!"{path}: {program.error}"
   let count := program.count
-  let programId := address programName ByteArray.empty
-  let mut machine := (Sbpf.Machine.create ⟨slot, 0, 0, 0, 0⟩ budget).add programId program
+  let mut machine := base.add programId program
   for spec in others do
     let f := split spec 61
     if f.size != 2 then
       fail s!"--program expects KEY=FILE, got '{spec}'"
+      return
+    let key := address (part f 0) programId
+    if machine.isBuiltin key || machine.find key < machine.programs.size then
+      fail s!"--program address {part f 0} is already registered"
       return
     let bytes ← Sys.readFile (part f 1) 0x1000000
     if bytes.size == 0 then
@@ -164,7 +180,7 @@ def main : IO Unit := do
     let other := Sbpf.load bytes
     if other.error != "" then
       fail s!"{part f 1}: {other.error}"
-    machine := machine.add (address (part f 0) programId) other
+    machine := machine.add key other
 
   let mut accounts : Array Sbpf.Account := Array.emptyWithCapacity 4
   let mut metas : Array Sbpf.Meta := Array.emptyWithCapacity 4
@@ -176,10 +192,13 @@ def main : IO Unit := do
     let mut writable := false
     if f.size == 1 then
       -- a program passed as an account
-      if key == Sbpf.systemProgram then
-        accounts := accounts.push ⟨key, Base58.decode "NativeLoader1111111111111111111111111111111", 1, "system_program".toUTF8, true⟩
-      else
+      if base.isBuiltin key then
+        accounts := accounts.push (bank.get key)
+      else if machine.find key < machine.programs.size then
         accounts := accounts.push (Sbpf.programAccount key)
+      else
+        fail s!"account '{spec}' must name a loaded program or runtime builtin"
+        return
     else
       if f.size < 4 || f.size > 5 then
         fail s!"account '{spec}' should be KEY:OWNER:LAMPORTS:DATAHEX[:FLAGS]"
@@ -207,7 +226,7 @@ def main : IO Unit := do
   let before := accounts
   let st := Sbpf.process machine accounts programId metas data
   IO.println s!"program   {path} · {Fmt.thousands size.toUInt64} bytes · {Fmt.thousands count.toUInt64} instructions"
-  IO.println s!"result    {Sbpf.outcome st}"
+  IO.println s!"result    {outcome st}"
   IO.println s!"units     {Fmt.thousands st.units} of {Fmt.thousands budget}"
   for line in st.logs do
     IO.println s!"log       {line}"

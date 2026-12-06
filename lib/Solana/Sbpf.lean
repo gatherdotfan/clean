@@ -147,6 +147,12 @@ reaches: 0 if it begins past it. -/
 @[inline] def stackReach (idx len : Nat) : Nat :=
   if idx < stackBytes then (if len < stackBytes then idx + len else stackBytes) else 0
 
+/-- Whether this machine dispatches the address to a runtime builtin. -/
+def Machine.isBuiltin (m : Machine) (programId : ByteArray) : Bool :=
+  programId == systemProgram || programId == computeBudgetProgram || programId == loaderId || programId == loaderV1
+    || programId == loaderV2 || programId == voteProgram || programId == zkProofProgram
+    || (programId == Features.zkTokenProgram && Features.has m.features Features.zkToken)
+
 mutual
 
 /-- One program calling another (`sol_invoke_signed_c`, or `sol_invoke_signed_rust`
@@ -267,9 +273,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
   -- (`process_executable_chain`, program-runtime/src/invoke_context.rs:644-645 in 4.4.1). What a called
   -- program leaves stays for its caller to read.
   let st0 := { st0 with trace := st0.trace.push ⟨depth, programId, metas, data, 0⟩, returnData := programId }
-  if programId == systemProgram || programId == computeBudgetProgram || programId == loaderId || programId == loaderV1
-      || programId == loaderV2 || programId == voteProgram || programId == zkProofProgram
-      || (programId == Features.zkTokenProgram && Features.has m.features Features.zkToken) then
+  if m.isBuiltin programId then
     -- built into the runtime. The compute budget program's work is done before the transaction runs, and the
     -- two older loaders no longer accept instructions.
     let after := if programId == systemProgram then systemInstruction m st0 metas data
@@ -1388,9 +1392,14 @@ end
 
 /-- Processes a top-level instruction. A failed instruction leaves the accounts as they were. -/
 def process (m : Machine) (accounts : Array Account) (programId : ByteArray) (metas : Array Meta)
-    (data : ByteArray) : State :=
-  let st := execute m ⟨accounts, 0, Array.emptyWithCapacity 4, ByteArray.empty, finished, 0, "", Array.emptyWithCapacity 4, ByteArray.empty⟩ programId metas data 1
-  if st.status == finished then st else { st with accounts := accounts }
+    (data : ByteArray) : State := Id.run do
+  -- Each occurrence of an account in a top-level instruction has its combined message permissions.
+  let mut effective : Array Meta := Array.emptyWithCapacity metas.size
+  for mt in metas do
+    let flags := rights metas mt.index
+    effective := effective.push { mt with signer := flags &&& 2 != 0, writable := flags &&& 4 != 0 }
+  let st := execute m ⟨accounts, 0, Array.emptyWithCapacity 4, ByteArray.empty, finished, 0, "", Array.emptyWithCapacity 4, ByteArray.empty⟩ programId effective data 1
+  return if st.status == finished then st else { st with accounts := accounts }
 
 /-- Names for the standard program errors a program returns in `r0`. -/
 def errorName (r0 : UInt64) : String :=

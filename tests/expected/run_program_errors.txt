@@ -1,0 +1,7 @@
+standalone Custom(42), transaction Custom(42)
+standalone Custom(0), transaction Custom(0)
+standalone InvalidArgument, transaction InvalidArgument
+standalone InvalidError, transaction InvalidError
+standalone InvalidSeeds, transaction InvalidSeeds
+standalone Immutable, transaction Immutable
+standalone InvalidError, transaction InvalidError
