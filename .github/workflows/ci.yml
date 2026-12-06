@@ -23,6 +23,8 @@ jobs:
       - run: make test
       - name: the offline benchmark reports failed workloads
         run: tests/offline_benchmark.sh
+      - name: all ten benchmark account lookups must succeed
+        run: tests/offline_lookup.sh
       - name: a current-rules instruction difference fails the conformance target
         run: tests/conformance_exit.sh
       - name: a Lean program calls the token programs, from the command line
