@@ -1040,8 +1040,6 @@ def main : IO Unit := do
         fail s!"cannot read shard {id} of {dir}"
       logLengths := logLengths.push length
     IO.println s!"store        {dir}: slot {storeSlot}, built on the full snapshot of slot {fullSlot}, {workers} shards"
-    -- not a store until the update is through (and put back if it fails)
-    Sys.unlink s!"{dir}/state.json"
   -- (one page more, for the unpacker)
   let page ← Sys.mmapShared (4096 * (workers.toUInt64 + 1))
   let unpacking := page + 4096 * workers.toUInt64
@@ -1096,6 +1094,10 @@ def main : IO Unit := do
     Sys.close src.fd
     fromUnpacker := reading
     unpacker := pid
+  -- An update: not a store until it is through (and put back if it fails). Not before the processes are
+  -- started: a pipe or a process that cannot be had stops the load, and the store, untouched, is still one.
+  if incremental && !peek then
+    Sys.unlink s!"{dir}/state.json"
   -- ---- the stream: bytes → Zstandard → tar → accounts
   let tty ← Sys.isTty 2
   -- (on the clock that only moves forward: the wall clock, set back during a load, made the time it took
