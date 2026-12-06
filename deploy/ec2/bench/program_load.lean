@@ -34,9 +34,9 @@ def zeroBytes (n : Nat) : ByteArray := Sbpf.zeros ByteArray.empty n
 def statusKb (field : String) : IO Nat := do
   let text ← Sys.readFile "/proc/self/status" 65536
   let f := field.toUTF8
-  for hi : i in [0:text.size] do
+  for i in [0:text.size] do
     let mut hit := i + f.size <= text.size
-    for hj : j in [0:f.size] do
+    for j in [0:f.size] do
       if hit && text.get! (i + j) != f.get! j then
         hit := false
     if hit then
