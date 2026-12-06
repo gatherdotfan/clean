@@ -790,6 +790,9 @@ def cachePut (slots0 : Array Nat) (accounts0 : Array Sbpf.Account) (a : Sbpf.Acc
     accounts := accounts.push a
   return (slots, accounts)
 
+/-- `LtHash.toFile LtHash.zero`, made once: a sum of nothing, as a file (4096 zero bytes). -/
+def zeroFile : ByteArray := Sbpf.zeros ByteArray.empty 4096
+
 /-- What a worker holds of the accounts its transactions left this block, and what each adds to the lattice hash
 (`LtHash`; `--lattice-deltas`), found by address as `cachePlace` finds them: an account a transaction changed is
 often changed next by a transaction on the same worker, and is then not hashed again as that one found it. -/
@@ -846,7 +849,7 @@ def latticeDelta (r : Bank.Receipt) (before : Array Sbpf.Account) (memo0 : Memo)
     if a.lamports != 0 then
       inputs := inputs.push (LtHash.accountInput a.lamports a.data a.executable a.owner a.key)
   let adds := inputs.size
-  let mut f := LtHash.toFile LtHash.zero
+  let mut f := zeroFile
   for a in wases do
     if a.lamports != 0 then
       let noted := memo0.get a
@@ -899,7 +902,7 @@ says it was kept for (a block left part way, a worker that did not hold an accou
 counted): the block's sum is then worked out account by account. A worker that has ended stops the executor
 (`timedOut`). -/
 def takeDeltas (pool : Array Worker) (answers : Array UInt64) (stopFile : String) (slot : UInt64) : IO (Option ByteArray) := do
-  let mut f := LtHash.toFile LtHash.zero
+  let mut f := zeroFile
   let mut agree := true
   let mut since : UInt64 := 0
   for hw : wi in [0:pool.size] do
