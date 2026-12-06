@@ -1,0 +1,37 @@
+# Flag, reason class, applicable command(s), explanation. Node flags are informational.
+--identity never node,replay,snapshot node identity and block production
+--votes never node,replay,snapshot sends vote-service events
+--vote-port never node,replay,snapshot receives votes
+--vote-account never node,replay,snapshot configures voting
+--transactions never node,replay,snapshot reads or forwards transactions for block production
+--tpu-port never node,replay,snapshot accepts transactions
+--shadow never node,replay,snapshot simulates leading blocks
+--live live replay follows and fetches blocks
+--node live replay obtains the live chain tip and peers
+--fetchers live replay fetches missing blocks
+--block-watch live replay watches the live block spool
+--tvu-port live node receives network shreds
+--until live replay stops a live follower
+--from live snapshot contacts a snapshot RPC
+--url live snapshot downloads from a snapshot server
+--incremental-url live snapshot downloads from a snapshot server
+--find live snapshot discovers snapshot sources
+--nodes live snapshot queries a node directory
+--base live snapshot selects a discovered snapshot
+--private live snapshot probes private discovery addresses
+--warm live replay exercises warm startup and shutdown on a live chain
+--certs-aside live replay verifies certificates while following a live chain
+--state plumbing node,replay selects the staged state
+--blocks plumbing replay selects the fixed archive range
+--spool plumbing node selects the node's block directory
+--accounts plumbing snapshot selects each cell's private store
+--file plumbing snapshot selects the staged full archive
+--replace plumbing snapshot the sweep creates a fresh store per cell
+--expect plumbing snapshot the archive names supply the expected hashes
+--genesis plumbing replay the archived mainnet range uses the default mainnet slot time
+--resume plumbing replay selected when the start contains a saved checkpoint
+--timing output replay supplies the TSV timing measurements
+--json output node node report format
+--metrics output node node metrics endpoint
+--help output node,replay,snapshot prints usage
+--peek output snapshot inspects the archive without loading its store

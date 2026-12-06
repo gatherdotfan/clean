@@ -39,6 +39,12 @@ jobs:
         run: tests/offline_lookup.sh
       - name: benchmark account-store paths preserve spaces
         run: tests/benchmark_paths.sh
+      - name: the offline testbed sweeps a fixed block range and counts every replay process
+        run: |
+          tests/testbed_coverage.sh
+          tests/testbed.sh
+          sh tests/testbed_cpu.sh
+          python3 tests/testbed_snapshot.py
       - name: the offline runner builds current probes and records results
         run: tests/offline_runner.sh
       - name: a current-rules instruction difference fails the conformance target
