@@ -15,3 +15,5 @@ sixteen at a time: 8 of 8 inputs hash the same, to 32 bytes, to 2048 and into th
 what an account adds, kept and taken out again: 2048 bytes; true; nothing for no account: 0 bytes
 hashed together: 8 of 8 as when hashed alone
 the sum kept as bytes and added to by vector: true; and without: true
+output written after other bytes: 6 of 6 lengths as when made apart
+added from where they lie: true, and without the vector: true; past the end, nothing: true

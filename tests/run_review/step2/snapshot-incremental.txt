@@ -1,0 +1,2 @@
+frames       1,024 Zstandard frames, the largest unpacked to 10.1 GiB
+frames       32 Zstandard frames, the largest unpacked to 32.5 MiB

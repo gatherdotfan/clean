@@ -26,6 +26,7 @@ double 62
 ed25519 35
 ed25519_field 13
 epoch 0
+epoch_arithmetic 15
 epoch_partition_agave 1
 epochschedule 1
 epochwarmup 1

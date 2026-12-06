@@ -78,6 +78,54 @@ check-field6:
 	cmp build/field6.made build/field6.gen
 	@echo "field6: gen.c's routines are what leanc/code/field6.py makes"
 
+# The same for Ed25519's field arithmetic (Ed25519.Fe.Machine): leanc/code/fe25519.py's assembly.
+check-fe25519:
+	@mkdir -p build
+	python3 leanc/code/fe25519.py > build/fe25519.s
+	$(CC) -target x86_64-linux-gnu -c build/fe25519.s -o build/fe25519.o
+	python3 leanc/code/blob.py build/fe25519.o fe_mul fe_sq fe_add fe_sub > build/fe25519.made
+	sed -n '/^static const u8 code_fe_mul/,/};$$/p; /^static const u8 code_fe_sq/,/};$$/p; /^static const u8 code_fe_add/,/};$$/p; /^static const u8 code_fe_sub/,/};$$/p' leanc/gen.c > build/fe25519.gen
+	cmp build/fe25519.made build/fe25519.gen
+	@echo "fe25519: gen.c's routines are what leanc/code/fe25519.py makes"
+
+# The same for Ed25519's point operations (Ed25519.Proj.Machine.dbl and the others): leanc/code/ed25519_points.py.
+check-points:
+	@mkdir -p build
+	python3 leanc/code/ed25519_points.py > build/points.s
+	$(CC) -target x86_64-linux-gnu -c build/points.s -o build/points.o
+	python3 leanc/code/blob.py build/points.o pt_dbl pt_to_proj pt_to_point pt_add_cached pt_sub_cached > build/points.made
+	sed -n '/^static const u8 code_pt_/,/};$$/p' leanc/gen.c > build/points.gen
+	cmp build/points.made build/points.gen
+	@echo "points: gen.c's routines are what leanc/code/ed25519_points.py makes"
+
+# libzstd's decoder as machine code (lib/Encoding/ZstdCode.lean), made from leanc/code/zstd/ by leanc/code/zstd.py
+# with the clang and ld.lld of the Lean toolchain that lean-toolchain names: one pinned compiler, so the bytes
+# are the same wherever they are made. `make zstd-code` writes the file; `make check-zstd-code` (CI) requires
+# it to be what the source makes.
+ZSTD_TOOLS ?= $(shell lean --print-prefix 2>/dev/null)/bin
+
+zstd-code:
+	python3 leanc/code/zstd.py $(ZSTD_TOOLS) lib/Encoding/ZstdCode.lean build/zstd
+
+check-zstd-code:
+	python3 leanc/code/zstd.py $(ZSTD_TOOLS) build/ZstdCode.lean build/zstd
+	cmp build/ZstdCode.lean lib/Encoding/ZstdCode.lean
+	@echo "zstd: lib/Encoding/ZstdCode.lean is what leanc/code/zstd/ makes"
+
+# BLAKE3's AVX-512 code as machine code (lib/Crypto/Blake3Code.lean, for `--blake3 native`), made from
+# leanc/code/blake3/ by leanc/code/blake3.py with the clang and ld.lld of the Lean toolchain that lean-toolchain
+# names: one pinned compiler, so the bytes are the same wherever they are made. `make blake3-code` writes the
+# file; `make check-blake3-code` (CI) requires it to be what the source makes.
+BLAKE3_TOOLS ?= $(shell lean --print-prefix 2>/dev/null)/bin
+
+blake3-code:
+	python3 leanc/code/blake3.py $(BLAKE3_TOOLS) lib/Crypto/Blake3Code.lean build/blake3
+
+check-blake3-code:
+	python3 leanc/code/blake3.py $(BLAKE3_TOOLS) build/Blake3Code.lean build/blake3
+	cmp build/Blake3Code.lean lib/Crypto/Blake3Code.lean
+	@echo "blake3: lib/Crypto/Blake3Code.lean is what leanc/code/blake3/ makes"
+
 # Hosted build with sanitizers, for working on the compiler itself.
 build/leanc-debug: $(SRC)
 	@mkdir -p build
@@ -206,4 +254,4 @@ lean-gaps:
 clean:
 	rm -rf build
 
-.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 programs oracle votor-diff conformance lean-check lean-gaps proofs clean
+.PHONY: all run test snapshot-test from-c verify-seed update-seed check-field6 zstd-code check-zstd-code check-fe25519 check-points check-blake3-code blake3-code programs oracle votor-diff conformance lean-check lean-gaps proofs clean

@@ -575,7 +575,7 @@ def main : IO Unit := do
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, ByteArray.empty,
     Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, manifest.lamportsPerSignature,
     manifest.signatureCount⟩
-  let o : Options := ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, Parallel.programCacheDefault⟩
+  let o : Options := ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault, 0⟩
   -- ---- who pays: the richest identity, then the payers it funds
   let voters := (stakesOf manifest (epochOf manifest manifest.slot)).voters
   let mut source := ByteArray.empty

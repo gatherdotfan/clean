@@ -1,0 +1,2 @@
+legacy: shared empty instruction fields true, shared config true
+v1: shared empty instruction fields true, shared config true

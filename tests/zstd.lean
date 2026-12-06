@@ -16,7 +16,10 @@ window: copies that overlap what they write at every offset from 1 to 16,
 copies reaching back into earlier blocks, and blocks of one byte repeated.
 
 The hash of each original is written here, so a pass means this decoder
-gave back, byte for byte, what the reference compressor was given. -/
+gave back, byte for byte, what the reference compressor was given. Each is
+also decoded by libzstd's decoder (`Decoder.createNative`), which must give the
+same; where it does not run (the official toolchain), that is the one in Lean
+again. `tests/zstd_native.lean` compares the two further. -/
 
 def names : Array String := #["text-1", "text-19", "code-3", "code-22", "binary-9", "skewed-3", "skewed-long", "zeros",
   "random", "empty", "one-byte", "fast", "no-checksum", "two-frames", "skippable", "periodic-1", "periodic-w10", "periodic-19"]
@@ -42,9 +45,9 @@ def originals : Array String := #[
   "6588aa507a039b137dd0b76df8b192d39569231b713eae601f671288ccb45ad2",
   "6588aa507a039b137dd0b76df8b192d39569231b713eae601f671288ccb45ad2"]
 
-/-- Decompresses `b` fed `piece` bytes at a time. -/
-def inPieces (b : ByteArray) (piece : Nat) : ByteArray × Bool := Id.run do
-  let mut d := Zstd.Decoder.create
+/-- Decompresses `b` fed `piece` bytes at a time, from `fresh`. -/
+def inPiecesFrom (fresh : Zstd.Decoder) (b : ByteArray) (piece : Nat) : ByteArray × Bool := Id.run do
+  let mut d := fresh
   let mut all := ByteArray.empty
   let mut o := 0
   while o < b.size do
@@ -53,7 +56,20 @@ def inPieces (b : ByteArray) (piece : Nat) : ByteArray × Bool := Id.run do
     d := next
     all := all ++ out
     o := stop
-  return (all, d.error == "" && d.atEnd)
+  let complete := d.error == "" && d.atEnd
+  -- (libzstd's decoder gives its memory back)
+  return (all, complete && d.release.native == 0)
+
+def inPieces (b : ByteArray) (piece : Nat) : ByteArray × Bool := inPiecesFrom Zstd.Decoder.create b piece
+
+/-- What a decoder from `fresh` makes of all of `b` at once: the output, or the reason it is refused. -/
+def whole (fresh : Zstd.Decoder) (b : ByteArray) : ByteArray × String :=
+  let (d, out) := fresh.feed b
+  let seen := if d.error != "" then (ByteArray.empty, d.error)
+    else if !d.atEnd then (ByteArray.empty, "the stream ends early")
+    else (out, "")
+  -- (libzstd's decoder gives its memory back)
+  if d.release.native != 0 then (ByteArray.empty, "not released") else seen
 
 def xorshift (x : UInt64) : UInt64 :=
   let x := x ^^^ (x <<< 13)
@@ -61,8 +77,9 @@ def xorshift (x : UInt64) : UInt64 :=
   x ^^^ (x <<< 17)
 
 def main : IO Unit := do
-  let mut whole := 0
+  let mut wholes := 0
   let mut pieces := 0
+  let mut natives := 0
   for i in [0:names.size] do
     let b ← IO.FS.readBinFile s!"tests/zstd/{names[i]!}.zst"
     let (out, why) := Zstd.decompress b
@@ -71,11 +88,17 @@ def main : IO Unit := do
     let (again, complete) := inPieces b (if b.size < 2000 then 1 else 61)
     let samePieces := complete && Hex.encode (Sha256.hash again) == originals[i]!
     if same then
-      whole := whole + 1
+      wholes := wholes + 1
     if samePieces then
       pieces := pieces + 1
+    -- libzstd's decoder: all at once, and in the same pieces
+    let (byNative, whyNative) := whole Zstd.Decoder.createNative b
+    let (byNativePieces, nativeComplete) := inPiecesFrom Zstd.Decoder.createNative b (if b.size < 2000 then 1 else 61)
+    if whyNative == "" && nativeComplete && Hex.encode (Sha256.hash byNative) == originals[i]!
+        && Hex.encode (Sha256.hash byNativePieces) == originals[i]! then
+      natives := natives + 1
     IO.println s!"{names[i]!}: {b.size} bytes to {out.size}: {if same then "the original" else s!"WRONG ({why})"}{if samePieces then "" else ", WRONG in pieces"}"
-  IO.println s!"{whole} of {names.size} give back the original; {pieces} also when fed in pieces"
+  IO.println s!"{wholes} of {names.size} give back the original; {pieces} also when fed in pieces; {natives} also by libzstd's decoder"
 
   -- a stream cut short is not mistaken for a whole one
   let text ← IO.FS.readBinFile "tests/zstd/text-19.zst"
@@ -92,6 +115,7 @@ def main : IO Unit := do
   let mut refused := 0
   let mut decoded := 0
   let mut digest : UInt64 := 0
+  let mut agree := 0
   for round in [0:400] do
     let source ← IO.FS.readBinFile s!"tests/zstd/{names[round % 5]!}.zst"
     let mut b := source
@@ -107,4 +131,8 @@ def main : IO Unit := do
       digest := digest * 31 + out.size.toUInt64
     else
       refused := refused + 1
-  IO.println s!"400 damaged streams: {refused} refused, {decoded} decoded, digest {digest}"
+    -- (refused by both, or decoded by both to the same bytes)
+    let (byNative, whyNative) := whole Zstd.Decoder.createNative b
+    if (why == "") == (whyNative == "") && out == byNative then
+      agree := agree + 1
+  IO.println s!"400 damaged streams: {refused} refused, {decoded} decoded, digest {digest}; libzstd's decoder agrees on {agree}"

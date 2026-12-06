@@ -184,10 +184,23 @@ def distinct (keys : ByteArray) : ByteArray := Id.run do
       at_ := at_ + 1
   return out
 
+/-- What `partition` divides among the blocks: the stake account `key` hashed with `seed`. It does not depend
+on how many blocks there are, so it can be worked out before that is known. (A blockhash and an address of 32
+bytes each are hashed where they lie, `SipHash.hash13Of64`.) -/
+def partitionHash (seed key : ByteArray) : UInt64 :=
+  if seed.size == 32 && key.size == 32 then SipHash.hash13Of64 0 0 seed 0 key 0
+  else SipHash.hash13 0 0 (seed ++ key)
+
 /-- Which of `partitions` blocks pays the reward of the stake account `key`: the blocks are numbered from
 the one after the epoch's first, whose parent's blockhash is `seed`. -/
 def partition (seed key : ByteArray) (partitions : UInt64) : UInt64 :=
-  Fast.mulHi partitions (SipHash.hash13 0 0 (seed ++ key))
+  Fast.mulHi partitions (partitionHash seed key)
+
+/-- `partition seed (rows.extract at_ (at_ + 32)) partitions`, the address read in place (`SipHash.hash13Of64`)
+when the seed is a blockhash's 32 bytes and the address lies whole in `rows`; else as `partition`. -/
+def partitionAt (seed rows : ByteArray) (at_ : Nat) (partitions : UInt64) : UInt64 :=
+  if seed.size == 32 && at_ + 32 <= rows.size then Fast.mulHi partitions (SipHash.hash13Of64 0 0 seed 0 rows at_)
+  else partition seed (rows.extract at_ (at_ + 32)) partitions
 
 -- ------------------------------------------------------------------- budget
 

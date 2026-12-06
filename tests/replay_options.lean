@@ -8,11 +8,11 @@ def report (args : Array String) : IO Unit := do
   | some opts =>
     let b := opts.block
     IO.println s!"state {opts.stateDir}, blocks {opts.blocksDir}, live {b.live}, status '{b.stopFile}'"
-    IO.println s!"workers {opts.workerCount}, spin {opts.workerSpinUs}, dispatch {b.dispatch}, program cache {b.programCache}"
+    IO.println s!"workers {opts.workerCount}, spin {opts.workerSpinUs}, dispatch {b.dispatch}, program cache {b.programCache}, reward workers {b.rewardWorkers}"
     IO.println s!"fetchers {opts.fetchers}, node {opts.node}, signatures {opts.checkers}, timing {b.timing}"
 
 def main : IO Unit := do
   let args := #["leansol", "replay", "--state", "store", "--blocks", "spool"]
   report args
   report #["leansol", "replay", "--state", "store", "--blocks", "spool", "--live", "--workers", "5", "--dispatch", "7", "--worker-spin-us", "9",
-    "--program-cache", "12", "--fetchers", "21", "--node", "127.0.0.1:1000", "--signatures", "2", "--timing"]
+    "--program-cache", "12", "--reward-workers", "6", "--fetchers", "21", "--node", "127.0.0.1:1000", "--signatures", "2", "--timing"]
