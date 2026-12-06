@@ -43,6 +43,8 @@ jobs:
         run: tests/run_program_registry.sh
       - name: the local simulator uses the transaction name for a returned program error
         run: tests/run_program_errors.sh
+      - name: the directory reader bounds retries across ordinary publications
+        run: tests/directory_read_retries.sh
       - name: a block of mainnet verifies offline
         run: ./build/leansol block --file tests/blocks/mainnet-474319150.block | grep -q '203 signatures, all valid'
       - name: conformance requires a complete fixture list
