@@ -1506,30 +1506,47 @@ def account : IO Unit := do
   let key := Base58.decode address
   if key.size != 32 then
     fail s!"'{address}' is not an address\n{usage}"
-  let state ← Sys.readFile s!"{dir}/state.json" 65536
-  if state.size == 0 then
-    fail s!"{dir} holds no store (load one with: leansol snapshot)"
-  let shards := (RunBlock.number (RunBlock.jsonField state "shards" 0)).toNat
-  -- (the seed is kept as sixteen hexadecimal digits: as a decimal number it may not fit what the number reader accepts)
-  let seedBytes := Hex.decode (RunBlock.jsonField state "seed" 0)
-  let seed := Wire.u64 seedBytes 0
-  if shards == 0 || seedBytes.size != 8 then
-    fail s!"{dir}/state.json is not readable"
-  if RunBlock.jsonField state "format" 0 != "2" then
-    fail s!"{dir} was written in another format of the store; load the snapshot again"
-  let id := Accounts.shardOf key 0 shards
-  let shard ← Accounts.Shard.openRead dir id seed
-  if shard.failed then
-    fail s!"cannot open shard {id} of {dir}"
-  let (entry, loc) ← shard.locate ByteArray.empty key 0
-  if entry == 0 then
-    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
-  if loc == Accounts.none_ then
+  -- A load or update may replace the store while it is read: between reading state.json and opening the shard,
+  -- the shard can be the new store's while state.json said the old one's slot. So state.json is read again
+  -- after the account, and the account looked up again if it changed (a few times at most).
+  let mut state := ByteArray.empty
+  let mut id := 0
+  let mut found := false
+  let mut r := ByteArray.empty
+  let mut settled := false
+  let mut tries := 0
+  while !settled && tries < 3 do
+    tries := tries + 1
+    state ← Sys.readFile s!"{dir}/state.json" 65536
+    if state.size == 0 then
+      fail s!"{dir} holds no store (load one with: leansol snapshot)"
+    let shards := (RunBlock.number (RunBlock.jsonField state "shards" 0)).toNat
+    -- (the seed is kept as sixteen hexadecimal digits: as a decimal number it may not fit what the number reader accepts)
+    let seedBytes := Hex.decode (RunBlock.jsonField state "seed" 0)
+    let seed := Wire.u64 seedBytes 0
+    if shards == 0 || seedBytes.size != 8 then
+      fail s!"{dir}/state.json is not readable"
+    if RunBlock.jsonField state "format" 0 != "2" then
+      fail s!"{dir} was written in another format of the store; load the snapshot again"
+    id := Accounts.shardOf key 0 shards
+    let shard ← Accounts.Shard.openRead dir id seed
+    if shard.failed then
+      fail s!"cannot open shard {id} of {dir}"
+    let (entry, loc) ← shard.locate ByteArray.empty key 0
+    if entry == 0 then
+      fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
+    found := loc != Accounts.none_
+    if found then
+      r ← shard.recordAt ByteArray.empty loc
+      if r.size == 0 then
+        fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
+    shard.release
+    settled := (← Sys.readFile s!"{dir}/state.json" 65536) == state
+  if !settled then
+    fail s!"the store in {dir} kept changing while the account was read: try again"
+  if !found then
     IO.println s!"{address}: no such account at slot {RunBlock.jsonField state "slot" 0}"
     Sys.exit 1
-  let r ← shard.recordAt ByteArray.empty loc
-  if r.size == 0 then
-    fail s!"shard {id} of {dir} cannot be read: {← shard.fault ByteArray.empty loc}"
   let data := Accounts.recData r
   let dataLen := Accounts.recDataLen r
   if r.size < Accounts.headerSize || data.size != dataLen then
