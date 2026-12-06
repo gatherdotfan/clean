@@ -65,13 +65,16 @@ def isHex (s : String) : Bool := Id.run do
 /-- A decimal number that fits in 64 bits, or `none`. -/
 def number (s : String) : Option UInt64 := Id.run do
   let b := s.toUTF8
-  if b.size == 0 || b.size > 19 then
+  if b.size == 0 then
     return none
   let mut v : UInt64 := 0
   for c in b do
     if c < 48 || c > 57 then
       return none
-    v := v * 10 + (c - 48).toUInt64
+    let digit := (c - 48).toUInt64
+    if v > (0xFFFFFFFFFFFFFFFF - digit) / 10 then
+      return none
+    v := v * 10 + digit
   return some v
 
 def fail (msg : String) : IO Unit := do
