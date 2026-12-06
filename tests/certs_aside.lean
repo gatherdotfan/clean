@@ -1,0 +1,137 @@
+import Prover
+
+/-! `leansol replay --live --certs-aside` checks the certificates that make blocks final in a process of its
+own (`Prover`): its answer must be `Alpenglow.finalProven` of the same certificate, version and validators,
+whatever they are. Here a prover process is asked about good and bad certificates over 24 validators (BLS keys
+from secrets of their own, as tests/bls_certs.lean makes them; two with no BLS key, and one with no fee
+collector, which `Prover.votersBytes` must carry as they are), with the validators sent once for an epoch and
+then not again, then another epoch's; each answer is set beside the check made here. Also: one request at a
+time (a second is not sent while one is out), an answer taken only for its own block, and those of blocks made
+final dropped. -/
+
+open Bls12381
+
+def count : Nat := 24
+
+def mix (x : UInt64) : UInt64 :=
+  let z := x + 0x9e3779b97f4a7c15
+  let z := (z ^^^ (z >>> 30)) * 0xbf58476d1ce4e5b9
+  let z := (z ^^^ (z >>> 27)) * 0x94d049bb133111eb
+  z ^^^ (z >>> 31)
+
+def secretOf (k : Nat) : UInt64 := (mix (k.toUInt64 + 77) >>> 1) ||| 1
+
+def stakeOf (k : Nat) : UInt64 := 30000000000000000 / (k.toUInt64 + 25)
+
+def bitmapOf (ranks : Array Nat) (n : Nat) : ByteArray := Id.run do
+  let mut b := Fast.pushZeros (Fast.push16 (ByteArray.empty.push 0) n.toUInt64) ((n + 7) / 8)
+  for r in ranks do
+    b := b.set! (3 + r / 8) (b[3 + r / 8]! ||| (1 <<< (r % 8).toUInt8))
+  return b
+
+def ranksBelow (n : Nat) : Array Nat := Id.run do
+  let mut out : Array Nat := Array.emptyWithCapacity n
+  for k in [0:n] do
+    out := out.push k
+  return out
+
+/-- The validators with a BLS key, in rank order (stake falls with `k`): rank `r` is the `r`-th of them. -/
+def keyed : Array Nat := Id.run do
+  let mut out : Array Nat := Array.emptyWithCapacity count
+  for k in [0:count] do
+    if k != 5 && k != 11 then
+      out := out.push k
+  return out
+
+/-- The signatures of `message` by the validators `ks` (by `k`), added up. -/
+def signed (message : ByteArray) (ks : Array Nat) : ByteArray := Id.run do
+  let mut lo : UInt64 := 0
+  let mut hi : UInt64 := 0
+  for k in ks do
+    let t := lo + secretOf k
+    hi := hi + (if t < lo then 1 else 0)
+    lo := t
+  return ((hashToCurve message Alpenglow.voteDomain).scale #[lo, hi]).toBytes true
+
+/-- A footer's certificates that `slot`'s block is final, by one aggregate (no rewards). -/
+def certs (slot : UInt64) (block signature bitmap : ByteArray) : ByteArray :=
+  let b := Wire.putU64 (ByteArray.empty.push 1) slot ++ block
+  ((Wire.putU16 (b ++ signature) bitmap.size.toUInt64 ++ bitmap).push 0 |>.push 0).push 0
+
+/-- Asks `p` about block (`slot`, `id`) and waits for its answer. -/
+def answer (p0 : Prover.State) (slot : UInt64) (id : ByteArray) (version epoch : UInt64) (voters : Array Snapshot.Voter)
+    (c : ByteArray) : IO (Prover.State × Option Bool) := do
+  let mut p ← p0.check slot id version epoch voters c
+  for _ in [0:600] do
+    p ← p.wait 100
+    let (taken, found) := p.verdict slot id
+    if found.isSome then
+      return (taken, found)
+  return (p, none)
+
+def main : IO Unit := do
+  let mut voters : Array Snapshot.Voter := Array.emptyWithCapacity count
+  for k in [0:count] do
+    let key := (generator.scale #[secretOf k]).toBytes false
+    voters := voters.push ⟨Sha256.hash (ByteArray.empty.push k.toUInt8), Sha256.hash ((ByteArray.empty.push 1).push k.toUInt8),
+      stakeOf k, (if k == 5 || k == 11 then ByteArray.empty else key), (if k == 7 then ByteArray.empty else Sha256.hash (ByteArray.empty.push 9)), 0⟩
+  -- (another epoch's: the same validators but for the top four, whose stake moved to a newcomer)
+  let mut others : Array Snapshot.Voter := Array.emptyWithCapacity count
+  for hk : k in [4:count] do
+    others := others.push voters[k]!
+  others := others.push ⟨Sha256.hash "newcomer".toUTF8, Sha256.hash "newcomer node".toUTF8, 4 * stakeOf 0,
+    (generator.scale #[secretOf 99]).toBytes false, ByteArray.empty, 0⟩
+  let back := Prover.votersOf (Prover.votersBytes voters)
+  let mut same := back.size == voters.size
+  for hk : k in [0:min back.size voters.size] do
+    let a := back[k]!
+    let b := voters[k]!
+    if a.vote != b.vote || a.node != b.node || a.stake != b.stake || a.bls != b.bls || a.collector != b.collector || a.commission != b.commission then
+      same := false
+  IO.println s!"validators through votersBytes and back: {if same then "the same" else "NOT the same"}"
+  let version : UInt64 := 50093
+  let slot : UInt64 := 477663900
+  let block := Sha256.hash "a block".toUTF8
+  let forBlock := Alpenglow.vote 1 slot block version
+  let ranked := keyed.size
+  let good := certs slot block (signed forBlock keyed) (bitmapOf (ranksBelow ranked) ranked)
+  let few := certs slot block (signed forBlock #[0, 1, 2]) (bitmapOf (ranksBelow 3) ranked)
+  let cases : Array (String × UInt64 × UInt64 × Array Snapshot.Voter × ByteArray) := #[
+    ("all of them sign", 900, version, voters, good),
+    ("the same, the validators not sent again", 900, version, voters, good),
+    ("another shred version", 900, version + 1, voters, good),
+    ("three sign", 900, version, voters, few),
+    ("all sign, checked with another epoch's validators", 901, version, others, good),
+    ("and with the first epoch's again", 900, version, voters, good)]
+  let mut p ← Prover.start 16777216
+  IO.println s!"the process started: {p.on}"
+  let mut sent : Array Bool := Array.emptyWithCapacity cases.size
+  for hc : c in [0:cases.size] do
+    let (name, epoch, v, vs, cert) := cases[c]
+    let here := Alpenglow.finalProven (Alpenglow.parse cert) (Alpenglow.signers epoch vs) v
+    let before := p.sentEpoch
+    let (q, there) ← answer p (slot + 10 + c.toUInt64) (Sha256.hash (ByteArray.empty.push c.toUInt8)) v epoch vs cert
+    sent := sent.push (q.sentEpoch != before || c == 0)
+    p := q
+    let got := match there with
+      | some x => x
+      | none => false
+    let said := if there.isNone then "no answer" else if got then "true" else "false"
+    let agrees := there.isSome && got == here
+    IO.println s!"{name}: here {here}, aside {said}{if agrees then "" else " (DIFFERENT)"}"
+  let mut sentSaid := ""
+  for x in sent do
+    sentSaid := sentSaid ++ (if x then " yes" else " no")
+  IO.println s!"validators sent with the requests:{sentSaid}"
+  -- one at a time
+  let p1 ← p.check 5 (Sha256.hash "x".toUTF8) version 900 voters good
+  let p2 ← p1.check 6 (Sha256.hash "y".toUTF8) version 900 voters good
+  IO.println s!"a request out: {p1.out}, the second sent too: {p2.outSlot != p1.outSlot}"
+  let mut q := p2
+  for _ in [0:600] do
+    if !q.out then
+      break
+    q ← q.wait 100
+  let (_, other) := q.verdict 5 (Sha256.hash "not x".toUTF8)
+  let (_, its) := q.verdict 5 (Sha256.hash "x".toUTF8)
+  IO.println s!"its answer taken for another block: {other.isSome}, for its own: {its.isSome}; answers left: {q.slots.size}, once slot 5 is final: {(q.prune 5).slots.size}"
