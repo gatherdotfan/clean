@@ -152,6 +152,9 @@ def sha : Bool := cpuBits &&& 0x20000020 == 0x20000020
 /-- The shifts whose count is in any register (`shlx`, `shrx`, `sarx`: BMI2). -/
 def anyShift : Bool := cpuBits &&& 0x100 != 0
 
+/-- `mulx`, `shrx` and `bzhi` (BMI2): what Ed25519's field arithmetic (`Ed25519.Fe.Machine`) is made of. -/
+def bmi2 : Bool := cpuBits &&& 0x100 != 0
+
 /-- `mulx` (BMI2), and the additions that carry in either of two flags, `adcx` and `adox` (ADX): what
 `mulMont6` is made of. -/
 def adx : Bool := cpuBits &&& 0x80100 == 0x80100

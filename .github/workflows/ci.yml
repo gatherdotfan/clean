@@ -174,7 +174,9 @@ jobs:
           CC=clang make -B build/leanc-c
           make verify-seed
       - name: the machine code of the field routines in gen.c matches its source
-        run: CC=clang make check-field6
+        run: |
+          CC=clang make check-field6
+          CC=clang make check-fe25519
       - name: the build is reproducible
         # The same commit, cloned to another place and built with another time zone, locale and umask, must
         # give the same bytes: the hash a release publishes is one anyone can reproduce from its tag.

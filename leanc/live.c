@@ -73,6 +73,9 @@ void op_modes(Expr *e, char *m) {
     break;
   case OP_ARR_REPLICATE: m[1] = 'b'; break;
   case OP_FIELD6: m[0] = m[1] = m[2] = 'b'; break;
+  case OP_FE25519:
+    for (int i = 0; i < n; i++) m[i] = 'b';
+    break;
   case OP_RTCALL:
     for (int i = 0; i < n; i++) m[i] = e->own[i];
     break;
