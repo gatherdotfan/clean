@@ -1126,7 +1126,7 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   let mut which : Array Nat := Array.emptyWithCapacity (rows.size / 56)
   let mut starts : Vector UInt64 (partitions + 1) := Vector.replicate (partitions + 1) 0
   for k in [0:rows.size / 56] do
-    let p := (Epoch.partition blockhash (rows.extract (56 * k) (56 * k + 32)) partitions.toUInt64).toNat
+    let p := (Epoch.partitionAt blockhash rows (56 * k) partitions.toUInt64).toNat
     which := which.push p
     if h : p < partitions then
       starts := starts.set (p + 1) (starts[p + 1]'(by omega) + 1) (by omega)

@@ -47,7 +47,7 @@ def main : IO Unit := do
     return
   Sys.mkdir s!"{out}/log"
   let log ← Accounts.Shard.create s!"{out}/log" 0 seed
-  let world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  let world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let featureSlots := Features.slots (← featureAccounts world) manifest.slot
   manifest := { manifest with regimes := ← slotRegimes SlotTime.legacy world manifest }
   manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
