@@ -21,6 +21,8 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
+      - name: step-2 run review summarizes the recorded logs
+        run: tests/run_review.sh
       - name: the offline benchmark reports failed workloads
         run: tests/offline_benchmark.sh
       - name: all ten benchmark account lookups must succeed
@@ -153,6 +155,8 @@ jobs:
           ./build/leansol --help
       - name: verifier commands use a digest or the published image tag
         run: tests/verify_base_image.sh
+      - name: saved profiles use the matching client binary to name self time
+        run: tests/name_profile.sh
       - name: the checked-in compiler matches its source
         run: |
           make verify-seed

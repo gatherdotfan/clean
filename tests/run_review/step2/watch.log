@@ -1,0 +1,4 @@
+2026-12-06T08:00:00Z tip 90 · executed to 85 (5 behind, 10 ms a block) · blocks verified 1, invalid 0, bad signatures 0, repairs served 2 · egress 12 MB · disk 5% · memory 1/8 GiB · load 1 1 1
+2026-12-06T08:31:00Z tip 130 · executed to 106 (24 behind, 8 ms a block) · blocks verified 4, invalid 3, bad signatures 1, repairs served 50 · egress 345 MB · disk 8% · memory 2/8 GiB · load 2 1 1
+2026-12-06T08:31:01Z interrupted: stopping
+2026-12-06T08:31:03Z stopped. egress this run: 351 MB
