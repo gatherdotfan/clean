@@ -73,6 +73,9 @@ def usage : String :=
   "  --fetchers N   with --live: processes fetching missing blocks (default 24, at most 1024)\n" ++
   "  --workers N    run the transactions of each block on N processes, each as soon as those it depends on\n" ++
   "                 are kept (default 0: here, one after another)\n" ++
+  "  --worker-spin-us N  with --workers: a worker with nothing to do looks for its next transaction for N\n" ++
+  "                 microseconds, then sleeps until it is sent one (0: sleeps at once). By default it looks\n" ++
+  "                 2,000,000 times, a few milliseconds, as fast as it can\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -3303,6 +3306,7 @@ def main : IO Unit := do
   let mut interpret := false
   let mut checkers := 3
   let mut workerCount := 0
+  let mut workerSpinUs := Parallel.spinDefault
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
@@ -3353,6 +3357,8 @@ def main : IO Unit := do
         votes := (RunBlock.number v).toUInt16
       else if a == "--workers" then
         workerCount := (RunBlock.number v).toNat
+      else if a == "--worker-spin-us" then
+        workerSpinUs := min (RunBlock.number v) 60000000
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
@@ -3449,7 +3455,7 @@ def main : IO Unit := do
           Sys.close fd
         for fd in hearChecker do
           Sys.close fd
-        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin"
+        Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" workerSpinUs
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"
