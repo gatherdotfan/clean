@@ -82,7 +82,7 @@ account all write; 1, a quarter write one of four busy accounts, the rest any of
 one written now and then; 3, address tables: one in ten writes table 500 or 501, the others read one of them as
 their first account (their table), and write one of 30; 4, one in ten writes table 500, the others use one of 20
 accounts (a third write it), half of them through table 500 (read first, as their table), half by itself. -/
-def pick (kind t : Nat) (r : UInt64) : Array (Nat × Bool) :=
+def pick (kind _t : Nat) (r : UInt64) : Array (Nat × Bool) :=
   if kind == 0 then #[(0, true)]
   else if kind == 1 then
     (if r % 4 == 0 then #[(((r >>> 8) % 4).toNat, true)] else #[(((r >>> 8) % 60).toNat + 4, true)])
@@ -229,7 +229,8 @@ def sendOne (p : Planned) (s : Sim) (wi u : Nat) : Sim := Id.run do
   let (onWorker, holders, chained) := Parallel.tookIt s.onWorker s.holders s.chained u wi mine owns uses aligned p.unlocks p.deps
     p.writesTable
   let knows2 := if h : program < knows.size then knows.set program true h else knows
-  return { s with queues := queues, onWorker := onWorker, holders := holders, chained := chained, log := s.log.push (wi, u),
+  return { s with
+    queues := queues, onWorker := onWorker, holders := holders, chained := chained, log := s.log.push (wi, u),
     knows := if h : wi < s.knows.size then s.knows.set wi knows2 h else s.knows }
 
 /-- The sends of one round, as the loop `step` had before `Parallel.choose`: to each worker, while it has fewer
@@ -347,7 +348,8 @@ def keepIt (p : Planned) (s : Sim) (t : Nat) (vs out : Array UInt64) (rank : Arr
       if left == 0 && (if h : v < onWorker.size then onWorker[v] else 0) == Parallel.idle then
         ready := Parallel.insertRanked ready v rank
   let chained := Parallel.offer s.chained freed p.deps onWorker p.writesTable
-  return { s with state := state, seen := seen, onWorker := onWorker, waitsFor := waitsFor,
+  return { s with
+    state := state, seen := seen, onWorker := onWorker, waitsFor := waitsFor,
     ready := ready, chained := chained, kept := s.kept.push t }
 
 /-- The executor keeps the earliest answer that came, as `step` does. -/
