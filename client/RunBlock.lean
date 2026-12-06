@@ -200,8 +200,8 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
   -- the roots of sets found signed by the leader
   let mut signed : Array ByteArray := Array.emptyWithCapacity 16
   let mut nonce : UInt64 := 1
-  -- when each shred was last asked for
-  let mut asked : Vector UInt64 Shred.maxData := Vector.replicate Shred.maxData 0
+  -- when and from whom each shred was last requested
+  let mut asked : Vector (UInt64 × Nat) Shred.maxData := Vector.replicate Shred.maxData (0, 0)
   let started ← Sys.monoMs
   let deadline := started + budgetMs
   let mut round : UInt64 := 0
@@ -226,22 +226,27 @@ def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) 
       let mut sent := 0
       for h2 : i in [first:last + 1] do
         have hi : i < Shred.maxData := by have : i < last + 1 := h2.upper; omega
-        if shreds[i].size == 0 && sent < 400 && now - asked[i] >= 200 then
-          if (← Sys.monoMs) >= deadline then
+        let (askedAt, previousPeer) := asked[i]
+        if shreds[i].size == 0 && sent < 400 && now - askedAt >= 200 then
+          if peers.size == 0 || (← Sys.monoMs) >= deadline then
             break
-          asked := asked.set i now
-          -- prefer peers that have answered; fall back to the rest
           let mut chosen := peers.size
-          for _ in [0:peers.size] do
-            turn := (turn + 1) % peers.size.toUInt64
-            if h3 : chosen >= peers.size ∧ turn.toNat < peers.size then
-              if (peers[turn.toNat]'h3.right).state == 1 then
-                chosen := turn.toNat
-          if chosen >= peers.size then
-            turn := (turn + 1) % peers.size.toUInt64
-            chosen := turn.toNat
-          -- (with nobody to ask there is nothing to send)
+          if askedAt != 0 then
+            -- A retry for this position goes to the next candidate, even if it has yet to reply.
+            chosen := (previousPeer + 1) % peers.size
+          else
+            -- For a new position, rotate among peers that have replied, then fall back to the rest.
+            for _ in [0:peers.size] do
+              turn := (turn + 1) % peers.size.toUInt64
+              if h3 : turn.toNat < peers.size then
+                if (peers[turn.toNat]'h3).state == 1 then
+                  chosen := turn.toNat
+                  break
+            if chosen >= peers.size then
+              turn := (turn + 1) % peers.size.toUInt64
+              chosen := turn.toNat
           if h3 : chosen < peers.size then
+            asked := asked.set i (now, chosen)
             let p := peers[chosen]'h3
             port.send p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key wall nonce slot i.toUInt64)
             nonce := nonce + 1

@@ -1,0 +1,2 @@
+both responders got a request: true
+another candidate got the retry: true
