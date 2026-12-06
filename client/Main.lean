@@ -557,8 +557,7 @@ def main : IO Unit := do
   -- render while the tiles are still alive, so the shared pages are consistent
   let document ← Export.json sh cfg true
   killAll pids
-  if jsonFile != "" then
-    let _ ← Sys.writeFileAtomic jsonFile document.toUTF8
+  let fileOk ← if jsonFile == "" then pure true else Sys.writeFileAtomic jsonFile document.toUTF8
   let m := sh.metrics
   let summary := s!"nodes seen: {← m.get M.nodes}, signatures verified: {← m.get M.sigOk}, bad: {← m.get M.sigBad}, chain tip: {← m.get M.tipSlot}"
   if jsonOut then
@@ -566,3 +565,5 @@ def main : IO Unit := do
     IO.eprintln summary
   else
     IO.println summary
+  if !fileOk then
+    die s!"cannot write final JSON to {jsonFile}"
