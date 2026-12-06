@@ -86,6 +86,9 @@ def usage : String :=
   "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
   "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
   "                 registered is about 1.2 to 4 times that\n" ++
+  "  --reward-workers N  at an epoch's first block, work out the stake rewards in N processes, each a share of\n" ++
+  "                 the stake accounts (default 0: in this one, with 32 more reading the accounts ahead; at\n" ++
+  "                 most 64). The same rewards either way\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -954,61 +957,23 @@ def stopReading (pids : Array UInt64) : IO Unit := do
     while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
       pure ()
 
-/-- What the first block of `epoch` does before its transactions (`Solana.Epoch` has the arithmetic).
-`keys` are the addresses of all stake accounts that may be delegated, `supply` and `height` the lamports
-in existence and the number of blocks before this one, `blockhash` the parent block's. Returns the
-accounts as it leaves them; the supply; the stake rewards that the following blocks pay (56 bytes each:
-the stake account, its reward, and the stake and credits it then has), grouped by block, and where each
-block's begin; and the stakes of the epoch after this one. -/
-def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
-    (blockhash : ByteArray) (perBlock : UInt64) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
-  let ended := epoch - 1
-  let oldHistory ← world.get Sbpf.stakeHistorySysvar
-  -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
-  let count := keys.size / 32
-  let mut stakes : Array Staked := Array.emptyWithCapacity count
-  let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
-  let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
-  let mut effective : UInt64 := 0
-  let mut activating : UInt64 := 0
-  let mut deactivating : UInt64 := 0
-  let reading ← readAhead world keys
-  for k in [0:count] do
-    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
-    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
-      let d := Epoch.delegation a.data
-      let (e, warming, cooling) := Epoch.status d ended oldHistory.data
-      effective := Alpenglow.saturating effective e
-      activating := Alpenglow.saturating activating warming
-      deactivating := Alpenglow.saturating deactivating cooling
-      let mut v := Sbpf.accountAt validatorSlots validators d.voter
-      if v == Sbpf.notFound then
-        v := validators.size
-        validatorSlots := Sbpf.accountLink validatorSlots validators d.voter v
-        validators := validators.push (← world.get d.voter)
-      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
-  stopReading reading
-  -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
-  -- the stake delegated to each validator in the epoch that ended, and in the new one
-  let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
-  let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
-  let mut after : Vector UInt64 validators.size := Vector.replicate validators.size 0
-  for s in stakes do
-    let v := s.validator
-    if h : v < validators.size then
-      let (e, _, _) := Epoch.status s.delegation epoch history
-      before := before.set v (before[v] + s.effective)
-      after := after.set v (after[v] + e)
-  -- ---- the validators admitted to the epoch after this one: a vote account in today's layout with a BLS
-  -- key, stake, and enough lamports to pay its admission and still hold its account
-  let admission : UInt64 := 800000000
+/-- What a validator admitted to the next epoch pays for it, which is burned: 0.8 SOL. -/
+def admissionLamports : UInt64 := 800000000
+
+/-- Of `validators`, whose stake in the new epoch is `after`, those admitted to the epoch after `ended`'s
+next one (`turn`): a vote account in today's layout with a BLS key, stake, and enough lamports to pay its
+admission and still hold its account; in order of address. With them, whether each validator is admitted,
+and its terms, four words a validator (zeros for one not admitted): its commission as it stood an epoch or
+two ago, and its last entry of credits. -/
+def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epoch : UInt64) (validators : Array Sbpf.Account)
+    (after : Vector UInt64 validators.size) : Array Nat × (Vector Bool validators.size) × (Vector UInt64 (4 * validators.size)) := Id.run do
   let mut admitted : Array Nat := Array.emptyWithCapacity 1024
   let mut isAdmitted : Vector Bool validators.size := Vector.replicate validators.size false
   for h : v in [0:validators.size] do
     have hv : v < validators.size := h.upper
     let a := validators[v]
     if a.owner == Bank.voteProgram && a.data.size == 3762 && Wire.u32 a.data 0 == 3 && Wire.u8 a.data 144 == 1 && after[v] != 0
-        && a.lamports >= machine.rentMinimum 3762 + admission then
+        && a.lamports >= machine.rentMinimum 3762 + admissionLamports then
       -- (kept in order of address, as one of the accounts below lists them: moved down past those after it)
       let mut at_ := admitted.size
       admitted := admitted.push v
@@ -1022,10 +987,6 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
               continue
         break
       isAdmitted := isAdmitted.set v true
-  -- ---- every stake account's reward, and what its validator keeps of it
-  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
-  let mut stakeRewards : UInt64 := 0
-  let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
   -- (each admitted validator's commission, as it stood an epoch or two ago, and its last entry of credits)
   let mut terms : Vector UInt64 (4 * validators.size) := Vector.replicate (4 * validators.size) 0
   for v in admitted do
@@ -1039,16 +1000,19 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
         for h3 : i in [0:3] do
           have : i < 3 := h3.upper
           terms := terms.set (4 * v + 1 + i) (Wire.u64 credits (credits.size - 24 + 8 * i)) (by omega)
-  for s in stakes do
-    let v := s.validator
-    if h : v < validators.size then
-      let r := Epoch.reward s.delegation ended s.effective s.active s.balance s.minimum isAdmitted[v]
-        (terms[4 * v + 1]'(by omega)) (terms[4 * v + 2]'(by omega)) (terms[4 * v + 3]'(by omega)) before[v] (terms[4 * v]'(by omega))
-        (Features.has machine.features Features.inertStakes)
-      if r.due then
-        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (s.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
-        stakeRewards := stakeRewards + r.staker
-        kept := kept.set v (kept[v] + r.commission)
+  return (admitted, isAdmitted, terms)
+
+/-- The rest of `turn` once every stake account's reward is known: `rows` (56 bytes each, in the order of the
+stake accounts), their sum `stakeRewards`, and what each validator keeps of them (`kept`). Writes the accounts,
+works out the supply, groups the rewards by the block that pays each, and gives the next epoch's stakes.
+`hashes` holds each row's `Epoch.partitionHash` (8 bytes a row) where that was worked out already (`turnSplit`);
+empty, it is worked out here. `staked` is how many stake accounts were delegated (for the line printed). -/
+def turnClose (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (epoch supply height : UInt64)
+    (blockhash : ByteArray) (perBlock : UInt64) (oldHistory : Sbpf.Account) (history : ByteArray) (validators : Array Sbpf.Account)
+    (before after kept : Vector UInt64 validators.size) (admitted : Array Nat) (rows hashes : ByteArray) (stakeRewards : UInt64)
+    (staked : Nat) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  let ended := epoch - 1
+  let admission := admissionLamports
   -- ---- the accounts written: the admitted validators' stakes of the epoch that ended, on record
   let mut listing := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity (16 + 40 * admitted.size)) ended) admitted.size.toUInt64
   for v in admitted do
@@ -1103,11 +1067,10 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   -- budget of the epoch that ended has gone out
   -- (`perBlock` rewards to a block, as many as the slot time of the epoch's first block allows (`Epoch.rewardsPerBlock`),
   -- in one block at least and in no more than a tenth of a normal epoch's; in one block in a warm-up epoch:
-  -- `Epoch.rewardBlocks`. That is never more than the rewards need, plus one: the `min` changes nothing, and
-  -- only tells the prover how few blocks it is)
-  let each := max perBlock.toNat 1
+  -- `Epoch.rewardBlocks`. That is never more than the rewards, plus one: the `min` changes nothing, and only
+  -- tells the prover how few blocks it is)
   let blocks := (Epoch.rewardBlocks (scheduleOf manifest) epoch (rows.size / 56).toUInt64 perBlock).toNat
-  let partitions := min blocks ((rows.size / 56 + each - 1) / each + 1)
+  let partitions := min blocks (rows.size / 56 + 1)
   let oldRewards ← world.get Sbpf.epochRewardsSysvar
   let oldBudget ← world.get voteRewardAccount
   let mut record := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 81) (height + 1)) partitions.toUInt64 ++ blockhash
@@ -1126,7 +1089,9 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   let mut which : Array Nat := Array.emptyWithCapacity (rows.size / 56)
   let mut starts : Vector UInt64 (partitions + 1) := Vector.replicate (partitions + 1) 0
   for k in [0:rows.size / 56] do
-    let p := (Epoch.partitionAt blockhash rows (56 * k) partitions.toUInt64).toNat
+    -- (`Epoch.partition`, its hash worked out already or here)
+    let p := (if hashes.size == 0 then Epoch.partitionAt blockhash rows (56 * k) partitions.toUInt64
+      else Fast.mulHi partitions.toUInt64 (Wire.u64 hashes (8 * k))).toNat
     which := which.push p
     if h : p < partitions then
       starts := starts.set (p + 1) (starts[p + 1]'(by omega) + 1) (by omega)
@@ -1148,8 +1113,496 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
       let a := validators[v]
       voters := voters.push ⟨a.key, a.data.extract 4 36, after[v], a.data.extract 145 193, a.data.extract 100 132, Wire.u16 a.data 132⟩
       total := total + after[v]
-  IO.println s!"epoch {epoch}: {stakes.size} stake accounts, {admitted.size} validators admitted; {Fmt.thousands (paid + incinerated + burned)} lamports of commission and {Fmt.thousands stakeRewards} of stake rewards, the latter to {rows.size / 56} accounts over {partitions} blocks; the epoch's budget is {Fmt.thousands budget}"
+  IO.println s!"epoch {epoch}: {staked} stake accounts, {admitted.size} validators admitted; {Fmt.thousands (paid + incinerated + burned)} lamports of commission and {Fmt.thousands stakeRewards} of stake rewards, the latter to {rows.size / 56} accounts over {partitions} blocks; the epoch's budget is {Fmt.thousands budget}"
   return (writes, supplyNow, grouped, starts.toArray, ⟨epoch + 1, total, voters⟩)
+
+/-! ### The turn's stake rewards in processes of their own (`--reward-workers`)
+
+`turnSplit` works out what `turn` does with the stake accounts cut in `workers` shares, each a run of them in
+order, each worked through by a process of its own, forked from this one so that it sees the accounts as they
+are now; this process puts together what they find, in the order of the shares, between three phases:
+
+- A: each reads its stake accounts and the delegations, and the stake of each in the epoch that ended; it sends
+  back the cluster's effective, activating and deactivating stake in it, as far as its share goes, and the
+  validators it met, in the order it met them, with the stake delegated to each. Here they are put together:
+  the validators in the order the shares met them (the order `turn` meets them in, one after another), and the
+  stake history with the epoch that ended (`Epoch.historyWith`), from the three sums;
+- B: each works out the stake of each delegation in the new epoch, by that history, and sends back the stake
+  delegated to each of its validators in it. Here: the validators admitted, and their terms (`admission`);
+- C: each works out the reward of each of its stake accounts (`Epoch.reward`) with the validators' terms and
+  stake in the epoch that ended, and sends back the rows of those due (as `turn` makes them), what
+  `Epoch.partition` hashes for each (`Epoch.partitionHash`), their sum, and what each validator keeps.
+
+Sums of stake saturate (`Alpenglow.saturating`), the others wrap: either way they come out the same whatever
+order they are added in, so the totals are those `turn` adds up one stake account after another; the rows,
+put one share after another, are `turn`'s, in its order; `turnClose` does the rest. Every output is the same,
+byte for byte.
+
+What goes back and forth is in memory the processes share (mapped before the first fork; a page is made only
+once it is written): per process 64 bytes of sums (`Split.ctl`); what this process sends them (`Split.glob`): the
+three sums of phase A, then 48 bytes a validator (admitted, its terms, the stake delegated to it in the epoch
+that ended); 64 bytes for each validator a process met (`Split.voter`: its address, the stake delegated to it in
+the epoch that ended and in the new one, what it keeps, and where it is among all the validators); and the rows
+(`Split.rowAt`) and their hashes (`Split.hashAt`), each process's from where its share's first stake account
+would be. A process says it is through a phase by writing a byte down a pipe of its own; this process says to go
+on by a byte down another (and to stop by closing it). A process that ends before it is through closes its pipe
+with it, and this one then reads its end: the turn is then worked out here, as `turn` does, and the same. -/
+
+/-- The memory `turnSplit`'s processes share, and how it is laid out (see above). -/
+structure Split where
+  base : UInt64
+  size : UInt64
+  workers : UInt64
+  /-- how many stake accounts there are -/
+  count : UInt64
+
+/-- The most processes `turnSplit` starts (it keeps two pipes a process open). -/
+def splitMost : Nat := 64
+
+/-- Where share `i`'s stake accounts begin among them all. -/
+def Split.lo (s : Split) (i : UInt64) : UInt64 := if s.workers == 0 then 0 else i * s.count / s.workers
+
+/-- Process `i`'s sums: [0] the cluster's effective, [8] activating, [16] deactivating stake in the epoch that
+ended as far as its share goes; [24] how many validators it met, [32] the sum of its stake rewards, [40] how many
+rows, [48] how many of its stake accounts are delegated. -/
+def Split.ctl (s : Split) (i : UInt64) : UInt64 := s.base + 64 * i
+
+/-- What this process sends: [0], [8], [16] the three sums; from [64], 48 bytes a validator. -/
+def Split.glob (s : Split) : UInt64 := s.base + 64 * s.workers
+
+/-- Validator `g` among them all, as this process sends it: [0] 1 if admitted, [8] its commission, [16] [24]
+[32] its last entry of credits, [40] the stake delegated to it in the epoch that ended. -/
+def Split.validator (s : Split) (g : UInt64) : UInt64 := s.glob + 64 + 48 * g
+
+/-- Validator `j` that process `i` met: [0] its address, [32] the stake delegated to it in the epoch that ended
+and [40] in the new one, as far as the share goes, [48] what it keeps of the share's rewards, [56] where it is
+among all the validators (`Split.validator`). -/
+def Split.voter (s : Split) (i j : UInt64) : UInt64 := s.glob + 64 + 48 * s.count + 64 * (s.lo i + j)
+
+/-- Where process `i`'s rows and their hashes go. -/
+def Split.rowAt (s : Split) (i : UInt64) : UInt64 := s.glob + 64 + 112 * s.count + 56 * s.lo i
+def Split.hashAt (s : Split) (i : UInt64) : UInt64 := s.glob + 64 + 168 * s.count + 8 * s.lo i
+
+/-- How many bytes the memory of `workers` processes and `count` stake accounts needs, in whole pages. -/
+def Split.bytesFor (workers count : Nat) : UInt64 :=
+  ((64 * workers.toUInt64 + 64 + 176 * count.toUInt64) + 4095) / 4096 * 4096
+
+/-- Writes one byte down a pipe; false if it cannot. -/
+def pipeSay (fd : UInt64) : IO Bool := do
+  let b := Sys.scratch 8
+  let p := Unsafe.addr b + 24
+  Mem.store8 p 1
+  for _ in [0:1000] do
+    let r ← Sys.syscall 1 fd p 1 0 0 0
+    if r == 1 then
+      return true
+    if !(Sys.isErr r && Sys.errno r == 4) then
+      return false
+  return false
+
+/-- Reads one byte from a pipe, waiting for it; false at its end (no process left that may write to it). -/
+def pipeHear (fd : UInt64) : IO Bool := do
+  let b := Sys.scratch 8
+  let p := Unsafe.addr b + 24
+  repeat
+    let r ← Sys.syscall 0 fd p 1 0 0 0
+    if r == 1 then
+      return true
+    if !(Sys.isErr r && Sys.errno r == 4) then
+      return false
+  return false
+
+/-- `n` bytes of the shared memory at `at_`, as an array. -/
+def bytesOf (at_ : UInt64) (n : Nat) : IO ByteArray := do
+  let buf := Sys.scratch n
+  Mem.copy (Unsafe.addr buf + 24) at_ n.toUInt64
+  Sys.setSize buf n.toUInt64
+
+/-- Copies `b` into the shared memory at `at_`. -/
+def bytesTo (at_ : UInt64) (b : ByteArray) : IO Unit :=
+  Mem.copy at_ (Unsafe.addr b + 24) b.size.toUInt64
+
+/-- What process `me` of `turnSplit`'s does with its share of the stake accounts `keys` (see above): `go` is the
+pipe it is told to go on by, `done` the one it says it is through a phase by. It ends when told to stop, or when
+this process is gone. -/
+def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (machine : Sbpf.Machine) (keys : ByteArray)
+    (epoch : UInt64) (oldHistory blockhash : ByteArray) : IO Unit := do
+  let ended := epoch - 1
+  -- (no further than the stake accounts go: the `min` changes nothing, and tells the prover so)
+  let lo := min (s.lo me).toNat (keys.size / 32)
+  let hi := min (s.lo (me + 1)).toNat (keys.size / 32)
+  -- ---- A: the stake accounts, their delegations and their stake in the epoch that ended (as `turn`)
+  let mut stakes : Array Staked := Array.emptyWithCapacity (hi - lo)
+  let mut voters : Array Sbpf.Account := Array.emptyWithCapacity 1024
+  let mut voterSlots : Array UInt64 := Array.replicate 65536 0
+  let mut before : Array UInt64 := Array.emptyWithCapacity 1024
+  let mut effective : UInt64 := 0
+  let mut activating : UInt64 := 0
+  let mut deactivating : UInt64 := 0
+  for k in [lo:hi] do
+    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
+    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
+      let d := Epoch.delegation a.data
+      let (e, warming, cooling) := Epoch.status d ended oldHistory
+      effective := Alpenglow.saturating effective e
+      activating := Alpenglow.saturating activating warming
+      deactivating := Alpenglow.saturating deactivating cooling
+      let mut v := Sbpf.accountAt voterSlots voters d.voter
+      if v == Sbpf.notFound then
+        v := voters.size
+        voterSlots := Sbpf.accountLinkGrowing voterSlots voters d.voter
+        voters := voters.push (absent d.voter)
+        before := before.push 0
+      if h : v < before.size then
+        before := before.set v (before[v] + e)
+      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+  let ctl := s.ctl me
+  Mem.store64 ctl effective
+  Mem.store64 (ctl + 8) activating
+  Mem.store64 (ctl + 16) deactivating
+  Mem.store64 (ctl + 24) voters.size.toUInt64
+  Mem.store64 (ctl + 48) stakes.size.toUInt64
+  for h : j in [0:voters.size] do
+    bytesTo (s.voter me j.toUInt64) (voters[j]'h.upper).key
+    Mem.store64 (s.voter me j.toUInt64 + 32) (if h2 : j < before.size then before[j] else 0)
+  if !(← pipeSay done) || !(← pipeHear go) then
+    return
+  -- ---- B: the stake of each in the new epoch, by the history with the epoch that ended
+  let history := Epoch.historyWith oldHistory ended (← Mem.load64 s.glob) (← Mem.load64 (s.glob + 8)) (← Mem.load64 (s.glob + 16))
+  let mut after : Array UInt64 := Array.replicate voters.size 0
+  for st in stakes do
+    let v := st.validator
+    if h : v < after.size then
+      let (e, _, _) := Epoch.status st.delegation epoch history
+      after := after.set v (after[v] + e)
+  for h : j in [0:after.size] do
+    Mem.store64 (s.voter me j.toUInt64 + 40) (after[j]'h.upper)
+  if !(← pipeSay done) || !(← pipeHear go) then
+    return
+  -- ---- C: each reward, with its validator's terms and stake (where it is among all, as this process says)
+  let mut terms : Array UInt64 := Array.emptyWithCapacity (6 * voters.size)
+  for j in [0:voters.size] do
+    let at_ := s.validator (← Mem.load64 (s.voter me j.toUInt64 + 56))
+    for i in [0:6] do
+      terms := terms.push (← Mem.load64 (at_ + 8 * i.toUInt64))
+  let inert := Features.has machine.features Features.inertStakes
+  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
+  let mut hashes := ByteArray.emptyWithCapacity (8 * stakes.size)
+  let mut stakeRewards : UInt64 := 0
+  let mut kept : Array UInt64 := Array.replicate voters.size 0
+  for st in stakes do
+    let v := st.validator
+    if h : 6 * v + 5 < terms.size ∧ v < kept.size then
+      let r := Epoch.reward st.delegation ended st.effective st.active st.balance st.minimum (terms[6 * v]'(by omega) != 0)
+        (terms[6 * v + 2]'(by omega)) (terms[6 * v + 3]'(by omega)) (terms[6 * v + 4]'(by omega)) (terms[6 * v + 5]'(by omega))
+        (terms[6 * v + 1]'(by omega)) inert
+      if r.due then
+        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (st.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
+        hashes := Wire.putU64 hashes (Epoch.partitionHash blockhash st.key)
+        stakeRewards := stakeRewards + r.staker
+        kept := kept.set v (kept[v]'h.2 + r.commission) h.2
+  bytesTo (s.rowAt me) rows
+  bytesTo (s.hashAt me) hashes
+  Mem.store64 (ctl + 32) stakeRewards
+  Mem.store64 (ctl + 40) (rows.size / 56).toUInt64
+  for h : j in [0:kept.size] do
+    Mem.store64 (s.voter me j.toUInt64 + 48) (kept[j]'h.upper)
+  if !(← pipeSay done) then
+    return
+  -- (and waits to be told to stop, so that it never ends before the others are through: one whose parent
+  -- ended would end with it)
+  let _ ← pipeHear go
+
+/-- What `turnSplit` returns when it cannot work out the turn (the reason is beside it). -/
+def turnNone : Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes :=
+  (Array.emptyWithCapacity 0, 0, ByteArray.empty, Array.emptyWithCapacity 0, ⟨0, 0, Array.emptyWithCapacity 0⟩)
+
+/-- Closes every descriptor of `fds`. -/
+def closeAll (fds : Array UInt64) : IO Unit := do
+  for fd in fds do
+    Sys.close fd
+
+/-- Descriptor `i` of `fds` (`turnSplit`'s pipes: [4j] and [4j+1] process j's go, read and write ends, [4j+2] and
+[4j+3] its done). -/
+def fdOf (fds : Array UInt64) (i : Nat) : UInt64 := if h : i < fds.size then fds[i] else 0xFFFFFFFF
+
+/-- Whether each of `k` processes has said it is through the phase (in order); false if one ended first. -/
+def splitThrough (fds : Array UInt64) (k : Nat) : IO Bool := do
+  for j in [0:k] do
+    if !(← pipeHear (fdOf fds (4 * j + 2))) then
+      return false
+  return true
+
+/-- Tells each of `k` processes to go on. -/
+def splitGoOn (fds : Array UInt64) (k : Nat) : IO Unit := do
+  for j in [0:k] do
+    let _ ← pipeSay (fdOf fds (4 * j + 1))
+
+/-- `turnSplit` gives up, saying `why`: the first process (`pid`) killed and waited for (the others end with it),
+the descriptors this process kept (`mine`) closed, the memory let go. -/
+def splitGiveUp (pid : UInt64) (mine : Array UInt64) (base size : UInt64) (why : String)
+    : IO (String × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  if !(Sys.isErr pid) then
+    Sys.kill pid 9
+    while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
+      pure ()
+  closeAll mine
+  Sys.unmap base size
+  return (why, turnNone)
+
+/-- `turn`, worked out by `workers` processes (see above). Returns "" and what `turn` returns; or why it could not
+(nothing is left of it then: `turn` works it out instead). -/
+def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock : UInt64)
+    : IO (String × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  let started ← Sys.monoMs
+  let ended := epoch - 1
+  let count := keys.size / 32
+  let k := min workers splitMost
+  let oldHistory ← world.get Sbpf.stakeHistorySysvar
+  -- ---- the memory, and two pipes a process: [4i] and [4i+1] go (read, write), [4i+2] and [4i+3] done
+  let size := Split.bytesFor k count
+  -- (mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0): pages made as they are written)
+  let base ← Sys.syscall 9 0 size 3 0x21 0xFFFFFFFFFFFFFFFF 0
+  if Sys.isErr base then
+    return (s!"no shared memory ({size} bytes): error {Sys.errno base}", turnNone)
+  let s : Split := ⟨base, size, k.toUInt64, count.toUInt64⟩
+  let mut fds : Array UInt64 := Array.emptyWithCapacity (4 * k)
+  for _ in [0:2 * k] do
+    let two := Sys.scratch 8
+    let r ← Sys.syscall 22 (Unsafe.addr two + 24) 0 0 0 0 0
+    if Sys.isErr r then
+      closeAll fds
+      Sys.unmap base size
+      return (s!"no pipe: error {Sys.errno r}", turnNone)
+    fds := fds.push (← Mem.load32 (Unsafe.addr two + 24))
+    fds := fds.push (← Mem.load32 (Unsafe.addr two + 28))
+  -- ---- the processes: this one starts the first, and each started starts others, i + 2^j for each 2^j > i,
+  -- so that they are all started after as many forks one after another as it takes to double to `k`: a fork
+  -- copies the page tables of all the memory this process holds
+  let me ← Sys.getpid
+  let pid ← Sys.fork
+  if pid == 0 then
+    Sys.dieWithParent
+    if !(← parentIs me) then
+      Sys.exit 0
+    let mut i : UInt64 := 0
+    let mut step : UInt64 := 1
+    while i + step < k.toUInt64 do
+      let parent ← Sys.getpid
+      let child ← Sys.fork
+      if child == 0 then
+        Sys.dieWithParent
+        if !(← parentIs parent) then
+          Sys.exit 0
+        i := i + step
+      step := 2 * step
+    -- (each keeps only its own ends: its go to read, its done to write; so that one that ends closes its done)
+    let me := min i.toNat k
+    for j in [0:k] do
+      Sys.close (fdOf fds (4 * j + 1))
+      Sys.close (fdOf fds (4 * j + 2))
+      if j != me then
+        Sys.close (fdOf fds (4 * j))
+        Sys.close (fdOf fds (4 * j + 3))
+    splitWork s i (fdOf fds (4 * me)) (fdOf fds (4 * me + 3)) world machine keys epoch oldHistory.data blockhash
+    Sys.exit 0
+  -- (this process keeps the write ends of go, and their read ends too: then a write to one whose process has
+  -- ended is no error; and the read ends of done)
+  for j in [0:k] do
+    Sys.close (fdOf fds (4 * j + 3))
+  let mut mine : Array UInt64 := Array.emptyWithCapacity (3 * k)
+  for j in [0:k] do
+    mine := mine.push (fdOf fds (4 * j))
+    mine := mine.push (fdOf fds (4 * j + 1))
+    mine := mine.push (fdOf fds (4 * j + 2))
+  if Sys.isErr pid then
+    return ← splitGiveUp pid mine base size s!"no process: error {Sys.errno pid}"
+  let forked ← Sys.monoMs
+  -- ---- A, then the validators in the order met, and the sums
+  if !(← splitThrough fds k) then
+    return ← splitGiveUp pid mine base size "a process ended in phase A"
+  let doneA ← Sys.monoMs
+  let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
+  let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
+  let mut effective : UInt64 := 0
+  let mut activating : UInt64 := 0
+  let mut deactivating : UInt64 := 0
+  let mut staked : UInt64 := 0
+  for i in [0:k] do
+    let ctl := s.ctl i.toUInt64
+    effective := Alpenglow.saturating effective (← Mem.load64 ctl)
+    activating := Alpenglow.saturating activating (← Mem.load64 (ctl + 8))
+    deactivating := Alpenglow.saturating deactivating (← Mem.load64 (ctl + 16))
+    staked := staked + (← Mem.load64 (ctl + 48))
+    -- (how many validators a process met: no more than the stake accounts, the `min` tells the prover)
+    let met := min (← Mem.load64 (ctl + 24)).toNat count
+    for j in [0:met] do
+      let key ← bytesOf (s.voter i.toUInt64 j.toUInt64) 32
+      let mut g := Sbpf.accountAt validatorSlots validators key
+      if g == Sbpf.notFound then
+        g := validators.size
+        validatorSlots := Sbpf.accountLinkGrowing validatorSlots validators key
+        validators := validators.push (← world.get key)
+      Mem.store64 (s.voter i.toUInt64 j.toUInt64 + 56) g.toUInt64
+  let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
+  let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for i in [0:k] do
+    let met := min (← Mem.load64 (s.ctl i.toUInt64 + 24)).toNat count
+    for j in [0:met] do
+      let g := (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 56)).toNat
+      if h : g < validators.size then
+        before := before.set g (before[g] + (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 32)))
+  Mem.store64 s.glob effective
+  Mem.store64 (s.glob + 8) activating
+  Mem.store64 (s.glob + 16) deactivating
+  splitGoOn fds k
+  -- ---- B, then the validators admitted
+  if !(← splitThrough fds k) then
+    return ← splitGiveUp pid mine base size "a process ended in phase B"
+  let doneB ← Sys.monoMs
+  let mut after : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for i in [0:k] do
+    let met := min (← Mem.load64 (s.ctl i.toUInt64 + 24)).toNat count
+    for j in [0:met] do
+      let g := (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 56)).toNat
+      if h : g < validators.size then
+        after := after.set g (after[g] + (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 40)))
+  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch validators after
+  for h : g in [0:validators.size] do
+    have : g < validators.size := h.upper
+    let at_ := s.validator g.toUInt64
+    Mem.store64 at_ (if isAdmitted[g] then 1 else 0)
+    for h2 : i in [0:4] do
+      have : i < 4 := h2.upper
+      Mem.store64 (at_ + 8 + 8 * i.toUInt64) (terms[4 * g + i]'(by omega))
+    Mem.store64 (at_ + 40) before[g]
+  splitGoOn fds k
+  -- ---- C, then the rows, one share after another, and what each validator keeps
+  if !(← splitThrough fds k) then
+    return ← splitGiveUp pid mine base size "a process ended in phase C"
+  let doneC ← Sys.monoMs
+  -- (each process's rows: no more than its stake accounts; all of them, no more than all the stake accounts)
+  let mut sum : UInt64 := 0
+  for i in [0:k] do
+    sum := sum + (← Mem.load64 (s.ctl i.toUInt64 + 40))
+  if sum > count.toUInt64 then
+    return ← splitGiveUp pid mine base size s!"{sum} rows from {count} stake accounts"
+  let total := min sum.toNat count
+  let rowsBuf := Sys.scratch (56 * total)
+  let hashesBuf := Sys.scratch (8 * total)
+  let mut at_ : UInt64 := 0
+  let mut stakeRewards : UInt64 := 0
+  let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for i in [0:k] do
+    let n ← Mem.load64 (s.ctl i.toUInt64 + 40)
+    Mem.copy (Unsafe.addr rowsBuf + 24 + 56 * at_) (s.rowAt i.toUInt64) (56 * n)
+    Mem.copy (Unsafe.addr hashesBuf + 24 + 8 * at_) (s.hashAt i.toUInt64) (8 * n)
+    at_ := at_ + n
+    stakeRewards := stakeRewards + (← Mem.load64 (s.ctl i.toUInt64 + 32))
+    let met := min (← Mem.load64 (s.ctl i.toUInt64 + 24)).toNat count
+    for j in [0:met] do
+      let g := (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 56)).toNat
+      if h : g < validators.size then
+        kept := kept.set g (kept[g] + (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 48)))
+  let rows ← Sys.setSize rowsBuf (56 * total).toUInt64
+  let hashes ← Sys.setSize hashesBuf (8 * total).toUInt64
+  -- (the processes told to stop; the first waited for: the others end with it, or on their own)
+  closeAll mine
+  while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
+    pure ()
+  Sys.unmap base size
+  let back ← Sys.monoMs
+  let out ← turnClose world machine manifest epoch supply height blockhash perBlock oldHistory history validators before after kept
+    admitted rows hashes stakeRewards staked.toNat
+  if timing then
+    IO.println s!"timing: slot {slot}: epoch turn in {k} processes: started in {forked - started} ms; stake accounts read, their delegations and stake {doneA - forked} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; rows back, processes ended {back - doneC} ms; grouped by block and the rest {(← Sys.monoMs) - back} ms"
+  return ("", out)
+
+/-- What the first block of `epoch` does before its transactions (`Solana.Epoch` has the arithmetic).
+`keys` are the addresses of all stake accounts that may be delegated, `supply` and `height` the lamports
+in existence and the number of blocks before this one, `blockhash` the parent block's. Returns the
+accounts as it leaves them; the supply; the stake rewards that the following blocks pay (56 bytes each:
+the stake account, its reward, and the stake and credits it then has), grouped by block, and where each
+block's begin; and the stakes of the epoch after this one.
+
+With `workers` (`--reward-workers`), that many processes work it out (`turnSplit`), to the same result; else, or
+if they cannot, this one does, one stake account after another. With `timing`, it says where the time went. -/
+def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock : UInt64)
+    : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  if workers != 0 then
+    let (why, out) ← turnSplit workers timing slot world machine manifest keys epoch supply height blockhash perBlock
+    if why == "" then
+      return out
+    IO.println s!"slot {slot}: epoch {epoch}: its stake rewards could not be worked out in {workers} processes ({why}): worked out here instead"
+  let started ← Sys.monoMs
+  let ended := epoch - 1
+  let oldHistory ← world.get Sbpf.stakeHistorySysvar
+  -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
+  let count := keys.size / 32
+  let mut stakes : Array Staked := Array.emptyWithCapacity count
+  let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
+  let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
+  let mut effective : UInt64 := 0
+  let mut activating : UInt64 := 0
+  let mut deactivating : UInt64 := 0
+  let reading ← readAhead world keys
+  for k in [0:count] do
+    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
+    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
+      let d := Epoch.delegation a.data
+      let (e, warming, cooling) := Epoch.status d ended oldHistory.data
+      effective := Alpenglow.saturating effective e
+      activating := Alpenglow.saturating activating warming
+      deactivating := Alpenglow.saturating deactivating cooling
+      let mut v := Sbpf.accountAt validatorSlots validators d.voter
+      if v == Sbpf.notFound then
+        v := validators.size
+        validatorSlots := Sbpf.accountLink validatorSlots validators d.voter v
+        validators := validators.push (← world.get d.voter)
+      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+  stopReading reading
+  let doneA ← Sys.monoMs
+  -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
+  -- the stake delegated to each validator in the epoch that ended, and in the new one
+  let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
+  let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  let mut after : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for s in stakes do
+    let v := s.validator
+    if h : v < validators.size then
+      let (e, _, _) := Epoch.status s.delegation epoch history
+      before := before.set v (before[v] + s.effective)
+      after := after.set v (after[v] + e)
+  let doneB ← Sys.monoMs
+  -- ---- the validators admitted to the epoch after this one, and every stake account's reward, and what its
+  -- validator keeps of it
+  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch validators after
+  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
+  let mut stakeRewards : UInt64 := 0
+  let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
+  for s in stakes do
+    let v := s.validator
+    if h : v < validators.size then
+      let r := Epoch.reward s.delegation ended s.effective s.active s.balance s.minimum isAdmitted[v]
+        (terms[4 * v + 1]'(by omega)) (terms[4 * v + 2]'(by omega)) (terms[4 * v + 3]'(by omega)) before[v] (terms[4 * v]'(by omega))
+        (Features.has machine.features Features.inertStakes)
+      if r.due then
+        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (s.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
+        stakeRewards := stakeRewards + r.staker
+        kept := kept.set v (kept[v] + r.commission)
+  let doneC ← Sys.monoMs
+  let out ← turnClose world machine manifest epoch supply height blockhash perBlock oldHistory history validators before after kept
+    admitted rows ByteArray.empty stakeRewards stakes.size
+  if timing then
+    IO.println s!"timing: slot {slot}: epoch turn here: stake accounts read, their delegations and stake {doneA - started} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; grouped by block and the rest {(← Sys.monoMs) - doneC} ms"
+  return out
+
+/-- `turnWith`, worked out here (no processes of its own but `readAhead`'s), saying nothing of its time. -/
+def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
+    (blockhash : ByteArray) (perBlock : UInt64) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) :=
+  turnWith 0 false 0 world machine manifest keys epoch supply height blockhash perBlock
 
 /-- Pays the stake rewards `rows[from_, to)` of the epoch `ended` (see `turn`): each stake account gains
 its reward and takes on the stake and credits worked out for it, the stake no more than its balance can
@@ -1315,6 +1768,8 @@ structure Options where
   dispatch : Nat
   /-- the most bytes of programs' code each worker holds (`Parallel.Worker.request`; `--program-cache`, 0: no bound) -/
   programCache : UInt64
+  /-- how many processes work out an epoch's stake rewards at its first block (`turnWith`; `--reward-workers`, 0: this one) -/
+  rewardWorkers : Nat
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -2870,7 +3325,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let turnFrom ← Sys.monoMs
     let stakeKeys := Epoch.distinct (world.allStakeKeys manifest)
     let keysAt ← Sys.monoMs
-    let (writes, supplyNow, rows, starts, nextStakes) ← turn world machine manifest stakeKeys epoch supply height latest perBlock
+    let (writes, supplyNow, rows, starts, nextStakes) ← turnWith o.rewardWorkers o.timing slot world machine manifest stakeKeys epoch supply height latest perBlock
     if o.timing then
       IO.println s!"slot {slot}: epoch {epoch} begins at block height {height}: its stake rewards worked out in {(← Sys.monoMs) - turnFrom} ms ({stakeKeys.size / 32} stake accounts listed in {keysAt - turnFrom} ms)"
     opening := writes
@@ -3879,6 +4334,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut workerSpinUs := Parallel.spinDefault
   let mut dispatch := 0
   let mut programCache := Parallel.programCacheDefault
+  let mut rewardWorkers := 0
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
@@ -3968,6 +4424,16 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
         | none =>
           fail s!"--program-cache needs a number of MB (0: no bound), not \"{v}\"\n{usage}"
           return none
+      else if a == "--reward-workers" then
+        match RunProgram.number v with
+        | some n =>
+          if n > splitMost.toUInt64 then
+            fail s!"--reward-workers takes 0 to {splitMost}, not {v}\n{usage}"
+            return none
+          rewardWorkers := n.toNat
+        | none =>
+          fail s!"--reward-workers needs a number of processes (0: none), not \"{v}\"\n{usage}"
+          return none
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
@@ -4008,7 +4474,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     trace := trace, traceSlot := traceSlot, cap := cap, choose := false,
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
-    dispatch := dispatch, programCache := programCache }
+    dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
