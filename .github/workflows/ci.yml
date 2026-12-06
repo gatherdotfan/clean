@@ -229,6 +229,8 @@ jobs:
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-${{ hashFiles('rt/**/*.lean', 'lib/**/*.lean', 'client/**/*.lean', 'proofs/**/*.lean', 'tests/**/*.lean', 'conformance/**/*.lean') }}
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.toml') }}-
       - run: make
+      - name: libzstd's decoder in lib/Encoding/ZstdCode.lean is what leanc/code/zstd/ makes, by the toolchain's clang
+        run: make check-zstd-code
       - name: the suite reports official Lean failures and warnings
         run: SHARD=1/2 tests/oracle_exit.sh --diagnostics
       - run: make lean-gaps

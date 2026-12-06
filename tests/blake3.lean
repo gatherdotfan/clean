@@ -148,3 +148,18 @@ def main : IO Unit := do
   let asFile := LtHash.addToFile (LtHash.addToFile (LtHash.toFile both) kept true Fast.wide) (LtHash.contribution 77 (pattern 100) false owner key2) false Fast.wide
   let asWords := LtHash.addBytes (LtHash.addBytes both kept true) (LtHash.contribution 77 (pattern 100) false owner key2) false
   IO.println s!"the sum kept as bytes and added to by vector: {same (LtHash.ofFile asFile) asWords}; and without: {same (LtHash.ofFile (LtHash.addToFile (LtHash.toFile both) kept true false)) two}"
+
+  -- written straight after what is there (`Blake3.Node.bytesInto`), and added from where it lies (`LtHash.addToFileAt`):
+  -- the same bytes and the same sums as with the copies made first
+  let mut into := 0
+  let lengths := #[32, 64, 100, 1024, 2048, 3000]
+  for len in lengths do
+    let node := Blake3.rootNodeBy (pattern (len + 7)) Fast.wide
+    let lead := pattern 5
+    if node.bytesInto lead len Fast.wide == lead ++ node.bytesBy len Fast.wide && node.bytesInto lead len false == lead ++ node.bytesBy len false then
+      into := into + 1
+  IO.println s!"output written after other bytes: {into} of {lengths.size} lengths as when made apart"
+  let run := pattern 7 ++ kept ++ LtHash.contribution 77 (pattern 100) false owner key2
+  let at1 := LtHash.addToFileAt (LtHash.addToFileAt (LtHash.toFile both) run 7 true Fast.wide) run 2055 false Fast.wide
+  let at2 := LtHash.addToFileAt (LtHash.addToFileAt (LtHash.toFile both) run 7 true false) run 2055 false false
+  IO.println s!"added from where they lie: {same (LtHash.ofFile at1) asWords}, and without the vector: {same (LtHash.ofFile at2) asWords}; past the end, nothing: {LtHash.addToFileAt (LtHash.toFile both) run 4000 false Fast.wide == LtHash.toFile both}"

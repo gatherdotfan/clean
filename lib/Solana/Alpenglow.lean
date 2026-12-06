@@ -555,10 +555,10 @@ def VoteState.credit (s : VoteState) (migrationEpoch epoch new : UInt64) : VoteS
 
 -- ------------------------------------------------------------------ rewards
 
-/-- `a × b / (c × d)` for 64-bit numbers whose products need 128 bits (the quotient must fit 64). -/
-def ratio (a b c d : UInt64) : UInt64 := Id.run do
-  let (nh, nl) := LeaderSchedule.wide a b
-  let (dh, dl) := LeaderSchedule.wide c d
+/-- `ratio` when `c × d` needs more than 64 bits (and as `ratio` was worked out before, for every case, which the
+tests compare it with): the 128-bit numerator `nh nl` over the denominator `dh dl`, by long division, a bit at a
+time; the quotient's low 64 bits. -/
+def ratioBits (nh nl dh dl : UInt64) : UInt64 := Id.run do
   if dh == 0 && dl == 0 then
     return 0
   -- long division, a bit at a time: the remainder is kept in 128 bits
@@ -577,5 +577,59 @@ def ratio (a b c d : UInt64) : UInt64 := Id.run do
       rh := rh - dh - borrow
       q := q ||| 1
   return q
+
+/-- The 128-bit number `hi lo` over `v`, where `hi < v` (so that the quotient fits 64 bits): Knuth's long
+division with two 32-bit digits (Hacker's Delight's `divlu`), the divisor first shifted up until its top bit is
+set. -/
+def divWide (hi lo v : UInt64) : UInt64 := Id.run do
+  -- (how far `v` must go up for its top bit to be set)
+  let mut s : UInt64 := 0
+  let mut w := v
+  for step in [0:6] do
+    let k : UInt64 := (32 : UInt64) >>> step.toUInt64
+    if w >>> (64 - k) == 0 then
+      s := s + k
+      w := w <<< k
+  let vn1 := w >>> 32
+  let vn0 := w &&& 0xFFFFFFFF
+  let un32 := if s == 0 then hi else (hi <<< s) ||| (lo >>> (64 - s))
+  let un10 := lo <<< s
+  let un1 := un10 >>> 32
+  let un0 := un10 &&& 0xFFFFFFFF
+  -- the high digit: a guess from the top digits, at most two too high
+  let mut q1 := un32 / vn1
+  let mut rhat := un32 - q1 * vn1
+  for _ in [0:2] do
+    if q1 >= 0x100000000 || q1 * vn0 > (rhat <<< 32) + un1 then
+      q1 := q1 - 1
+      rhat := rhat + vn1
+      if rhat >= 0x100000000 then
+        break
+    else
+      break
+  let un21 := (un32 <<< 32) + un1 - q1 * w
+  -- the low digit, the same way
+  let mut q0 := un21 / vn1
+  rhat := un21 - q0 * vn1
+  for _ in [0:2] do
+    if q0 >= 0x100000000 || q0 * vn0 > (rhat <<< 32) + un0 then
+      q0 := q0 - 1
+      rhat := rhat + vn1
+      if rhat >= 0x100000000 then
+        break
+    else
+      break
+  return (q1 <<< 32) + q0
+
+/-- `a × b / (c × d)` for 64-bit numbers whose products need 128 bits (the quotient must fit 64; if it does not,
+its low 64 bits). When `c × d` fits 64 bits, as it does wherever the chain's rewards divide, by two word
+divisions (`divWide`); else a bit at a time (`ratioBits`). The same quotient either way. -/
+def ratio (a b c d : UInt64) : UInt64 :=
+  let (nh, nl) := LeaderSchedule.wide a b
+  let (dh, dl) := LeaderSchedule.wide c d
+  if dh != 0 then ratioBits nh nl dh dl
+  else if dl == 0 then 0
+  -- (the quotient's high half is `nh / dl`, of which only the remainder carries into the low half)
+  else divWide (nh % dl) nl dl
 
 end Alpenglow
