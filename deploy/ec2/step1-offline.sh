@@ -79,7 +79,8 @@ note "machine: $(lscpu | awk -F': *' '/^Model name/ {print $2; exit}'), $(nproc)
 for probe in cpu crypto snapload; do
   build/leanc -I rt -I lib -o "build/ec2-$probe" "deploy/ec2/bench/$probe.lean" || exit 1
 done
-note "cpu: $(build/ec2-cpu)"
+step cpu build/ec2-cpu
+note "cpu: $(cat "$OUT/cpu.log")"
 note ""
 
 step test       make test

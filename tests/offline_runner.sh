@@ -15,6 +15,9 @@ printf '#!/bin/sh\necho "1: lo: <LOOPBACK>"\n' > "$tmp/bin/ip"
 chmod +x "$tmp"/bin/*
 for probe in cpu crypto snapload; do
   printf '#!/bin/sh\necho "existing probe"\n' > "$repo/build/ec2-$probe"
+  if [ "$probe" = cpu ]; then
+    echo 'exit "${CPU_STATUS:-0}"' >> "$repo/build/ec2-cpu"
+  fi
   chmod +x "$repo/build/ec2-$probe"
 done
 mkdir -p "$repo/deploy/ec2/bench"
@@ -29,12 +32,22 @@ out=$2
 echo "$out" >> build/compile.log
 [ "$out" != "build/ec2-${FAIL_PROBE:-}" ] || exit 3
 printf '#!/bin/sh\necho "current probe"\n' > "$out"
+if [ "$out" = build/ec2-cpu ]; then
+  echo 'exit "${CPU_STATUS:-0}"' >> "$out"
+fi
 chmod +x "$out"
 CMD
 chmod +x "$repo/build/leanc"
 export PATH="$tmp/bin:$PATH" INSIDE_NETNS=1 DATA="$tmp/data" REPS=1
 cd "$caller"
 runner="$repo/deploy/ec2/step1-offline.sh"
+mkdir "$tmp/failed-cpu"
+if CPU_STATUS=7 OUT="$tmp/failed-cpu" bash "$runner" > failed-cpu.log 2>&1; then
+  echo 'the runner exited successfully after the CPU probe exited 7'
+  exit 1
+fi
+grep -Eq '^cpu +rc=7 ' "$tmp/failed-cpu/results.txt"
+grep -Fxq 'steps failed: 1' "$tmp/failed-cpu/results.txt"
 mkdir "$tmp/probes" "$tmp/failed-build"
 OUT="$tmp/probes" bash "$runner" > probes.log 2>&1
 if [ ! -f "$repo/build/compile.log" ] || ! grep -Fxq 'current probe' "$tmp/probes/crypto.log"; then
