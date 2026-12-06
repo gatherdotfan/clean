@@ -43,18 +43,37 @@ def sawRequest (fd slot waitMs : UInt64) : IO Bool := do
   return false
 
 /-- Offer the bundled block exactly as saved. The sampler's published schedule names its signer. -/
-def scheduledSample (fd : UInt64) (file : ByteArray) (inDirectory : Bool) : IO Unit := do
+def scheduledSample (file : ByteArray) (inDirectory extendLive : Bool) : IO Unit := do
+  let fd ← Sys.udpSocket
+  let _ ← Sys.bind fd samplerLoopback 0
+  Sys.setTimeout fd 20 50
   let leader := file.extract 8 40
   let slot := (Shred.parse (file.extract 104 (104 + Shred.dataPayload))).slot
   let count := (file.size - 104) / Shred.dataPayload
-  let stakes : Snapshot.EpochStakes := ⟨0, 1, #[⟨leader, leader, 1, Fast.zeroed 48 48, leader, 0⟩]⟩
-  let schedule := LeaderSchedule.entry stakes slot 4 0
+  let epochs : EpochSchedule.Schedule := ⟨4, 0, 0⟩
+  let epoch := epochs.epochOf slot
+  let stakes : Snapshot.EpochStakes := ⟨epoch, 1, #[⟨leader, leader, 1, Fast.zeroed 48 48, leader, 0⟩]⟩
+  let initialEpoch := if extendLive then epoch - 1 else epoch
+  let schedule := LeaderSchedule.entry { stakes with epoch := initialEpoch } (epochs.firstSlot initialEpoch) 4 0
+  let processId ← Sys.getpid
+  let dir := if extendLive then s!"build/tests/block-sampler-{processId}" else "build/tests"
+  let path := s!"{dir}/live/stakes-{epoch}.bin"
+  if extendLive then
+    Sys.mkdir dir
+    Sys.mkdir s!"{dir}/live"
+    Sys.unlink path
   let (sh, cfg) ← samplerFixture (← Sys.localPort fd) (if inDirectory then leader else ByteArray.empty)
   sh.metrics.set M.tipSlot (slot + 24)
-  let pid ← startSampler sh { cfg with stateDir := "build/tests", schedule := schedule }
+  let pid ← startSampler sh { cfg with stateDir := dir, schedule := schedule, epochSchedule := epochs }
   if Sys.isErr pid then
+    Sys.close fd
     IO.println "could not start scheduled sampler"
     return
+  if extendLive then
+    let before ← sawRequest fd slot 2200
+    IO.println s!"asked for the new epoch before its stake file: {before}"
+    let written ← Sys.writeFileAtomic path stakes.toBytes
+    if !written then IO.println "could not write live stakes"
   let start ← Sys.monoMs
   while (← Sys.monoMs) - start < 25000 do
     if (← sh.metrics.get M.blocksOk) + (← sh.metrics.get M.blocksBad) > 0 then
@@ -72,7 +91,12 @@ def scheduledSample (fd : UInt64) (file : ByteArray) (inDirectory : Bool) : IO U
   let _ ← Sys.waitChild
   let accepted ← sh.metrics.get M.blocksOk
   let rejected ← sh.metrics.get M.blocksBad
-  IO.println s!"scheduled signer in directory {inDirectory}: blocks verified {accepted}, rejected {rejected}"
+  Sys.close fd
+  if extendLive then
+    Sys.unlink path
+    IO.println s!"live stake-file signer absent from directory: blocks verified {accepted}, rejected {rejected}"
+  else
+    IO.println s!"scheduled signer in directory {inDirectory}: blocks verified {accepted}, rejected {rejected}"
 
 def main : IO Unit := do
   let fd ← Sys.udpSocket
@@ -85,14 +109,17 @@ def main : IO Unit := do
     IO.println "could not start sampler"
     return
   let first ← sawRequest fd 76 15000
-  -- Hold the advertised tip at the current sample while the first fetch times out.
+  -- At a stationary tip, another fetch must retain the full 24-slot lag.
+  let insideLag ← sawRequest fd 77 9000
+  -- Also exercise the earlier control where the tip falls to the current sample.
   sh.metrics.set M.tipSlot 76
-  let beyond ← sawRequest fd 77 9000
+  let beyond ← sawRequest fd 77 2000
   sh.metrics.set M.tipSlot 103
   let resumed ← sawRequest fd 79 15000
   Sys.kill pid 9
   let _ ← Sys.waitChild
   IO.println s!"first sample at slot 76: {first}"
+  IO.println s!"requested slot 77 while tip held at 100: {insideLag}"
   IO.println s!"requested slot 77 while tip held at 76: {beyond}"
   IO.println s!"sampled slot 79 after tip advanced to 103: {resumed}"
   -- 4,294,968 seconds becomes 704 ms if the milliseconds are narrowed to UInt32.
@@ -106,6 +133,7 @@ def main : IO Unit := do
   let _ ← Sys.waitChild
   IO.println s!"sampled within four seconds on a 4294968-second interval: {early}"
   let file ← IO.FS.readBinFile "tests/blocks/mainnet-474319150.block"
-  scheduledSample fd file true
-  scheduledSample fd file false
   Sys.close fd
+  scheduledSample file true false
+  scheduledSample file false false
+  scheduledSample file false true
