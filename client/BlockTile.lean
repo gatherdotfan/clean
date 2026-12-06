@@ -39,10 +39,11 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
   let mut scheduleError := ""
   let mut lastSlot : UInt64 := 0
   let mut turn : UInt64 := 0
+  let mut snap := Directory.unavailable
   repeat
     Rt.sleepMs (cfg.blockInterval * 1000)
     let tip ← m.get M.tipSlot
-    let snap ← Directory.read sh.directory
+    snap ← Directory.refresh sh.directory snap
     -- validators that serve repair on our cluster
     let mut known : Array RunBlock.Peer := Array.emptyWithCapacity 4096
     for row in [0:snap.count] do

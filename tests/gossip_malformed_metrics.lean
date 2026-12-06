@@ -43,7 +43,8 @@ def main : IO Unit := do
   for tag in tags do
     verifyPacket sh.metrics ring 0 ⟨0, Wire.putU32 signedHeader tag⟩
 
-  let body := (← Export.prometheus sh cfg).toUTF8
+  let directory ← Directory.read sh.directory
+  let body := (← Export.prometheus sh cfg directory).toUTF8
   showSample body "leansol_records_malformed_total"
   for cause in #["too_many_records", "record_cut_short", "unknown_tag"] do
     showSample body ("leansol_records_malformed_by_cause_total{cause=\"" ++ cause ++ "\"}")

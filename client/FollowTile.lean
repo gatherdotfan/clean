@@ -389,7 +389,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
   let mut turn := which.toUInt64
   -- keys that led recently, newest first, then every key known from gossip
   let mut leaders := ByteArray.emptyWithCapacity (32 * 256)
-  let mut known := ByteArray.empty
+  let mut known := snap.keys
   let mut refreshed : UInt64 := 0
   -- the newest slot to go by, for dropping late shreds: the second leader's newest (`Tip.Leaders`)
   let mut seenLeaders := Tip.Leaders.none
@@ -414,7 +414,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
     let now ← Sys.monoMs
     if now - refreshed > 3000 then
       refreshed := now
-      snap ← Directory.read sh.directory
+      snap ← Directory.refresh sh.directory snap
       known := snap.keys
     if now - checkedWaiting >= 30 then
       -- blocks that are complete and waiting for their parent to be verified
