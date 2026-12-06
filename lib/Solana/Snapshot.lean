@@ -61,6 +61,11 @@ def stored (b : ByteArray) (o limit : Nat) : Stored := Id.run do
   return ⟨true, o + 16, o + 64, o + headerSize, dataLen, Wire.u64 b (o + 48), Wire.u64 b (o + 56), Wire.u8 b (o + 96) != 0,
     o + span - span % 8⟩
 
+/-- What the decimal number `slot` becomes with the digit `digit` written after it. Past the largest a `UInt64`
+holds, that largest (no slot is near it), not what is left once it wraps around, which may be any slot at all. -/
+def moreDigit (slot digit : UInt64) : UInt64 :=
+  if slot > 1844674407370955160 then 0xFFFFFFFFFFFFFFFF else slot * 10 + digit
+
 /-- The slot in the name of an account file, `accounts/<slot>.<id>`; `none` for any other name. -/
 def fileSlot (name : String) : Option UInt64 := Id.run do
   let b := name.toUTF8
@@ -69,7 +74,7 @@ def fileSlot (name : String) : Option UInt64 := Id.run do
   let mut slot : UInt64 := 0
   let mut o := 9
   while o < b.size && Wire.u8 b o >= 48 && Wire.u8 b o <= 57 do
-    slot := slot * 10 + (Wire.u8 b o - 48)
+    slot := moreDigit slot (Wire.u8 b o - 48)
     o := o + 1
   if o == 9 || o >= b.size - 1 || Wire.u8 b o != 46 then
     return none
@@ -90,7 +95,7 @@ def nameParts (name : String) : UInt64 × String := Id.run do
     let c := b[k]'h.upper
     if c < 48 || c > 57 then
       break
-    slot := slot * 10 + (c - 48).toUInt64
+    slot := moreDigit slot (c - 48).toUInt64
     o := k + 1
   if h : o ≠ 9 ∧ o < b.size then
     if b[o]'h.right == 45 then
