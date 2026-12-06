@@ -178,8 +178,8 @@ def pullRound (sh : Shared) (cfg : Config) (st : State) (rng : UInt64) : IO UInt
     for h : i in [0:st.prefixes.size] do
       if st.prefixes[i]'h.upper >>> (64 - maskBits) == part then
         bits := Gossip.bloomAdd bits keys st.hashes (i * 32)
-    let _ ← sh.toNet.gossip.push t (Gossip.pullRequest keys bits part maskBits contact)
-    sh.metrics.add M.pullsTx 1
+    if ← sh.toNet.gossip.push t (Gossip.pullRequest keys bits part maskBits contact) then
+      sh.metrics.add M.pullsTx 1
     -- Also tell each of them who we are. A node is only known to the cluster if it pushes its own
     -- contact info: validators do not learn it from pull requests, and before believing a pushed one
     -- they ping the gossip address it names.
@@ -256,8 +256,8 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
             st := st.ingest msg.data
           else if tagKind msg.tag == kindPing then
             -- prove we own this address: sign the hash of the token
-            let _ ← sh.toNet.gossip.push (tagAddr msg.tag) (Gossip.pong cfg.seed cfg.pubkey msg.data)
-            sh.metrics.add M.pongsTx 1
+            if ← sh.toNet.gossip.push (tagAddr msg.tag) (Gossip.pong cfg.seed cfg.pubkey msg.data) then
+              sh.metrics.add M.pongsTx 1
     let now ← IO.monoMsNow
     if now - lastPull >= 200 then
       lastPull := now
