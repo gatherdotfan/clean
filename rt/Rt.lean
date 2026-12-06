@@ -873,8 +873,15 @@ def randomBytes (n : UInt64) : IO UInt64 := do
   Mem.store64 (b + 8) n
   return b
 
+/-- The runtime's fatal diagnostic for a file that cannot be opened or read. -/
+def cannotReadFile (path len : UInt64) : IO Unit := do
+  errStr "cannot read file: "
+  writeAll 2 (path + 24) len
+  errStr "\n"
+  exit 1
+
 /-- `IO.FS.readBinFile`: the whole file as a fresh byte array. Exits with a
-message if the file cannot be opened (the official runtime raises an error). -/
+message if the file cannot be opened or read (the official runtime raises an error). -/
 def readFile (path : UInt64) : IO UInt64 := do
   let n ← Mem.load64 (path + 8)
   let cpath ← alloc (n + 1)
@@ -883,10 +890,7 @@ def readFile (path : UInt64) : IO UInt64 := do
   let fd ← Sys.syscall 2 cpath 0 0 0 0 0
   free cpath (n + 1)
   if fd > errorFloor then
-    errStr "cannot read file: "
-    writeAll 2 (path + 24) n
-    errStr "\n"
-    exit 1
+    cannotReadFile path n
   let mut buf ← baNew 65536
   repeat
     let size ← Mem.load64 (buf + 8)
@@ -899,8 +903,13 @@ def readFile (path : UInt64) : IO UInt64 := do
       buf := bigger
     else
       let r ← Sys.syscall 0 fd (buf + 24 + size) (cap - size) 0 0 0
-      if r == 0 || r > errorFloor then
+      if r == 0 then
         break
+      if r > errorFloor then
+        if 0 - r == 4 then
+          continue
+        let _ ← Sys.syscall 3 fd 0 0 0 0 0
+        cannotReadFile path n
       Mem.store64 (buf + 8) (size + r)
   let _ ← Sys.syscall 3 fd 0 0 0 0 0
   return buf

@@ -87,11 +87,14 @@ def grownTo (buf : ByteArray) (got : UInt64) (room : Nat) : IO ByteArray := do
   Mem.copy (Unsafe.addr bigger + 24) (Unsafe.addr buf + 24) got
   setSize bigger got
 
-/-- `readFileOrWhy` on a file already open, starting with room for `room` bytes (`roomFor`): reads until
-a read gives none, or `max` bytes are in; one cut short by a signal (EINTR) is tried again. When the room
-is full before then, the file holds more than it said: the bytes so far go to twice the room, up to
-`max` (`grownTo`). A read never asks for more than the buffer's capacity word says it holds. -/
-def readAllFrom (fd : UInt64) (room0 max : Nat) : IO (UInt64 × ByteArray) := do
+/-- Bytes already read from an open file and the errno that ended the read, or zero. -/
+structure FileRead where
+  why : UInt64
+  data : ByteArray
+
+/-- Reads until EOF or the byte limit, retrying EINTR. A read error carries its errno and the
+bytes already read. The buffer starts at the reported size and grows only as needed. -/
+def readChunks (fd : UInt64) (room0 max : Nat) : IO FileRead := do
   let mut room := if room0 == 0 || room0 > max then max else room0
   let mut buf := scratch room
   let total := max.toUInt64
@@ -107,8 +110,7 @@ def readAllFrom (fd : UInt64) (room0 max : Nat) : IO (UInt64 × ByteArray) := do
     let upto := if cap < total then cap else total
     if got >= upto then
       -- (no more room could be had: ENOMEM)
-      why := 12
-      more := false
+      return ⟨12, ByteArray.empty⟩
     else
       let r ← syscall 0 fd (Unsafe.addr buf + 24 + got) (upto - got) 0 0 0
       if isErr r then
@@ -119,9 +121,12 @@ def readAllFrom (fd : UInt64) (room0 max : Nat) : IO (UInt64 × ByteArray) := do
         more := false
       else
         got := got + r
-  if why != 0 then
-    return (why, ByteArray.empty)
-  return (0, ← setSize buf got)
+  return ⟨why, ← setSize buf got⟩
+
+/-- A read error invalidates the whole result for callers that ask for its errno. -/
+def readAllFrom (fd : UInt64) (room max : Nat) : IO (UInt64 × ByteArray) := do
+  let result ← readChunks fd room max
+  return (result.why, if result.why == 0 then result.data else ByteArray.empty)
 
 /-- Reads a whole (small) file that should be there, telling apart why it could not be: `(0, bytes)`
 when read to its end (of a file longer than `max` bytes, the first `max`), `(2, empty)` when there is no
@@ -139,14 +144,10 @@ def readFileOrWhy (path : String) (max : Nat) : IO (UInt64 × ByteArray) := do
   close fd
   return result
 
-/-- `readFile` on a file already open, starting with room for `room` bytes (`roomFor`): one read into it;
-if that fills it, the file holds more than it said, and one more read takes the rest that `max` allows. -/
+/-- Reads up to `max` bytes on a file already open. On a read error, keeps the prefix read so far. -/
 def readFrom (fd : UInt64) (room max : Nat) : IO ByteArray := do
-  let data ← read fd room
-  if data.size < room || room >= max then
-    return data
-  let rest ← read fd (max - room)
-  return data ++ rest
+  let result ← readChunks fd room max
+  return result.data
 
 /-- Reads a whole (small) file, at most `max` bytes of it, into room for what it holds (`roomFor`,
 `readFrom`). Returns an empty array if it cannot be opened. -/
