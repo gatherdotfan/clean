@@ -75,6 +75,8 @@ jobs:
         run: tests/snapshot_one_at_a_time.sh
       - name: account --data fails when it cannot write the file
         run: tests/account_data.sh
+      - name: a full snapshot of fewer shards than the store it replaces leaves none of the old shards behind
+        run: tests/snapshot_fewer_shards.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
         run: tests/vote_summary.sh
       - name: a checkpoint is on the disk before it counts, and one the disk refuses stops the run

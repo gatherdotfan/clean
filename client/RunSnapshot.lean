@@ -1445,6 +1445,11 @@ def main : IO Unit := do
       IO.println s!"result       FAILED: cannot rename the files of {load} into {dir}: load the snapshot again"
       Sys.exit 1
     removeDir load
+  -- (a full load: the shards beyond its own number of them are a store's it replaced, and none of this one's)
+  if !incremental then
+    for id in [workers:64] do
+      Sys.unlink (Accounts.Shard.path dir "accounts" id)
+      Sys.unlink (Accounts.Shard.path dir "index" id)
   -- an update is through: the new index, manifest and status cache take the old ones' places (a stop
   -- between leaves no state.json, so no store)
   if incremental then
