@@ -634,8 +634,14 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
       let table := bank.get l.table
       if table.lamports == 0 then
         return refuse bank "AddressLookupTableNotFound"
-      if table.owner != lookupTableProgram || table.data.size < 56 then
+      if table.owner != lookupTableProgram then
         return refuse bank "InvalidAddressLookupTableOwner"
+      -- Its data must be a table (`AddressLookupTable::deserialize`, solana-address-lookup-table-interface 3.2.0
+      -- src/state.rs:242-270, as Agave 4.3 loads it, accounts-db/src/accounts.rs:118-121): a header of 56 bytes
+      -- that says it is initialized (type 1, not 0) and has its authority either absent or present (0 or 1),
+      -- then whole addresses of 32 bytes.
+      if table.data.size < 56 || Wire.u32 table.data 0 != 1 || Wire.u8 table.data 21 > 1 || (table.data.size - 56) % 32 != 0 then
+        return refuse bank "InvalidAddressLookupTableData"
       -- A table that was deactivated stays usable only while its deactivation slot is still among the recent
       -- slots. Addresses added in the current slot are not usable until the next one.
       let deactivated := Wire.u64 table.data 4
@@ -649,8 +655,12 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
             found := true
         if !found then
           return refuse bank "AddressLookupTableNotFound"
-      let entries := if bank.machine.clock.slot > Wire.u64 table.data 12 then (table.data.size - 56) / 32
+      let addresses := (table.data.size - 56) / 32
+      let entries := if bank.machine.clock.slot > Wire.u64 table.data 12 then addresses
         else (Wire.u8 table.data 20).toNat
+      -- (those extended before the current slot must all be there: `lookup_iter`, src/state.rs:219-222)
+      if entries > addresses then
+        return refuse bank "InvalidAddressLookupTableData"
       let wanted := if pass == 0 then l.writable else l.readonly
       for index in wanted do
         let at_ := 56 + 32 * index.toNat
