@@ -12,7 +12,7 @@ def key (name : String) : ByteArray := Sha256.hash name.toUTF8
 
 def main : IO Unit := do
   let empty : World := ⟨Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Held.empty 1024,
-    Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+    Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
   let vote : Sbpf.Account := ⟨key "vote", Bank.voteProgram, 1000000, Sbpf.zeros ByteArray.empty 3762, false⟩
   let fresh := Footer.start (Array.emptyWithCapacity 0) 0
   let begun : Footer := { fresh with stage := 3, reads := #[vote] }

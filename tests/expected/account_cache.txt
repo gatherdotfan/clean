@@ -1,0 +1,11 @@
+tables: 20000 puts and drops over 400 addresses in groups of four alike, 4317 let go: every address found as it should be; 281 held, as the list has 281
+the bound: 400 accounts into 40000 bytes: within it, some let go, the rest found, each as it was put in
+no cache: 0 cached; a small one: within its bound; a large one: many cached
+accounts read: the same with every cache; from the cache, each checked against the store: 253 with the small one, 5366 with the large one, of 5766 not held
+lattice hashes: every one known is right; the large cache knew more of them than none
+logs of changes: the same bytes
+accounts held across saves: 10 of 10 still cached after 30 saves of 40 others, kept by each save; fewer unmarked
+the default bound: 48469 MB with 150 GiB available, 2048 MB with 14, 0 with 6, 64 GiB with 400; the floor 16 GiB of 256, 2 of 16
+memory short: with enough, or not known, nothing let go; 50000 bytes short: as much let go, and again at the next save; the bound stays as it was
+a log of changes not written: the save stopped, the run with it
+a cache that differs from the store: caught, the run stopped

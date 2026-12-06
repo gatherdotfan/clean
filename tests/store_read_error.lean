@@ -56,7 +56,7 @@ def world (snap : String) (logs : Array String) : IO World := do
   let mut overlays : Array Accounts.Shard := #[]
   for d in logs do
     overlays := overlays.push (← Accounts.Shard.openRead d 0 7)
-  return ⟨#[shard], overlays, Held.empty 1024, #[], Held.empty 1024, ByteArray.empty⟩
+  return ⟨#[shard], overlays, Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, AccountCache.off⟩
 
 /-- Looks `k` up in a child process, which says what it found and ends; one that ends otherwise than with
 success (a read error stopping it) is said to have refused. -/
