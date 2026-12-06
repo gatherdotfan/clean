@@ -213,15 +213,10 @@ def bump (cls : UInt64) : IO UInt64 := do
   Mem.store64 heapEnd (chunk + chunkSize)
   return chunk
 
-def alloc (size : UInt64) : IO UInt64 := do
+/-- `alloc` when the free list of its class is empty, or the class is not one of the small ones. -/
+def allocSlow (size : UInt64) : IO UInt64 := do
   let sz := (size + 15) &&& 0xFFFFFFFFFFFFFFF0
   if sz <= 1024 then
-    let slot := freeLists + (sz >>> 1)
-    let head ← Mem.load64 slot
-    if head != 0 then
-      let next ← Mem.load64 head
-      Mem.store64 slot next
-      return head
     let p ← bump sz
     return p
   -- From here on, objects are placed so that the bytes of an array (which start 24 bytes in) begin on a
@@ -243,14 +238,21 @@ def alloc (size : UInt64) : IO UInt64 := do
   let p ← bump (cls + 64)
   return ((p + 87) &&& 0xFFFFFFFFFFFFFFC0) - 24
 
-def free (p size : UInt64) : IO Unit := do
-  let sz := (size + 15) &&& 0xFFFFFFFFFFFFFFF0
-  if sz <= 1024 then
-    let slot := freeLists + (sz >>> 1)
+/-- `size` bytes. Requests up to 1 KiB whose class has a block free take it from the head of that class's list,
+here; all else is `allocSlow`'s. (This, with `free`'s first branch, runs for most objects a program makes: it
+is kept to the few operations it needs, `(size + 15) >>> 4 <<< 3` being `sz >>> 1` for `sz` rounded up to 16.) -/
+def alloc (size : UInt64) : IO UInt64 := do
+  if size <= 1024 then
+    let slot := freeLists + ((size + 15) >>> 4 <<< 3)
     let head ← Mem.load64 slot
-    Mem.store64 p head
-    Mem.store64 slot p
-    return
+    if head != 0 then
+      Mem.store64 slot (← Mem.load64 head)
+      return head
+  allocSlow size
+
+/-- `free` for a block of more than 1 KiB. -/
+def freeLarge (p size : UInt64) : IO Unit := do
+  let sz := (size + 15) &&& 0xFFFFFFFFFFFFFFF0
   -- (a huge block mapped on its own is exactly its size, not its class's: it goes back to the system, even
   -- from an arena; one carved from the arena is its class's size and is kept)
   let start ← Mem.load64 arenaStart
@@ -261,6 +263,15 @@ def free (p size : UInt64) : IO Unit := do
   let head ← Mem.load64 slot
   Mem.store64 p head
   Mem.store64 slot p
+
+/-- Gives back the block at `p`, which was asked for with `size`: to the head of its class's list. -/
+def free (p size : UInt64) : IO Unit := do
+  if size <= 1024 then
+    let slot := freeLists + ((size + 15) >>> 4 <<< 3)
+    Mem.store64 p (← Mem.load64 slot)
+    Mem.store64 slot p
+    return
+  freeLarge p size
 
 /-- Makes the process's memory one region of `size` bytes, mapped and touched now (MAP_POPULATE): from
 here on everything is allocated from it and freed back to it, and the system is never asked for more.
