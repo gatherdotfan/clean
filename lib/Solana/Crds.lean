@@ -75,6 +75,36 @@ def skipTransaction (b : ByteArray) (o : Nat) : Nat := Id.run do
     q := skipShortVec b q 1
   return q
 
+/- Bits for walkable records rejected by Agave's decoder or contact sanitizer.
+The metrics page assigns one counter to each entry of labels. -/
+namespace Reject
+
+def retired (kind : Nat) : UInt64 :=
+  if kind == 0 || kind == 3 || kind == 4 || kind == 6 || kind == 7 || kind == 8 then
+    (1 : UInt64) <<< kind.toUInt64
+  else 0
+
+def wallclock : UInt64 := (1 : UInt64) <<< 9
+def version : UInt64 := (1 : UInt64) <<< 10
+def socketOffset : UInt64 := (1 : UInt64) <<< 11
+def ipv6 : UInt64 := (1 : UInt64) <<< 12
+def duplicateAddress : UInt64 := (1 : UInt64) <<< 13
+def duplicateKey : UInt64 := (1 : UInt64) <<< 14
+def missingAddress : UInt64 := (1 : UInt64) <<< 15
+def unusedAddress : UInt64 := (1 : UInt64) <<< 16
+def portOverflow : UInt64 := (1 : UInt64) <<< 17
+
+def labels : Array (UInt64 × String) :=
+  #[(retired 0, "retired_tag_0"), (retired 3, "retired_tag_3"), (retired 4, "retired_tag_4"),
+    (retired 6, "retired_tag_6"), (retired 7, "retired_tag_7"), (retired 8, "retired_tag_8"),
+    (wallclock, "noncanonical_wallclock"), (version, "noncanonical_version"),
+    (socketOffset, "noncanonical_socket_offset"), (ipv6, "ipv6_address"),
+    (duplicateAddress, "duplicate_address"), (duplicateKey, "duplicate_socket_key"),
+    (missingAddress, "address_index_out_of_range"), (unusedAddress, "unreferenced_address"),
+    (portOverflow, "port_offset_overflow")]
+
+end Reject
+
 /-- A decoded `ContactInfo`: who a node is, what it runs, where its gossip port is. -/
 structure Contact where
   stop : Nat
@@ -94,6 +124,8 @@ structure Contact where
   rpc : UInt64
   /-- where it takes other validators' votes, over QUIC (`ip <<< 16 ||| port`, or 0) -/
   votes : UInt64
+  /-- Field validation failures, independently of whether the record can be walked. -/
+  rejection : UInt64
   deriving Inhabited
 
 /-- A ContactInfo vector uses a canonical compact-u16 length. Each element
@@ -109,44 +141,62 @@ private def contactLength (b : ByteArray) (o minBytes : Nat) : UInt16 × Nat :=
         count.toNat > (b.size - start) / minBytes then (0, bad)
     else (count, start)
 
+/-- Decode one ContactInfo integer, retaining its end even if it is not canonical.
+The last group must fit the declared type and a multibyte value must need its last group. -/
+private def contactInt (b : ByteArray) (o maxWidth : Nat) (lastMax : UInt64) : UInt64 × Nat × Bool :=
+  let width := varintLen b o
+  if width == 0 then (0, bad, false)
+  else
+    let finish := adv b o width
+    let last := u8 b (finish - 1)
+    let valid := (width < maxWidth || (width == maxWidth && last <= lastMax)) && (width == 1 || last != 0)
+    (varint b o, finish, valid)
+
 /-- Decodes the `ContactInfo` whose public key starts at `p`. `stop` is
 `Wire.bad` when the record is malformed. -/
 def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
   let o := adv b p 32
-  let wallclock := varint b o
-  let o := skipVarint b o
+  let (wallclock, o, wallOk) := contactInt b o 10 1
   let o := adv b o 8
   let shred := u16 b o
   let o := adv b o 2
-  let major := varint b o
-  let o := skipVarint b o
-  -- the top two bits of `minor` carry the prerelease tag
-  let minor := varint b o &&& 0x3fff
-  let o := skipVarint b o
-  let patch := varint b o
-  let o := skipVarint b o
+  let (major, o, majorOk) := contactInt b o 3 3
+  -- the top two bits of packedMinor carry the prerelease tag
+  let (packedMinor, o, minorOk) := contactInt b o 3 3
+  let (patch, o, patchOk) := contactInt b o 3 3
   let o := adv b o 8
-  let client := varint b o
-  let o := skipVarint b o
+  let (client, o, clientOk) := contactInt b o 3 3
+  let mut rejection := if wallOk then 0 else Reject.wallclock
+  if !(majorOk && minorOk && patchOk && clientOk) then rejection := rejection ||| Reject.version
   -- addresses
   let (naddrs, start) := contactLength b o 8
+  -- Only 256 addresses are reachable by the one-byte socket index.
+  if naddrs.toNat > 256 then rejection := rejection ||| Reject.unusedAddress
   let mut q := start
-  let mut ips : Array UInt32 := Array.emptyWithCapacity naddrs.toNat
+  let mut ips : Array UInt64 := Array.emptyWithCapacity naddrs.toNat
   for _ in [0:naddrs.toNat] do
     let tag := u32 b q
     if q >= b.size then
       q := bad
     else if tag == 0 then
-      ips := ips.push ((u8 b (q + 4) <<< 24) ||| (u8 b (q + 5) <<< 16) ||| (u8 b (q + 6) <<< 8) ||| u8 b (q + 7)).toUInt32
+      let ip := ((u8 b (q + 4) <<< 24) ||| (u8 b (q + 5) <<< 16) ||| (u8 b (q + 6) <<< 8) ||| u8 b (q + 7))
+      if ips.size < 256 then
+        for other in ips do
+          if ip == other then rejection := rejection ||| Reject.duplicateAddress
+      ips := ips.push ip
       q := adv b q 8
     else if tag == 1 then
-      ips := ips.push 0
+      rejection := rejection ||| Reject.ipv6
+      -- Keep the index occupied without aliasing the valid IPv4 address 0.0.0.0.
+      ips := ips.push 0x100000000
       q := adv b q 20
     else
       q := bad
   -- sockets: (key, address index, port offset from the previous entry)
   let (nsock, socketsStart) := contactLength b q 3
   q := socketsStart
+  let mut usedKeys : Array UInt64 := Array.replicate 4 0
+  let mut usedAddresses : Array Bool := Array.replicate ips.size false
   let mut port : UInt64 := 0
   let mut gossipIp : UInt32 := 0
   let mut gossipPort : UInt16 := 0
@@ -159,12 +209,22 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
     let key := u8 b q
     let idx := (u16 b q >>> 8).toNat
     q := adv b q 2
-    port := (port + varint b q) &&& 0xffff
-    q := skipVarint b q
+    let (offset, endOffset, offsetOk) := contactInt b q 3 3
+    q := endOffset
+    if !offsetOk then rejection := rejection ||| Reject.socketOffset
+    if offsetOk && (port > 65535 || offset > 65535 - port) then rejection := rejection ||| Reject.portOverflow
+    if idx >= ips.size then rejection := rejection ||| Reject.missingAddress
+    if offsetOk then port := port + offset
+    let word := (key / 64).toNat
+    if h : word < usedKeys.size then
+      let bit := (1 : UInt64) <<< (key % 64)
+      if usedKeys[word] &&& bit != 0 then rejection := rejection ||| Reject.duplicateKey
+      usedKeys := usedKeys.set word (usedKeys[word] ||| bit)
+    if h : idx < usedAddresses.size then usedAddresses := usedAddresses.set idx true
     if h : idx < ips.size then
-      let addr := (ips[idx].toUInt64 <<< 16) ||| port
+      let addr := (ips[idx] <<< 16) ||| port
       if key == 0 && ok q then
-        gossipIp := ips[idx]
+        gossipIp := ips[idx].toUInt32
         gossipPort := port.toUInt16
       -- socket 4 serves repair requests, socket 10 receives shreds (both UDP)
       if key == 4 && ok q then
@@ -177,13 +237,15 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
       -- socket 13 is where votes are exchanged (QUIC)
       if key == 13 && ok q then
         votes := addr
+  for used in usedAddresses do
+    if !used then rejection := rejection ||| Reject.unusedAddress
   -- extensions: (type, length, bytes)
   let (extensions, extensionsStart) := contactLength b q 2
   q := extensionsStart
   for _ in [0:extensions.toNat] do
     let (length, valueStart) := contactLength b (adv b q 1) 1
     q := adv b valueStart length.toNat
-  return ⟨q, wallclock, shred, major, minor, patch, client, gossipIp, gossipPort, repair, tvu, rpc, votes⟩
+  return ⟨q, wallclock, shred, major, packedMinor &&& 0x3fff, patch, client, gossipIp, gossipPort, repair, tvu, rpc, votes, rejection⟩
 
 /-- Offset one past the record of the given kind whose body starts at `p`. -/
 def stopOf (b : ByteArray) (kind p : Nat) : Nat := Id.run do
@@ -269,19 +331,23 @@ structure Info where
   origin : Nat
   body : Nat
   stop : Nat
+  rejection : UInt64
 
 /-- Locates the record whose `CrdsData` starts at `o` (just after its signature).
 `origin` is the offset of the 32-byte key that must have signed `[o, stop)`. -/
 def scan (b : ByteArray) (o : Nat) : Info :=
   let kind := (u32 b o).toNat
   let p := adv b o 4
-  if p > b.size || kind >= kindCount then ⟨kind, 0, 0, bad⟩
+  if p > b.size || kind >= kindCount then ⟨kind, 0, 0, bad, 0⟩
+  else if kind == kindContactInfo then
+    let contact := parseContact b p
+    ⟨kind, p, p, contact.stop, contact.rejection⟩
   else
     let stop := stopOf b kind p
     -- Vote, LowestSlot and EpochSlots put a one-byte index before the key,
     -- DuplicateShred a two-byte one
     let origin := if kind == 1 || kind == 2 || kind == 5 then p + 1 else if kind == 9 then p + 2 else p
-    ⟨kind, origin, p, stop⟩
+    ⟨kind, origin, p, stop, Reject.retired kind⟩
 
 /-- The newest slot a `SnapshotHashes` record (body at `p`) vouches for. -/
 def snapshotSlot (b : ByteArray) (p : Nat) : UInt64 := Id.run do
