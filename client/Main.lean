@@ -358,6 +358,8 @@ def main : IO Unit := do
     else if !(← Sys.createFileNew identityFile seed 0x180) then
       -- 0600: the file is the node's secret key
       die s!"cannot create identity file {identityFile}"
+    -- Once the key exists, a later startup will read it rather than stage another key.
+    Sys.cleanIdentityTemps identityFile
   let pubkey := Ed25519.publicKey seed
   let sock ← Sys.udpSocket
   if Sys.isErr sock then
