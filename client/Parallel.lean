@@ -571,7 +571,7 @@ def dumpKey : ByteArray := Hex.decode "916c2ed348a517fb630abe54c9328de07f14a9562
 
 /-- Writes blob `which` (1 the C kernel, 2 upstream's assembly) where it can run, and notes where. -/
 def kernelLoad (which : UInt64) : IO UInt64 := do
-  let blob := Blake3Blob.decode (if which == 1 then Blake3Blob.hexC else Blake3Blob.hexS)
+  let blob := Hex.decode (if which == 1 then Blake3Blob.hexC else Blake3Blob.hexS)
   let base := Fast.codeReserve blob.size
   if base == 0 || Fast.codeWrite base blob == 0 then
     return 0
