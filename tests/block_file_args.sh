@@ -15,3 +15,11 @@ check_error() {
 }
 check_error "'--unused-option' is not a slot number" --file "$block" --unused-option
 check_error "--peers needs a value" --file "$block" --peers
+
+check_error "--file may only be specified once" --file "$block" --file "$block"
+check_error "--file cannot be used with a slot" 1 --file "$block"
+check_error "--file cannot be used with a slot" --file "$block" 1
+check_error "--file cannot be used with --node" --node 127.0.0.1:9184 --file "$block"
+check_error "--file cannot be used with --node" --file "$block" --node 127.0.0.1:9184
+check_error "--file cannot be used with --save" --save '' --file "$block"
+check_error "--file cannot be used with --save" --file "$block" --save ''
