@@ -1,0 +1,3 @@
+first sample at slot 76: true
+requested slot 77 while tip held at 76: false
+sampled slot 79 after tip advanced to 103: true

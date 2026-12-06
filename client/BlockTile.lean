@@ -45,7 +45,7 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
       let repair := snap.field row Nodes.fRepair
       if repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
         known := known.push ⟨snap.keys.extract (32 * row) (32 * row + 32), addrIp repair, addrPort repair, 0⟩
-    if tip > 64 && known.size >= 8 then
+    if tip > 64 && lastSlot < tip && known.size >= 8 then
       -- a slot old enough that validators have all of it, and not one already done
       let slot := if tip - 24 > lastSlot then tip - 24 else lastSlot + 1
       lastSlot := slot
