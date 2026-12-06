@@ -33,6 +33,7 @@ run: build/leansol
 
 test: $(LEANC)
 	tests/run.sh
+	tests/leanc_checks.sh
 
 # Incremental snapshots applied to a store, on archives Agave wrote (needs the client): with the archive
 # unpacked in a process of its own, then in the one that reads the tar.
