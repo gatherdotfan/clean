@@ -3567,7 +3567,16 @@ def main : IO Unit := do
       else if a == "--workers" then
         workerCount := (RunBlock.number v).toNat
       else if a == "--program-cache" then
-        programCache := 1048576 * RunBlock.number v
+        -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
+        match RunProgram.number v with
+        | some mb =>
+          if mb > 0xFFFFFFFFFFF then
+            fail s!"--program-cache {v}: more MB than there can be\n{usage}"
+            return
+          programCache := 1048576 * mb
+        | none =>
+          fail s!"--program-cache needs a number of MB (0: no bound), not \"{v}\"\n{usage}"
+          return
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
