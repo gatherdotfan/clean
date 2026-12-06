@@ -1,0 +1,6 @@
+libzstd's decoder runs here: true
+snapshot-444-CFJEVKJdfZAFvBh57ZeCE3KD8LvuWbL753ScyFwGvvio.tar.zst: 307712 bytes by libzstd's decoder, the same as by the one in Lean
+snapshot-4632-of6khBic5GiFpTy8eZbpnUncZF4CQGfYsR9B7GUFVxA.tar.zst: 307200 bytes by libzstd's decoder, the same as by the one in Lean
+snapshot-1200-9r67SHZcBSFAZhBiAw2cgPsB5TsArx9nHqasU2regDhs.tar.zst: 1885696 bytes by libzstd's decoder, the same as by the one in Lean
+tests/zstd: 3000 streams, 739 decoded alike, 2261 refused alike (1190 in the same words), 0 not alike
+the test snapshots: 60 streams, 20 decoded alike, 40 refused alike (22 in the same words), 0 not alike
