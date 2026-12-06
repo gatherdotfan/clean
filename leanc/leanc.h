@@ -297,10 +297,14 @@ enum {
   OP_VEC,        // a vector instruction on 64-byte slots of a byte array; num2 = which, the slots are literals
   OP_HOT,        // its argument, unchanged: a local defined as this gets a register before any other
   OP_FIELD6,     // a new array of six words: args[0] op args[1] modulo args[2], all borrowed; num2 = which
+  OP_FE25519,    // a new Ed25519 field element (lib/Crypto/Ed25519.lean's `Fe`): args[0] op args[1], borrowed; num2 = which
 };
 
 // OP_FIELD6: Fast.mulMont6 (with args[3], -m^-1 modulo 2^64), Fast.addMod6, Fast.subMod6.
 enum { F6_MUL, F6_ADD, F6_SUB };
+
+// OP_FE25519: Ed25519.Fe.Machine.mul, .sq (one operand), .add, .sub.
+enum { FE_MUL, FE_SQ, FE_ADD, FE_SUB };
 
 // OP_VEC: d = a (op) b on 16 lanes of 32 bits unless noted; ROR32 rotates by a literal count.
 enum {

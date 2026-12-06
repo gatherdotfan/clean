@@ -506,6 +506,11 @@ static Builtin builtins[] = {
     {"Fast.mulMont6", "Q&Q&Q&q>Q", B_OP, OP_FIELD6, NULL, NULL, F6_MUL, true},
     {"Fast.addMod6", "Q&Q&Q&>Q", B_OP, OP_FIELD6, NULL, NULL, F6_ADD, true},
     {"Fast.subMod6", "Q&Q&Q&>Q", B_OP, OP_FIELD6, NULL, NULL, F6_SUB, true},
+    // lib/Crypto/Ed25519.lean: a '?' takes its type from the Lean definition, which names the structure `Fe`
+    {"Ed25519.Fe.Machine.mul", "?&?&>?", B_OP, OP_FE25519, NULL, NULL, FE_MUL, true},
+    {"Ed25519.Fe.Machine.sq", "?&>?", B_OP, OP_FE25519, NULL, NULL, FE_SQ, true},
+    {"Ed25519.Fe.Machine.add", "?&?&>?", B_OP, OP_FE25519, NULL, NULL, FE_ADD, true},
+    {"Ed25519.Fe.Machine.sub", "?&?&>?", B_OP, OP_FE25519, NULL, NULL, FE_SUB, true},
     {"Fast.add32", "YNNN>Y", B_OP, OP_VEC, NULL, NULL, V_ADD32, true},
     {"Fast.xor", "YNNN>Y", B_OP, OP_VEC, NULL, NULL, V_XOR, true},
     {"Fast.ror32", "YNNN>Y", B_OP, OP_VEC, NULL, NULL, V_ROR32, true},
@@ -1281,15 +1286,22 @@ static Expr *apply_builtin(Builtin *b, Expr *first, Node **args, int nargs, Type
     error_at(at, "internal: unhandled builtin '%s'", b->name);
   }
 
-  // signature-driven builtins
+  // signature-driven builtins; a '?' is the type at that place in the Lean definition the builtin replaces
   const char *s = b->sig;
+  Func *lf = NULL;
+  if (str_rchr(s, '?')) {
+    lf = map_get(&funcs, intern(b->name));
+    if (!lf) error_at(at, "'%s' has no Lean definition to take its types from", b->name);
+    resolve_sig(lf);
+  }
   Expr *ea[8] = {0};
   char own[9] = {0};
   int k = 0;
   for (; *s && *s != '>'; s++) {
     if (*s == '&') continue;
     if (k >= total) error_at(at, "'%s': too few arguments", b->name);
-    Type *want = sig_type(*s);
+    Type *want = *s == '?' ? (k < lf->nparams ? lf->ptypes[k] : NULL) : sig_type(*s);
+    if (!want) error_at(at, "'%s': its Lean definition has fewer parameters", b->name);
     if (k == 0 && first) {
       check_type(first, want, at);
       ea[k] = first;
@@ -1300,7 +1312,7 @@ static Expr *apply_builtin(Builtin *b, Expr *first, Node **args, int nargs, Type
     k++;
   }
   if (k != total) error_at(at, "'%s' expects %d arguments, got %d", b->name, k, total);
-  Type *ret = sig_type(s[1]);
+  Type *ret = s[1] == '?' ? lf->ret : sig_type(s[1]);
   // IO builtins: everything under IO.*
   if (str_starts(b->name, "IO.")) ret = ty_io(ret);
   if (b->kind == B_CAST) {
@@ -2051,15 +2063,26 @@ static bool inline_ok(Expr *e) {
   return true;
 }
 
+// A chain of field projections rooted at a local: an argument the inliner puts in each place of its parameter
+// (as a variable is), instead of binding it to a new local first, which would take a reference to it and give
+// that back at the end. Read where the parameter is used, it is what the program would be if written out.
+static bool local_path(Expr *e) {
+  while (e->kind == E_PROJ) e = e->a;
+  return e->kind == E_LOCAL;
+}
+
+static Expr *copy_path(Expr *e) {
+  Expr *r = xalloc(sizeof(Expr));
+  *r = *e;
+  if (e->kind == E_PROJ) r->a = copy_path(e->a);
+  return r;
+}
+
 static Expr *clone(Expr *e, Sub *subs, int *nsubs) {
   if (!e) return NULL;
   if (e->kind == E_LOCAL) {
     for (int i = *nsubs - 1; i >= 0; i--)
-      if (subs[i].from == e->var) {
-        Expr *r = xalloc(sizeof(Expr));
-        *r = *subs[i].to;
-        return r;
-      }
+      if (subs[i].from == e->var) return copy_path(subs[i].to);
     fatal("internal: inliner met a free variable");
   }
   Expr *r = xalloc(sizeof(Expr));
@@ -2105,7 +2128,7 @@ static Expr *inline_expr(Expr *e, int depth) {
   for (int i = 0; i < f->nparams; i++) {
     Expr *a = e->args[i];
     subs[nsubs].from = f->vars[i];
-    if (a->kind == E_INT || (a->kind == E_LOCAL && !ty_is_ptr(a->type))) {
+    if (a->kind == E_INT || local_path(a)) {
       subs[nsubs++].to = a;
     } else {
       Var *t = new_var(NULL, f->ptypes[i], false);

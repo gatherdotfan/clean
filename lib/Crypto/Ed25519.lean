@@ -39,6 +39,13 @@ def mask51 : UInt64 := 0x7ffffffffffff
 def zero : Fe := ⟨0, 0, 0, 0, 0⟩
 def one : Fe := ⟨1, 0, 0, 0, 0⟩
 
+/-! The arithmetic itself is `Ref`'s, in plain Lean, as the official toolchain runs it. `leanc` puts machine code
+in the place of `Machine`'s four (leanc/code/fe25519.py writes it), which give the same five words as `Ref`'s
+for every input, those for which the Lean lets a word wrap around included; that code needs BMI2, so `mul`,
+`sq`, `add` and `sub` take `Machine`'s when `Fast.bmi2` says the processor has it and `Ref`'s otherwise. -/
+
+namespace Ref
+
 /-- Propagates carries and folds the overflow above 2^255 back in (times 19).
 Accepts limbs up to about 2^62 and restores the limb invariant. -/
 def carry (r0 r1 r2 r3 r4 : UInt64) : Fe :=
@@ -59,8 +66,6 @@ limb can underflow. -/
 def sub (a b : Fe) : Fe :=
   carry (a.l0 + 0xfffffffffffda - b.l0) (a.l1 + 0xffffffffffffe - b.l1) (a.l2 + 0xffffffffffffe - b.l2)
     (a.l3 + 0xffffffffffffe - b.l3) (a.l4 + 0xffffffffffffe - b.l4)
-
-def neg (a : Fe) : Fe := sub zero a
 
 /-- Schoolbook 5x5 multiplication, the products that pass 2^255 taken times 19 at once (b's limbs times
 19 stay below 2^56). Column k collects the five products of weight 2^(51k) in 128 bits, `lo` and `hi`:
@@ -199,12 +204,12 @@ def sq (a : Fe) : Fe :=
   let d2 := a2 * 2
   let d3 := a3 * 2
   let d4 := a4 * 2
-  let a1t := a1 * 19
-  let a2t := a2 * 19
+  let _a1t := a1 * 19
+  let _a2t := a2 * 19
   let a3t := a3 * 19
   let a4t := a4 * 19
-  let d1t := a1 * 38
-  let d2t := a2 * 38
+  let _d1t := a1 * 38
+  let _d2t := a2 * 38
   let d3t := a3 * 38
   let d4t := a4 * 38
   -- column 0
@@ -284,6 +289,35 @@ def sq (a : Fe) : Fe :=
   let c := (lo4 >>> 51) ||| (hi4 <<< 13)
   let r0 := r0 + 19 * c
   ⟨r0 &&& mask51, r1 + (r0 >>> 51), r2, r3, r4⟩
+
+end Ref
+
+namespace Machine
+
+/-- `Ref.mul`, in machine code under `leanc`. -/
+def mul (a b : Fe) : Fe := Ref.mul a b
+
+/-- `Ref.sq`, in machine code under `leanc`. -/
+def sq (a : Fe) : Fe := Ref.sq a
+
+/-- `Ref.add`, in machine code under `leanc`. -/
+def add (a b : Fe) : Fe := Ref.add a b
+
+/-- `Ref.sub`, in machine code under `leanc`. -/
+def sub (a b : Fe) : Fe := Ref.sub a b
+
+end Machine
+
+@[inline] def add (a b : Fe) : Fe := if Fast.bmi2 then Machine.add a b else Ref.add a b
+
+/-- `a - b`. -/
+@[inline] def sub (a b : Fe) : Fe := if Fast.bmi2 then Machine.sub a b else Ref.sub a b
+
+def neg (a : Fe) : Fe := sub zero a
+
+@[inline] def mul (a b : Fe) : Fe := if Fast.bmi2 then Machine.mul a b else Ref.mul a b
+
+@[inline] def sq (a : Fe) : Fe := if Fast.bmi2 then Machine.sq a else Ref.sq a
 
 /-- `a^(2^n)`. -/
 def sqn (a : Fe) (n : Nat) : Fe := Id.run do
