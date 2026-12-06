@@ -55,6 +55,8 @@ jobs:
         run: tests/snapshot_peek.sh
       - name: a snapshot is not loaded over the saved state of a replay, which would go on from it
         run: tests/snapshot_replace.sh
+      - name: a full snapshot that does not check out leaves the store it would have replaced as it was
+        run: tests/snapshot_replace_rejected.sh
       - name: of two sources of a snapshot, the faster is listed first, and the load takes it
         run: tests/snapshot_source.sh
       - name: a restart many epochs past its snapshot has the validators of its epoch and the next, or refuses to start
