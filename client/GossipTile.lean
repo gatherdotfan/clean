@@ -115,13 +115,17 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
     -- (one that announces a snapshot is long enough to hold it: the body lies within it)
     let had := nodes.get row Nodes.fFullSlot
     if row != Nodes.notFound && full != 0 && info.body < v.size && full >= had && full < 0x10000000000 then
+      let mut baseChanged := full != had
       nodes := nodes.set row Nodes.fFullSlot full
       for i in [0:4] do
-        nodes := nodes.set row (Nodes.fFullHash + i) (Wire.u64 v (info.body + 40 + 8 * i))
+        let word := Wire.u64 v (info.body + 40 + 8 * i)
+        if word != nodes.get row (Nodes.fFullHash + i) then
+          baseChanged := true
+        nodes := nodes.set row (Nodes.fFullHash + i) word
       -- and the newest incremental on it: a newer full snapshot comes with its own (or none yet); for the
       -- same one, a record that arrives late never takes the place of a newer incremental
       let (incr, hashAt) := Crds.incrementalSnapshot v info.body
-      if full > had || (incr > nodes.get row Nodes.fIncrSlot && incr < 0x10000000000) then
+      if baseChanged || (incr > nodes.get row Nodes.fIncrSlot && incr < 0x10000000000) then
         let fresh := if incr < 0x10000000000 then incr else 0
         nodes := nodes.set row Nodes.fIncrSlot fresh
         for i in [0:4] do
