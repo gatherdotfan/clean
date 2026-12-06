@@ -158,6 +158,11 @@ check "and sent behind others ($behind) or to an empty worker ($empty), some eac
   [ "$((behind + empty))" = "$onWorkers" -a "${behind:-0}" -gt 0 -a "${empty:-0}" -gt 0 ]
 # without workers there is no such line
 check "no workers line without workers" [ "$(grep -c '^workers ' $W/w0.out)" = 0 ]
+# a value these options do not take is refused, before anything is read
+refused() { ! timeout 60 $B replay --state $W/no-such-store --blocks $W/blocks "$@" > $W/refused.out 2>&1 && grep -q -- "$1 takes" $W/refused.out; }
+check "--dispatch 8 is refused" refused --dispatch 8
+check "--dispatch x is refused" refused --dispatch x
+check "--worker-spin-us abc is refused" refused --worker-spin-us abc
 
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]
