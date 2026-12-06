@@ -27,6 +27,8 @@ jobs:
         run: examples/amm.sh | grep -q 'units     4,690 of 200,000'
       - name: automatic block selection waits for a usable tip
         run: tests/block_tip.sh
+      - name: offline block verification validates all its arguments
+        run: tests/block_file_args.sh
       - name: a block of mainnet verifies offline
         run: ./build/leansol block --file tests/blocks/mainnet-474319150.block | grep -q '203 signatures, all valid'
       - name: a snapshot written by Agave loads, verifies and answers lookups

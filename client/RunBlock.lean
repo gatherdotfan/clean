@@ -478,6 +478,7 @@ def main : IO Unit := do
   let args ← RunProgram.args
   let mut slot : UInt64 := 0
   let mut save := ""
+  let mut file : Option String := none
   let mut node := "127.0.0.1:9184"
   let mut want : UInt64 := 24
   let mut i := 2
@@ -492,9 +493,8 @@ def main : IO Unit := do
         return
       let v := RunProgram.part args (i + 1)
       if a == "--file" then
-        fromFile v
-        return
-      if a == "--node" then
+        if file.isNone then file := some v
+      else if a == "--node" then
         node := v
       else if a == "--save" then
         save := v
@@ -506,6 +506,12 @@ def main : IO Unit := do
       if slot == 0 then
         RunProgram.fail s!"'{a}' is not a slot number"
       i := i + 1
+
+  match file with
+  | some path =>
+    fromFile path
+    return
+  | none => pure ()
 
   let (tip, candidates, peers, known) ← learn node want.toNat
   if peers.size == 0 then
