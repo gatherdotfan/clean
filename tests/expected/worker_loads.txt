@@ -1,0 +1,6 @@
+transaction 0: ran, 50 units; the answer is the executor's own: true
+  programs loaded 1 (the largest the counter, 1301 bytes: its code as stored), machine code grew: false
+transaction 1: ran, 50 units; the answer is the executor's own: true
+  programs loaded 0, machine code grew: true (most in the counter)
+transaction 2: ran, 50 units; the answer is the executor's own: true
+  programs loaded 0, machine code grew: false

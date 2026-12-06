@@ -329,6 +329,90 @@ is 41 bytes at least). -/
 def timesOf (b : ByteArray) : UInt64 × UInt64 × UInt64 :=
   if b.size >= 73 then (Wire.u64 b (b.size - 32), Wire.u64 b (b.size - 24), Wire.u64 b (b.size - 16)) else (0, 0, 0)
 
+/-! What a worker says of the programs it loaded for a transaction, with its answer: where a block's time
+went that the executor waited for (`RunReplay.step`'s `accounts read`). Only clocks are read: nothing is
+decided by them. -/
+
+/-- A worker's programs, for one transaction: how many it registered (read and verified, `withPrograms`) and in
+how many µs, the largest of them (its code's bytes and its address); and if the machine code of a program it
+ran grew (runs translated as they first ran, `Program.extend`), the µs of the transaction, and the program whose
+code grew most (by how many bytes, and its address). -/
+structure Loads where
+  count : UInt64
+  us : UInt64
+  bytes : UInt64
+  key : ByteArray
+  coldUs : UInt64
+  grew : UInt64
+  grewKey : ByteArray
+
+def Loads.none : Loads := ⟨0, 0, 0, ByteArray.empty, 0, 0, ByteArray.empty⟩
+
+/-- `Sys.nowUs`, read once `n` is worked out: pure work is otherwise done where its result is first needed,
+which may be after the clock is read. -/
+def clockAfter (n : Nat) : IO UInt64 := do
+  if n == 0xFFFFFFFFFFFFFFFF then
+    IO.eprintln "(never)"
+  Sys.nowUs
+
+/-- The bytes `Loads` takes in an answer (`withLoads`). -/
+def loadsBytes : Nat := 40 + 64
+
+/-- 32 bytes: `key`, or zeros. -/
+def key32 (key : ByteArray) : ByteArray := if key.size == 32 then key else Sbpf.zeros ByteArray.empty 32
+
+/-- An answer followed by `l` (then `withTimes`: `loadsOf` reads it before those). -/
+def withLoads (b : ByteArray) (l : Loads) : ByteArray :=
+  let head := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 b l.count) l.us) l.bytes) l.coldUs ++ key32 l.key
+  Wire.putU64 head l.grew ++ key32 l.grewKey
+
+/-- What an answer (`withLoads`, then `withTimes`) says of the programs its worker loaded (`Loads.none` if it
+does not say). -/
+def loadsOf (b : ByteArray) : Loads :=
+  if b.size >= 41 + loadsBytes + 32 then
+    let o := b.size - 32 - loadsBytes
+    ⟨Wire.u64 b o, Wire.u64 b (o + 8), Wire.u64 b (o + 16), b.extract (o + 32) (o + 64), Wire.u64 b (o + 24),
+      Wire.u64 b (o + 64), b.extract (o + 72) (o + 104)⟩
+  else Loads.none
+
+/-- What registering took (`us`) on a machine that had `from_` programs registered and now is `m`: the programs
+it registered, the largest of them. -/
+def registeredIn (from_ : Nat) (m : Sbpf.Machine) (us : UInt64) : Loads := Id.run do
+  let mut l := { Loads.none with us := us }
+  for hi : i in [from_:m.ids.size] do
+    if h : i < m.programs.size then
+      let bytes := (max m.programs[i].holderSize m.programs[i].elf.size).toUInt64
+      l := { l with count := l.count + 1 }
+      if bytes >= l.bytes then
+        l := { l with bytes := bytes, key := m.ids[i]'hi.upper }
+  return l
+
+/-- The bytes of machine code each of `accounts` (those that are programs registered in `m`) holds. -/
+def codeHeld (m : Sbpf.Machine) (accounts : Array Sbpf.Account) : Array UInt64 := Id.run do
+  let mut out : Array UInt64 := Array.emptyWithCapacity accounts.size
+  for a in accounts do
+    let mut held : UInt64 := 0
+    if a.executable then
+      let at_ := m.find a.key
+      if h : at_ < m.programs.size then
+        let p := m.programs[at_]
+        if p.native != 0 then
+          held := Jit.held (p.native - Jit.entryAt.toUInt64) p.count
+    out := out.push held
+  return out
+
+/-- `l` with the machine code a transaction that took `us` grew by noted (`codeHeld` before and after it). -/
+def Loads.grown (l : Loads) (accounts : Array Sbpf.Account) (before after : Array UInt64) (us : UInt64) : Loads := Id.run do
+  let mut out := l
+  for hk : k in [0:accounts.size] do
+    let b := if h : k < before.size then before[k] else 0
+    let a := if h : k < after.size then after[k] else 0
+    if a > b then
+      out := { out with coldUs := us }
+      if a - b > out.grew then
+        out := { out with grew := a - b, grewKey := accounts[k].key }
+  return out
+
 /-- `m` with no program registered (their machine code given back first). -/
 def forgetPrograms (m0 : Sbpf.Machine) : Sbpf.Machine :=
   let m := m0.trim 0 0
@@ -838,12 +922,18 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
           let started ← Sys.nowUs
           let tx := (Tx.parseAt raw 0).1
           let bank : Bank.Bank := (⟨machine, accounts, blockhash, machine.lamportsPerSignature⟩ : Bank.Bank).withPrograms again true
+          -- (what registering its programs took, and the machine code of those it runs before and after: `Loads`)
+          let registered ← clockAfter bank.machine.ids.size
+          let loads := registeredIn machine.ids.size bank.machine (if registered >= started then registered - started else 0)
+          let before := codeHeld bank.machine accounts
+          let _ ← clockAfter before.size
           let receipt := bank.process tx false
           machine := { receipt.bank.machine with clock := machine.clock }
           -- (with how long it took, from the message to the answer: `tookOf`; and when it was busy: `timesOf`)
           let reply := answer receipt accounts
           let ran ← Sys.nowUs
-          send hear (withTimes reply after answered began (if ran >= began then ran - began else 0))
+          let took := if ran >= began then ran - began else 0
+          send hear (withTimes (withLoads reply (loads.grown accounts before (codeHeld machine accounts) took)) after answered began took)
           let done ← Sys.nowUs
           usage := usage.add receipt.frames machine (1000 * (done - started))
           if done - written >= 30000000 then
