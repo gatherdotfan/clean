@@ -81,6 +81,8 @@ jobs:
         run: tests/snapshot_fewer_shards.sh
       - name: the summary passes on the vote service's record only while the service keeps renewing it
         run: tests/vote_summary.sh
+      - name: the voting comparison rejects incomplete traces
+        run: tests/votor_diff_coverage.sh
       - name: an update that leaves no store exits with status 2, one put back as it was with 1
         run: tests/snapshot_no_store_left.sh
       - name: leansol account during an update shows one store, not the new store's account with the old store's slot
