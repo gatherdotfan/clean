@@ -28,15 +28,16 @@ def nativeEntry : UInt64 :=
 by the code at `entry` (`nativeEntry`, not 0): what `rootNodes` and `Node.bytesInto` make of them. The code
 reads the inputs where they lie (their addresses go to it, each beside its length). -/
 def latticeNative (entry : UInt64) (inputs : Array ByteArray) (start stop : Nat) : ByteArray := Id.run do
-  let mut words : Array UInt64 := Array.emptyWithCapacity (1 + 2 * (stop - start))
+  let mut words : Array UInt64 := Array.emptyWithCapacity (1 + 2 * (stop.toUInt64 - start.toUInt64)).toNat
   words := words.push 0
   let mut n : UInt64 := 0
   for hk : k in [0:inputs.size] do
     if start <= k && k < stop then
-      words := (words.push (Unsafe.addr inputs[k] + 24)).push inputs[k].size.toUInt64
+      let b := inputs[k]
+      words := (words.push (Unsafe.addr b + 24)).push b.size.toUInt64
       n := n + 1
   if h : 0 < words.size then
     words := words.set 0 n h
-  return (Fast.run entry words (Fast.zeroed (2048 * n.toNat) 0) (ByteArray.empty.push 0)).2
+  return (Fast.run entry words (Fast.zeroed (2048 * n).toNat 0) (ByteArray.empty.push 0)).2
 
 end Blake3
