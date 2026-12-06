@@ -1136,6 +1136,8 @@ def main : IO Unit := do
   -- 0 = at a header, 1 = inside an account file, 2 = waiting for all of a small file, 3 = skipping
   let mut mode := 0
   let mut slot : UInt64 := 0
+  -- (the newest slot of an account file)
+  let mut newest : UInt64 := 0
   let mut remaining := 0
   let mut skip := 0
   let mut entryName := ""
@@ -1196,6 +1198,7 @@ def main : IO Unit := do
             | some s =>
               mode := 1
               slot := s
+              newest := max newest s
               remaining := h.size
               skip := Tar.padded h.size - h.size
               files := files + 1
@@ -1321,6 +1324,11 @@ def main : IO Unit := do
   -- (an incremental's status cache replaces the store's: without one, the store's would be of another slot)
   if error == "" && incremental && !peek && !statusCache then
     error := "the archive has no status cache"
+  -- (an account file is named after the slot its accounts were last written in, which decides which of two
+  -- versions of an account is the newer, there and in a later update: none can be after the bank's own slot,
+  -- and the lattice hash, which covers no slot, would not tell)
+  if error == "" && !peek && manifest.error == "" && newest > manifest.slot then
+    error := s!"an account file is of slot {newest}, after the snapshot's slot {manifest.slot}"
   -- ---- let the workers finish
   if !peek then
     for h : w in [0:workers] do
