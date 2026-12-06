@@ -22,20 +22,17 @@ instructions where it has them, by the same function in plain Lean otherwise. -/
 def blocks (state : ByteArray) (data : ByteArray) (off count : Nat) : ByteArray :=
   if Fast.sha then Fast.sha256Blocks state data off count else Fast.Ref.sha256Blocks state data off count
 
-/-- SHA-256 of `data`: 32 bytes. -/
-def hash (data : ByteArray) : ByteArray := Id.run do
-  let n := data.size
-  let full := n / 64
-  let mut h := blocks init data 0 full
-  -- final block(s): remaining bytes, 0x80, zero padding, 64-bit big-endian bit length
-  let mut tail := data.extract (full * 64) n
+/-- Finish a hash after all complete blocks have been compressed. `rest` contains fewer than 64
+bytes and `total` counts the complete message in bytes. -/
+def finish (state rest : ByteArray) (total : UInt64) : ByteArray := Id.run do
+  let mut tail := rest
   tail := tail.push 0x80
   while tail.size % 64 != 56 do
     tail := tail.push 0
-  let bits : UInt64 := n.toUInt64 * 8
+  let bits := total * 8
   for i in [0:8] do
     tail := tail.push (bits >>> ((7 - i).toUInt64 * 8)).toUInt8
-  h := blocks h tail 0 (tail.size / 64)
+  let h := blocks state tail 0 (tail.size / 64)
   let mut out := ByteArray.emptyWithCapacity 32
   for i in [0:8] do
     let v := Fast.le32 h (4 * i)
@@ -44,5 +41,10 @@ def hash (data : ByteArray) : ByteArray := Id.run do
     out := out.push (v >>> 8).toUInt8
     out := out.push v.toUInt8
   return out
+
+/-- SHA-256 of `data`: 32 bytes. -/
+def hash (data : ByteArray) : ByteArray :=
+  let full := data.size / 64
+  finish (blocks init data 0 full) (data.extract (full * 64) data.size) data.size.toUInt64
 
 end Sha256

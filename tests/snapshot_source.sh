@@ -82,7 +82,10 @@ url=$(first $W/both.txt)
 grep -A2 -E "^    read from each that serves it for 3 s" $W/both.txt | tail -2 > $W/probes.txt
 head -1 $W/probes.txt | grep -qE "^      127\.0\.0\.1:$FAST .* in [0-9.]+ s, .*/s$" && tail -1 $W/probes.txt | grep -qE "^      127\.0\.0\.1:$SLOW " &&
   ok "  what each sent is printed, fastest first" || no "  the probe lines" $W/both.txt
-grep -c "leansol snapshot --url" $W/both.txt | grep -qx 2 && ok "  both are still listed" || no "  both listed" $W/both.txt
+combined=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4, $5, $6; exit}' "$W/both.txt")
+[ "$combined" = "http://127.0.0.1:$FAST/$NAME --url http://127.0.0.1:$SLOW/$NAME" ] &&
+  grep -c "leansol snapshot --url" "$W/both.txt" | grep -qx 3 &&
+  ok "  combined command in ranked order, followed by both individual sources" || no "  ranked source commands" "$W/both.txt"
 
 # and it loads from there, verified as before
 $B snapshot --url "$url" --accounts $W/store --workers 4 --replace --nodes 127.0.0.1:$BOTH > $W/load.txt 2>&1

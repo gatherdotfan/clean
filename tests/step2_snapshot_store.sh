@@ -21,10 +21,16 @@ case "$2" in
       echo DISCOVER >> "$STUB_LOG"
       echo 'leansol snapshot --incremental-url http://fresh.invalid/incr'
     else
+      echo 'slot 100'
+      echo 'leansol snapshot --url http://full.invalid/snapshot-100-hash.tar.zst --url http://mirror.invalid/snapshot-100-hash.tar.zst'
       echo 'leansol snapshot --url http://full.invalid/snapshot-100-hash.tar.zst'
+      echo 'leansol snapshot --url http://mirror.invalid/snapshot-100-hash.tar.zst'
+      echo 'slot 99'
+      echo 'leansol snapshot --url http://older.invalid/snapshot-99-hash.tar.zst'
     fi
     ;;
   --url)
+    [ "$4" = --url ] && [ "$5" = http://mirror.invalid/snapshot-100-hash.tar.zst ] && [ "$6" = --accounts ] || exit 98
     mkdir -p "$DATA/state"
     case "$CASE" in
       missing) ;;
