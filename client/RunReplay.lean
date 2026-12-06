@@ -91,6 +91,8 @@ def usage : String :=
   "                 default: a third of the memory available at the start less 8, at most 64; at most half\n" ++
   "                 the machine's; smaller for a while at any save where little memory is left)\n" ++
   "  --account-cache-check  read every account the cache gives from the store too, and stop if they differ\n" ++
+  "  --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),\n" ++
+  "                 and a start reads them back into the account cache, many at once, before following (0: not)\n" ++
   "  --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted\n" ++
   "                 before a slot-time feature shortened them (default 400 ms, mainnet's, as any genesis\n" ++
   "                 made with the defaults); give it on every run for a cluster whose genesis differs\n"
@@ -241,32 +243,44 @@ there nor one an older log or the snapshot has: going on with either would run t
 def unreadable (s : Accounts.Shard) (loc : UInt64) : IO Unit := do
   fail s!"the accounts store cannot be read: {← s.fault ByteArray.empty loc}"
 
-/-- The account at `key` as a log has it, or else as the snapshot does (counted in `w.cache`'s counters). -/
-def World.fromStore (w : World) (key : ByteArray) : IO Sbpf.Account := do
+/-- The account at `key` as a log has it, or else as the snapshot does (counted in `w.cache`'s counters); none if
+its record cannot be read, where `strict` stops the run instead (`unreadable`). -/
+def World.fromStoreOr (w : World) (key : ByteArray) (strict : Bool) : IO (Option Sbpf.Account) := do
   for overlay in w.overlays do
     -- (`locate` that cannot read the log gives an entry of 0, and where the record is)
     let (entry, loc) ← overlay.locate ByteArray.empty key 0
     if loc != Accounts.none_ then
       let r ← overlay.recordAt ByteArray.empty loc
       if entry == 0 || r.size == 0 then
-        unreadable overlay loc
+        if strict then
+          unreadable overlay loc
+        return none
       w.cache.bump AccountCache.cOverlay 1
-      return ofRecord r
+      return some (ofRecord r)
   let id := Accounts.shardOf key 0 w.shards.size
   if h : id < w.shards.size then
     let shard := w.shards[id]
     let (entry, found) ← shard.locate ByteArray.empty key 0
     if found == Accounts.none_ then
       w.cache.bump AccountCache.cAbsent 1
-      return absent key
+      return some (absent key)
     let r ← shard.recordAt ByteArray.empty found
     if entry == 0 || r.size == 0 then
-      unreadable shard found
+      if strict then
+        unreadable shard found
+      return none
     w.cache.bump AccountCache.cSnapshot 1
-    return ofRecord r
+    return some (ofRecord r)
   else
     w.cache.bump AccountCache.cAbsent 1
-    return absent key
+    return some (absent key)
+
+/-- The account at `key` as a log has it, or else as the snapshot does; a record that cannot be read stops the run. -/
+def World.fromStore (w : World) (key : ByteArray) : IO Sbpf.Account := do
+  let r ← w.fromStoreOr key true
+  match r with
+  | some a => return a
+  | none => return absent key
 
 /-- The account at `key` as the store has it: from the cache if it is there (`AccountCache`), else as a log has it,
 or else as the snapshot does. With the cache's check on, an account found there is read from the store too, and the
@@ -438,6 +452,116 @@ def World.save (w : World) (slot : UInt64) : IO World := do
         { held with unsaved := Array.replicate held.unsaved.size 0, stakes := ByteArray.empty, kept := held.accounts.size }
       else Held.empty heldSlots
     return ⟨shards, overlays, next, below, top, keys, cache⟩
+
+/-! ## Starting warm
+
+A run that starts again finds nothing held and nothing cached, and its first blocks read every account from the
+store, one at a time, each read waiting for the disk if its page is not in memory. So a clean stop leaves the
+addresses of the accounts in use (`hotKeys`), and the next start reads them back into the cache (`warm`) before it
+follows: first many processes at once, so that the disk serves many reads together, then this one from memory.
+Only addresses are kept: the accounts are read from the store as it is then, so the file can cost time, never make
+an account wrong. -/
+
+def hotMagic : ByteArray := "hotkeys1".toUTF8
+
+def hotKeysFile (dir : String) : String := s!"{dir}/hot-keys.bin"
+
+/-- The addresses of the accounts `w` holds, and then of those its cache does, used lately first, at most `most`:
+a tag, how many, the addresses (32 bytes each). -/
+def hotKeys (w : World) (most : UInt64) : ByteArray := Id.run do
+  let mut out := ByteArray.emptyWithCapacity 65536
+  let mut n : UInt64 := 0
+  for a in w.held.accounts do
+    if n < most && a.key.size == 32 then
+      out := out ++ a.key
+      n := n + 1
+  -- (marked used since the clock's hand passed, then the rest)
+  for pass in [0:2] do
+    for hk : k in [0:min w.cache.accounts.size w.cache.marks.size] do
+      have : k < min w.cache.accounts.size w.cache.marks.size := hk.upper
+      let mark := w.cache.marks[k]'(by omega)
+      let a := w.cache.accounts[k]'(by omega)
+      if n < most && a.key.size == 32 && ((pass == 0 && mark == 2) || (pass == 1 && mark == 1))
+          && w.held.find a.key == Sbpf.notFound then
+        out := out ++ a.key
+        n := n + 1
+  return hotMagic ++ Wire.putU64 (ByteArray.emptyWithCapacity 8) n ++ out
+
+/-- The first `most` of the addresses a file of `hotKeys` holds, or of what was read of it (`file`, at least
+`hotKeysRead most` bytes of it if it has them); none if it is not one, or is cut short before them. -/
+def hotKeysOf (file : ByteArray) (most : UInt64) : ByteArray :=
+  if file.size < 16 || file.extract 0 8 != hotMagic then ByteArray.empty
+  else
+    let n := if Wire.u64 file 8 < most then Wire.u64 file 8 else most
+    if n > (file.size.toUInt64 - 16) / 32 then ByteArray.empty else file.extract 16 (16 + 32 * n).toNat
+
+/-- How much of a file of `hotKeys` to read for its first `most` addresses: enough for them, in one of a few
+sizes (each a constant, as `Sys.readFileOrWhy` needs; `--warm` is at most 100,000,000), never 4 GiB whatever
+`--warm` says; for the default, just enough. -/
+def hotKeysRead (most : UInt64) : Nat :=
+  if most <= 1000 then 32016 else if most <= 100000 then 3200016 else if most <= 2000000 then 64000016
+  else if most <= 10000000 then 320000016 else 3200000016
+
+/-- Waits for child `pid` to end. -/
+def waitFor (pid : UInt64) : IO Unit := do
+  let st := Sys.scratch 8
+  let _ ← Sys.syscall 61 pid (Unsafe.addr st + 24) 0 0 0 0
+  pure ()
+
+/-- `w` with the accounts at `keys` (32 bytes each, the most used first) in its cache, as the store has them: first
+`helpers` processes read them all from the store, each a share, so that their pages are in memory; then this one
+reads them again, in their order, as many as the cache has room for (the rest would only make it let go of the
+first, the most used), and puts them in, the last first: the clock's hand, which starts at the first position,
+then comes to the least used first. And how long it took, in all and to read them first (ms), and how many records
+could not be read: those are left out (a warm start only saves time; were a block to read one, that read stops the
+run as any does). (Nothing has been saved since the store was opened, so what it
+reads is what the store holds, which is all the cache may take: see `AccountCache`.) -/
+def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64 × UInt64 × UInt64) := do
+  let n := keys.size.toUInt64 / 32
+  let step := if helpers > 256 then 256 else helpers
+  let started ← Sys.monoMs
+  let mut pids : Array UInt64 := Array.emptyWithCapacity 64
+  for i in [0:step.toNat] do
+    let pid ← Sys.fork
+    if pid == 0 then
+      Sys.dieWithParent
+      let mut k := i.toUInt64
+      while k < n do
+        let _ ← w.fromStoreOr (keys.extract (32 * k).toNat (32 * k + 32).toNat) false
+        k := k + step
+      Sys.exit 0
+    if !(Sys.isErr pid) then
+      pids := pids.push pid
+  for pid in pids do
+    waitFor pid
+  let read ← Sys.monoMs
+  let ⟨shards, overlays, held, below, top, stakes, cache0⟩ := w
+  let store : World := ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
+  let mut got : Array Sbpf.Account := Array.emptyWithCapacity 65536
+  let mut bytes := cache0.bytes
+  let mut unread : UInt64 := 0
+  for k in [0:n.toNat] do
+    let key := keys.extract (32 * k.toUInt64).toNat (32 * k.toUInt64 + 32).toNat
+    -- (one held is newer than the store: none is, at the start, but it would go before the cache anyway)
+    if held.find key == Sbpf.notFound then
+      let r ← store.fromStoreOr key false
+      let (ok, a) := match r with
+        | some a => (true, a)
+        | none => (false, absent key)
+      if !ok then
+        unread := unread + 1
+      else
+        let cost := AccountCache.costOf a ByteArray.empty
+        if bytes + cost > cache0.most then
+          break
+        bytes := bytes + cost
+        got := got.push a
+  let mut cache := cache0
+  for j in [0:got.size] do
+    if h : got.size - 1 - j < got.size then
+      cache := cache.put (got[got.size - 1 - j]'h) ByteArray.empty
+  cache ← cache.trim
+  return (⟨shards, overlays, held, below, top, stakes, cache⟩, (← Sys.monoMs) - started, read - started, unread)
 
 /-- The system calls a program file names that the machine does not provide (for diagnosis). -/
 def missingCalls (elf : ByteArray) (found0 : String) : String := Id.run do
@@ -3615,6 +3739,9 @@ def main : IO Unit := do
   -- the account cache's bound in bytes (`AccountCache`; none given: `AccountCache.defaultMost`), and its check
   let mut cacheMost : UInt64 := 0xFFFFFFFFFFFFFFFF
   let mut cacheCheck := false
+  -- with --live: how many addresses of accounts in use a clean stop writes down, for the next start to read back
+  -- into the cache before it follows (`warm`; 0: neither)
+  let mut warmMost : UInt64 := 2000000
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -3690,6 +3817,8 @@ def main : IO Unit := do
         transactions := v
       else if a == "--genesis" then
         genesisFile := v
+      else if a == "--warm" then
+        warmMost := if RunBlock.number v > 100000000 then 100000000 else RunBlock.number v
       else if a == "--account-cache" then
         match RunProgram.number v with
         | some gb =>
@@ -3999,6 +4128,16 @@ def main : IO Unit := do
       askFetcher := askFetcher.push ask
     Sys.close fetchReports
     Sys.setNonBlocking fetchDone
+  -- (with --live: the accounts the last run was using, read back into the cache before following; once the
+  -- fetchers are started, as the workers are before there is much to copy, so that none of them shares the
+  -- pages of what is read here)
+  if live && warmMost != 0 && world.cache.on then
+    let (why, file) ← Sys.readFileOrWhy (hotKeysFile livePath) (hotKeysRead warmMost)
+    let keys := hotKeysOf file warmMost
+    if why == 0 && keys.size != 0 then
+      let (warmed, took, read, unread) ← warm world keys 32
+      world := warmed
+      IO.println s!"state        warmed {world.cache.count} accounts ({world.cache.bytes / 1048576} MB) of {keys.size / 32} in {took} ms: read from the store by 32 processes in {read} ms, then into the cache{if unread != 0 then s!"; {unread} whose records cannot be read now left out (a block that reads one will stop)" else ""}"
   -- ---- with --votes: the vote service is told who the validators are, of this epoch and of those after
   -- it whose stakes are known
   let sock ← if votes != 0 then Sys.udpSocket else pure 0
@@ -4583,7 +4722,12 @@ def main : IO Unit := do
     if workers.size != 0 then
       IO.println (Phase.workersLine phases)
   if live then
-    let _ ← checkpoint world dir blocksDir savedSlot final
+    let saved ← checkpoint world dir blocksDir savedSlot final
+    -- (and the accounts in use, for the next start: `warm`)
+    if warmMost != 0 && saved.cache.on then
+      let hot := hotKeys saved warmMost
+      if hot.size > 16 then
+        let _ ← Sys.writeFileDurable (hotKeysFile dir) dir hot
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"
   for fd in askChecker do
     Sys.close fd
