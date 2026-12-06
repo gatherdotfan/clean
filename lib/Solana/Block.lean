@@ -158,23 +158,27 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
         if 55 + n <= batch.size then
           producer := printable (batch.extract 55 (55 + n))
     else
-     match Entry.parseBatch batch with
+     match Entry.parseBatchKeeping batch true with
      | none => return { st0 with error := s!"the entries after entry {entries} do not parse" }
-     | some parsed =>
+     | some (parsed, txs) =>
+       let mut txAt := 0
        for e in parsed do
          if e.numHashes > Entry.maxHashes - counted then
            return { st0 with error := s!"entry {entries} takes the block past the {Entry.maxHashes} hashes a slot may stand for" }
          counted := counted + e.numHashes
          let mut sigs : Array ByteArray := Array.emptyWithCapacity (e.count * 2)
-         let mut o := e.start
-         for _ in [0:e.count] do
-           let (tx, next) := Tx.parseAt batch o
-           o := next
-           if !tx.verify then
-             return { st0 with error := s!"a transaction in entry {entries} has an invalid signature" }
-           for s in tx.signatures do
-             sigs := sigs.push s
-           signatures := signatures + tx.signatures.size.toUInt64
+         let next := txAt + e.count
+         if fits : next ≤ txs.size then
+           for h : k in [txAt:next] do
+             let tx := txs[k]'(Nat.lt_of_lt_of_le h.upper fits)
+             if !tx.verify then
+               return { st0 with error := s!"a transaction in entry {entries} has an invalid signature" }
+             for s in tx.signatures do
+               sigs := sigs.push s
+             signatures := signatures + tx.signatures.size.toUInt64
+         else
+           return { st0 with error := s!"the entries after entry {entries} do not parse" }
+         txAt := next
          let mixin := Entry.signatureRoot sigs
          if entries == 0 then
            firstCount := e.numHashes

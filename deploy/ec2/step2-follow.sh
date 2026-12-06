@@ -99,7 +99,7 @@ watcher_alive() {  # another watcher (`run` or `watch` of this script) is alive
 }
 iface() { ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'; }
 txbytes() { awk -v d="$(iface):" '$1 == d {print $10}' /proc/net/dev; }
-metric() { curl -s --max-time 3 "http://$METRICS/metrics" | awk -v m="$1" '$1 == m {print $2; exit}'; }
+metric() { awk -v m="$2" '$1 == m {print $2; exit}' "$1"; }
 
 # ---- Machine samples: where the executor's time goes (disk, page faults, CPU), each minute the watcher
 # samples, into disk.log, vm.log and procs.log, with the latest summed up in machine.last. Only counters
@@ -380,6 +380,7 @@ cmd_run() {
   if watcher_alive; then echo "step2: a watcher is still running (pid $(cat "$RUN/watch.pid")): '$0 stop' first"; exit 1; fi
   snapshot_slot >/dev/null || { echo "step2: no state: run '$0 snapshot' first"; exit 1; }
   if alive node || alive replay; then echo "step2: already running ($0 status, $0 stop)"; exit 1; fi
+  rm -f "$RUN/metrics.prom"  # counters belong to the node about to start
   txbytes > "$RUN/tx0"
   date +%s > "$RUN/t0"
   echo "$WORKERS" > "$RUN/workers"
@@ -406,9 +407,16 @@ sample() {  # one line of figures; sets $why when a stop condition holds
   last=$(grep -E '^slot [0-9]+: [0-9]+ blocks executed' "$RUN/replay.log" | tail -n 1)
   lag=$(printf '%s' "$last" | sed -nE 's/.* ([0-9]+) slots behind$/\1/p')
   ms=$(printf '%s' "$last" | sed -nE 's/.* ([0-9]+) ms a block .*/\1/p')
-  tip=$(metric leansol_tip_slot); bad=$(metric leansol_signatures_bad_total)
-  verified=$(metric leansol_blocks_verified_total); invalid=$(metric leansol_blocks_invalid_total)
-  served=$(metric leansol_repairs_served_total)
+  # Both watch and status can sample. Keep the last complete scrape for offline run-review.
+  local scrape="$RUN/metrics.$$.tmp" current=/dev/null
+  if curl -fs --max-time 3 "http://$METRICS/metrics" > "$scrape" && [ -s "$scrape" ]; then
+    current=$scrape
+  fi
+  tip=$(metric "$current" leansol_tip_slot); bad=$(metric "$current" leansol_signatures_bad_total)
+  verified=$(metric "$current" leansol_blocks_verified_total); invalid=$(metric "$current" leansol_blocks_invalid_total)
+  served=$(metric "$current" leansol_repairs_served_total)
+  if [ "$current" = "$scrape" ]; then mv -f "$scrape" "$RUN/metrics.prom"
+  else rm -f "$scrape"; fi
   say "tip ${tip:-?} · executed to $(printf '%s' "$last" | sed -nE 's/^slot ([0-9]+):.*/\1/p') (${lag:-?} behind, ${ms:-?} ms a block)" \
     "· blocks verified ${verified:-?}, invalid ${invalid:-?}, bad signatures ${bad:-?}, repairs served ${served:-?}" \
     "· egress ${egress} MB · disk ${disk}% · memory $mem · load $(cut -d' ' -f1-3 /proc/loadavg)"

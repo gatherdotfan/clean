@@ -43,6 +43,9 @@ Per-process own memory (rss_own_MB)
   w0 22 n/a n/a 2026-12-06T08:00:00Z=300
 
 Node: bad=1 malformed=2 invalid=3 unavailable=4 dropped=5 kerneldropped=6 rejected=7 forked=8 incomplete=9 repaired=10
+Malformed gossip messages by cause (last metrics scrape, a message can have several causes)
+  retired_tag_8 2
+  noncanonical_version 1
 Egress (MB): 351
 
 Replay line kinds outside baseline:
