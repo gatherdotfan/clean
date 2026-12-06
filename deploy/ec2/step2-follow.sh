@@ -472,8 +472,19 @@ cpu_ticks() {  # cpu_ticks PID...: "PID utime+stime" for each
   done
 }
 
+record_profile() {  # PID SECONDS FILE: keep the sampled executable's hash beside its profile
+  local pid=$1 secs=$2 data=$3 digest
+  [ ! -e "$data" ] || { echo "profile: $data already exists"; return 1; }
+  digest=$(sha256sum < "/proc/$pid/exe") || { echo "profile: cannot hash pid $pid's executable"; return 1; }
+  (set -C; printf '%s\n' "${digest%% *}" > "$data.sha256") || return 1
+  if ! nice perf record -q -F 499 -g -p "$pid" -o "$data" -- sleep "$secs"; then
+    rm -f "$data.sha256"
+    return 1
+  fi
+}
+
 cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and its busiest worker, at once
-  local secs=${1:-60} pid w i=0 workers=() busiest stamp out p name
+  local secs=${1:-60} pid w i=0 workers=() busiest stamp out p name jobs=() rc=0
   case "$secs" in ''|*[!0-9]*|0) echo "step2: profile [SECONDS], a whole number (60 if left out)"; exit 1 ;; esac
   alive replay || { echo "step2: the executor is not running"; exit 1; }
   command -v perf >/dev/null || { echo "step2: perf is not installed (deploy/ec2/setup.sh installs it)"; exit 1; }
@@ -496,10 +507,10 @@ cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and it
   # (perf attaches to the running processes and samples them at 499 Hz; nothing is stopped or restarted)
   for p in "$pid" $busiest; do
     if [ "$p" = "$pid" ]; then name=main; else name=worker-$p; fi
-    nice perf record -q -F 499 -g -p "$p" -o "$RUN/perf/$name-$stamp.data" -- sleep "$secs" \
-      > "$RUN/perf/$name-$stamp.log" 2>&1 &
+    record_profile "$p" "$secs" "$RUN/perf/$name-$stamp.data" > "$RUN/perf/$name-$stamp.log" 2>&1 &
+    jobs+=("$!")
   done
-  wait
+  for p in "${jobs[@]}"; do wait "$p" || rc=1; done
   {
     echo "# perf, ${secs}s from $stamp; the data files are in $RUN/perf (kept: remove them when done)."
     echo "# On-CPU time only: time asleep waiting on disk or on another process is not here (see procs.log)."
@@ -520,6 +531,7 @@ cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and it
     done
   } > "$out"
   cat "$out"
+  return "$rc"
 }
 
 executed_slot() {  # the slot of the executor's last "N blocks executed" line in replay.log (0 if none yet)
@@ -539,7 +551,7 @@ cmd_profile_at() {  # profile-at SLOT [SECONDS]: waits for the executor to pass 
     now=$(executed_slot)
     if [ "$now" -ge "$slot" ]; then
       say "profile-at: the executor is at slot $now: profiling"
-      cmd_profile "$secs"
+      cmd_profile "$secs" || return 1
       say "profile-at: done"
       return 0
     fi
