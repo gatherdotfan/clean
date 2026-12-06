@@ -120,11 +120,15 @@ def cost (tx : Tx.Transaction) (units loaded : UInt64) : UInt64 := Id.run do
 
 /-- What a leader gains from a transaction for each unit of the block it takes, as Agave's scheduler ranks
 them: the fee it keeps (the priority fee, and half the fee per signature; the other half is burned), in
-millionths of a lamport per unit of the transaction's cost as estimated before it runs. -/
+millionths of a lamport per unit of the transaction's cost as estimated before it runs. The sum and the
+product saturate, as Agave's (`calculate_priority_and_cost`, core/src/transaction_priority.rs:32-65), so a
+higher fee never ranks lower. -/
 def priority (tx : Tx.Transaction) : UInt64 :=
   let b := Bank.budget tx.message tx.message.keys
+  let kept := if b.priority > 0xFFFFFFFFFFFFFFFF - 2500 * b.signatures then 0xFFFFFFFFFFFFFFFF
+    else b.priority + 2500 * b.signatures
   if b.error != "" then 0
-  else min (b.priority + 2500 * b.signatures) 0xFFFFFFFFFF * 1000000 / (cost tx b.limit b.loadedLimit + 1)
+  else (if kept > 0xFFFFFFFFFFFFFFFF / 1000000 then 0xFFFFFFFFFFFFFFFF else kept * 1000000) / (cost tx b.limit b.loadedLimit + 1)
 
 /-- The positions of `keys` from the highest key to the lowest, equal ones in the order given (a merge sort,
 bottom up). -/
