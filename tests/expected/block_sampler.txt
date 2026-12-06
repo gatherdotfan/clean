@@ -1,6 +1,9 @@
 first sample at slot 76: true
+requested slot 77 while tip held at 100: false
 requested slot 77 while tip held at 76: false
 sampled slot 79 after tip advanced to 103: true
 sampled within four seconds on a 4294968-second interval: false
 scheduled signer in directory true: blocks verified 1, rejected 0
 scheduled signer in directory false: blocks verified 1, rejected 0
+asked for the new epoch before its stake file: false
+live stake-file signer absent from directory: blocks verified 1, rejected 0
