@@ -43,7 +43,8 @@ def usage : String :=
   "    --accounts DIR    where the store goes (default: accounts)\n" ++
   "    --workers N       processes filing accounts, and shards in the store (default 16)\n" ++
   "    --expect HASH     the snapshot hash to insist on (default: the one in the archive's name)\n" ++
-  "    --replace         overwrite a store that is already in DIR\n" ++
+  "    --replace         load a full snapshot beside the existing store and replace it once verified\n" ++
+  "                      (needs room for both stores during the load)\n" ++
   "    --peek            read the manifest, say what the snapshot holds and needs, and stop\n" ++
   "    --one-process     unpack the archive in the process that reads the tar, as before the\n" ++
   "                      unpacking had a process of its own (slower; the result is the same)\n" ++
@@ -740,19 +741,22 @@ def manifestWrong (dir : String) (shards : Nat) (seed : UInt64) (update : Bool) 
   return ""
 
 /-- An update that fails puts the store back: each log cut back to its old length (the old index points into no
-more of it), the new files dropped, and state.json as it was. A log that cannot be opened or cut back is not
-as it was, nor then is the store: state.json is not written back, and the store is no store. Exits with
+more of it), the new files dropped, and state.json as it was. A regular log already at its old length needs
+no write access. If a log needs cutting back and cannot be restored, state.json is not written back, and the store is no store. Exits with
 status 2 when the store is not back as it was, so that whoever ran the update knows the directory holds no store. -/
 def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : IO Unit := do
   let mut lost := ""
   for h : id in [0:logLengths.size] do
-    let fd ← Sys.openFile (Accounts.Shard.path dir "accounts" id) 2
-    if Sys.isErr fd then
-      lost := if lost == "" then toString id else s!"{lost}, {id}"
-    else
-      if !(← Sys.cutTo fd (logLengths[id]'h.upper)) then
+    let path := Accounts.Shard.path dir "accounts" id
+    let original := logLengths[id]'h.upper
+    if !(← Sys.regularFileOfSize path original) then
+      let fd ← Sys.openFile path 2
+      let mut restored := false
+      if !(Sys.isErr fd) then
+        restored ← Sys.cutTo fd original
+        Sys.close fd
+      if !restored then
         lost := if lost == "" then toString id else s!"{lost}, {id}"
-      Sys.close fd
     Sys.unlink (newIndex dir id)
   Sys.unlink s!"{dir}/manifest.new"
   Sys.unlink s!"{dir}/status_cache.new"
@@ -783,19 +787,20 @@ def discard (load : String) : IO Unit := do
   Sys.unlink s!"{load}/status_cache.bin"
   removeDir load
 
-/-- Holds the store in `dir` for this process and the processes it starts, until they end; false if another
-holds it. Two loads or updates of one store at once would each go on from files the other is changing (an update
-from the store's state.json and the lengths of its logs), and one put back would cut the logs back to lengths
-read before the other's work. It is the directory that is held (`flock`), so nothing is left behind by a process
-that ends without letting go. With no directory there, true: there is no store in it to change, and what follows
-says so before writing there. -/
-def holdStore (dir : String) : IO Bool := do
+/-- Holds the store in `dir` until the process and its children have ended. Competing imports must not
+change files while another reads or rolls them back. A missing directory has no store to lock; the caller
+handles it. Any other open failure must stop the load before it touches the store. -/
+def holdStore (dir : String) : IO Unit := do
   -- (O_RDONLY | O_DIRECTORY)
   let fd ← Sys.openFile dir 0x10000
   if Sys.isErr fd then
-    return true
+    let why := Sys.errno fd
+    if why != 2 then
+      fail s!"cannot open {dir} to lock the store (errno {why})"
+    return
   -- flock(fd, LOCK_EX | LOCK_NB); the descriptor stays open, as long as the process
-  return !(Sys.isErr (← Sys.syscall 73 fd 6 0 0 0 0))
+  if Sys.isErr (← Sys.syscall 73 fd 6 0 0 0 0) then
+    fail s!"another leansol snapshot is loading or updating the store in {dir}: wait for it to end"
 
 /-- Says what went wrong and stops; an update (`updating`) puts the store back first, and a full load beside a
 store (in `load`, not `dir`) removes what it wrote, leaving the store as it was. -/
@@ -1059,8 +1064,7 @@ def main : IO Unit := do
   if !peek then
     if !incremental then
       Sys.mkdir dir
-    if !(← holdStore dir) then
-      fail s!"another leansol snapshot is loading or updating the store in {dir}: wait for it to end"
+    holdStore dir
   -- (a state.json that is there, empty or unreadable, is a store's all the same: only its absence, ENOENT, says
   -- there is none)
   let (markerWhy, existing) ← if peek then pure ((2 : UInt64), ByteArray.empty) else Sys.readFileOrWhy s!"{dir}/state.json" 65536
@@ -1529,7 +1533,7 @@ def main : IO Unit := do
     moved := moved && (← Sys.rename s!"{load}/status_cache.bin" s!"{dir}/status_cache.bin")
     if !moved then
       IO.println s!"result       FAILED: cannot rename the files of {load} into {dir}: load the snapshot again"
-      Sys.exit 1
+      Sys.exit 2
     removeDir load
   -- (a full load: the shards beyond its own number of them are a store's it replaced, and none of this one's)
   if !incremental then

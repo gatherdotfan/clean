@@ -20,6 +20,15 @@ field() { grep -oE "\"$2\": \"?[0-9A-Za-z]+" "$1/state.json" | sed -E 's/.*: "?/
 # the store's files and their bytes
 digest() { (cd "$1" && for f in *; do [ -f "$f" ] && echo "$f $(cksum < "$f")"; [ -d "$f" ] && echo "$f/"; done); }
 
+$B snapshot --help > "$W/help.txt" || exit 1
+sed -n '/^    --replace/,/^    --peek/p' "$W/help.txt" > "$W/replace-help.txt"
+if grep -q 'beside the existing store' "$W/replace-help.txt" && grep -q 'room for both' "$W/replace-help.txt"; then
+  ok "replacement help explains staging and the space it requires"
+else
+  bad "replacement help omits staging beside the existing store or the space needed for both"
+  cat "$W/replace-help.txt"
+fi
+
 for mode in "" --one-process; do
   s=$W/store$mode
   $B snapshot --file $OLD --accounts $s --workers 2 --nodes 127.0.0.1:9 > $W/load.txt 2>&1 ||
