@@ -641,7 +641,23 @@ def Node.bytesBy (n : Node) (length : Nat) (wide : Bool) : ByteArray := Id.run d
     f := Wide.output f n k
     out := (Fast.bytes f).copySlice 1024 out out.size 1024
     k := k + 16
-  return out.extract 0 length
+  -- (a whole number of 1024-byte rounds, as a lattice hash's 2048 are, is had already: no copy of it)
+  return if out.size == length then out else out.extract 0 length
+
+/-- `out` with `n.bytesBy length wide` after it, written there as they are made (no copy of them is made
+first: the output of many roots, one after another, costs one copy of each). -/
+def Node.bytesInto (n : Node) (out0 : ByteArray) (length : Nat) (wide : Bool) : ByteArray := Id.run do
+  if !wide || length <= 64 then
+    return out0 ++ n.bytes length
+  let start := out0.size
+  let mut out := out0
+  let mut f := Wide.template
+  let mut k : UInt64 := 0
+  while out.size < start + length do
+    f := Wide.output f n k
+    out := (Fast.bytes f).copySlice 1024 out out.size (min 1024 (start + length - out.size))
+    k := k + 16
+  return out
 
 /-- BLAKE3 of `b`: 32 bytes. -/
 def hash (b : ByteArray) : ByteArray := (rootNode b).bytes 32

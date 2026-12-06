@@ -27,3 +27,12 @@ epoch 2: 90 accounts paid
 epoch 14: 300 accounts paid
 diagnostic 1234: abcdefghijklmnopqrstuvwxyz ABCD first
 diagnostic 58: abcdefghijklmnopqrstuvwxyz ABCD second
+timing: slot 101: found 113 ms after its file was written, looked for
+timing: slot 102: found 2 ms after its file was written, named by the watch
+timing: slot 103: found 21 ms after its file was written, looked for with the others (each second)
+timing: slot 104: found 0 ms after it was saved
+state        saved at slot 103: 16 accounts were held, the log is 12,800 bytes · 41 ms
+state        saved at slot 104: 12 accounts were held, the log is 23,142 bytes · 10 ms
+state        saved at slot 105, bank hash 11111111111111111111111111111111
+phases       5000 ms, 2 blocks final, 2 executed: cache 0 bank 0 plan 0 send 0 wait 0 load 0 run 0 take 0 keep 0 drain 0 footer 0 lattice 33 checks 0 close 0 blocks 0 certs 0 ask 0 settle 0 save 63 lead 0 sleep 0 loop 0 (ms; 3 transactions run here, 4 on the workers, who took 6 ms); major faults 20 lattice 20, the workers' 0
+phases       5000 ms, 2 blocks final, 2 executed: cache 0 bank 0 plan 0 send 0 wait 0 load 0 run 0 take 0 keep 0 drain 0 footer 0 lattice 11 checks 0 close 0 blocks 0 certs 0 ask 0 settle 0 save 63 lead 0 sleep 0 loop 0 (ms; 3 transactions run here, 4 on the workers, who took 6 ms); major faults 20 lattice 20, the workers' 0

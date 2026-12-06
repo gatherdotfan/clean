@@ -1,0 +1,14 @@
+# TYPE leansol_records_total counter
+leansol_records_total{type="contact"} 700
+# TYPE leansol_records_malformed_total counter
+leansol_records_malformed_total 2
+# TYPE leansol_records_malformed_by_cause_total counter
+leansol_records_malformed_by_cause_total{cause="noncanonical_version"} 1
+leansol_records_malformed_by_cause_total{cause="retired_tag_8"} 2
+leansol_records_malformed_by_cause_total{cause="unknown_tag"} 0
+leansol_records_unknown_tag_total{tag="other"} 0
+leansol_tip_slot 130
+leansol_signatures_bad_total 1
+leansol_blocks_verified_total 4
+leansol_blocks_invalid_total 3
+leansol_repairs_served_total 21

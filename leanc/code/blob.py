@@ -5,7 +5,7 @@
   clang -target x86_64-linux-gnu -c field6.s -o field6.o
   python3 leanc/code/blob.py field6.o mul_mont6 add_mod6 sub_mod6
 
-`make check-field6` does this, and requires the arrays to be gen.c's, byte for byte (CI runs it).
+`make check-field6` does this (and `make check-fe25519`, for leanc/code/fe25519.py), and requires the arrays to be gen.c's, byte for byte (CI runs it).
 
 Each function must be whole in itself: the object may have no relocations against its code (no calls out,
 no constants elsewhere), since the bytes are copied into the client as they are.
