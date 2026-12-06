@@ -39,6 +39,7 @@ follow_newest 1
 follow_repair 6
 follow_stakes_retry 2
 footer 3
+footer_why 1
 free_space 0
 fuzz_wire 3
 gossip_prune 1

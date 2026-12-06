@@ -2184,17 +2184,42 @@ def Footer.changed (f : Footer) (world : World) : IO (Footer × ByteArray) := do
       out := out.withLamports was.key now.lamports
   return (out, ByteArray.empty)
 
-/-- Why the footer was not worked out ahead (`step`, for its `timing` line): not tried (`footing`: the block
-is not received with workers, or its certificates are not as they must be); not begun, with how many times
-the block's loop waited for an answer with none there (none: the transactions kept it busy throughout, and the
-footer is worked out only in such waits); or an account it read changed while the block ran (`changed`). -/
-def Footer.whyNot (f : Footer) (footing : Bool) (idle : UInt64) (changed : ByteArray) : String :=
-  if !footing then "not tried"
-  else if f.stage == 0 then s!"not begun, the block's transactions left {idle} waits with no answer there"
+/-- What of the account at `key` that the footer `f` read is no longer as it was read, as `world` has it now:
+its owner, whether it is executable, its data, its lamports (as many as changed, with ", "). -/
+def Footer.howChanged (f : Footer) (world : World) (key : ByteArray) : IO String := do
+  let mut out := ""
+  for was in f.reads do
+    if was.key == key then
+      let now ← world.get key
+      let mut parts : Array String := Array.emptyWithCapacity 4
+      if now.owner != was.owner then
+        parts := parts.push "its owner"
+      if now.executable != was.executable then
+        parts := parts.push "whether it is executable"
+      if now.data != was.data then
+        parts := parts.push s!"its data ({was.data.size} bytes, now {now.data.size})"
+      if now.lamports != was.lamports then
+        parts := parts.push "its lamports"
+      for hk : k in [0:parts.size] do
+        out := if k == 0 then parts[k] else s!"{out}, {parts[k]}"
+  return out
+
+/-- Why the footer was not worked out ahead (`step`, for its `timing` line):
+- not tried, and why (`notTried`: as a leader, or the certificates the block came with do not do);
+- not begun: the footer is worked out only while the block's loop waits for an answer with none there. Of
+  the `waits` (each a time the loop waited for an answer, counted once however long it took), `atOnce` found
+  one there at its first look, and the rest had a transaction to run here (too large for a worker) first;
+  with no wait at all, every answer was in before it was needed, or the transactions ran here;
+- or an account it read changed while the block ran (`changed`), and how (`how`, `Footer.howChanged`). -/
+def Footer.whyNot (f : Footer) (notTried : String) (waits atOnce : UInt64) (changed : ByteArray) (how : String) : String :=
+  if notTried != "" then s!"not tried: {notTried}"
+  else if f.stage == 0 then
+    if waits == 0 then "not begun: the block's loop never waited for an answer"
+    else s!"not begun: of the block's {waits} waits for an answer, {atOnce} found one there at once, {waits - min waits atOnce} had a transaction to run here first"
   else if changed.size == 32 then
     let what := if changed == genesisCertificate then "the genesis certificate"
       else if changed == voteRewardAccount then "the vote reward account" else "a vote account"
-    s!"{what} it read changed in the block, {Base58.encode changed}"
+    s!"{what} it read changed in the block ({how}), {Base58.encode changed}"
   else "?"
 
 /-! ## Working ahead
@@ -2600,9 +2625,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (and for this block's footer: its vote accounts (`Footer`), then their hashes, by the worker that hashes)
   let earlyCerts := Alpenglow.parse (if parallel && !o.choose then block.certificates else ByteArray.empty)
   let footing := parallel && !o.choose && earlyCerts.error == "" && (earlyCerts.rewardSlot == 0 || earlyCerts.rewardSlot + 8 == slot)
+  -- (why not, for the timing line: `Footer.whyNot`)
+  let notTried := if footing then "" else if !parallel then "no workers" else if o.choose then "as a leader"
+    else if earlyCerts.error != "" then s!"the certificates the block came with do not parse ({earlyCerts.error})"
+    else s!"the certificates the block came with reward slot {earlyCerts.rewardSlot}, not eight back"
   let mut footerSpec := Footer.start rankedOrder rankedEpoch
-  -- (the times the loop below waited for an answer with none there: when the footer can be worked out)
-  let mut idle : UInt64 := 0
+  -- (the times the loop below waited for an answer, each counted once, and of them those that found one at its
+  -- first look: the footer is worked out in the others, while no answer is there)
+  let mut waits : UInt64 := 0
+  let mut atOnce : UInt64 := 0
   -- ---- the transactions, in order
   let mut signatures : UInt64 := 0
   let mut fees : UInt64 := 0
@@ -2774,6 +2805,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             if pool[wi].queue.size == 0 then
               empty := empty + 1
         let waitedBefore := Phase.at_ us Phase.wait
+        waits := waits + 1
         let mut heard := false
         for wi in [0:pool.size] do
           if hw : wi < pool.size then
@@ -2787,6 +2819,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 arrived := arrived.push v
                 pool := if hp : wi < pool.size then pool.set wi { x with queue := Parallel.removeAt x.queue 0 } hp else pool
                 heard := true
+        if heard then
+          atOnce := atOnce + 1
         -- (the hashes of a batch that came back)
         if hashing then
           aside ← aside.poll pool
@@ -2801,7 +2835,6 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               if x.queue.size != 0 && !(← x.hear.isEmpty) then
                 heard := true
             if !heard then
-              idle := idle + 1
               let working ← Sys.nowUs
               if footing && footerSpec.pending then
                 footerSpec ← footerSpec.work world earlyCerts manifest leaderVotes slot epoch block.producedAt 4
@@ -3105,12 +3138,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut footer := Footer.start rankedOrder rankedEpoch
   let mut footerAhead := false
   let mut readChanged := ByteArray.empty
+  let mut howChanged := ""
   if footerSpec.stage != 0 then
     let (refreshed, changed) ← footerSpec.changed world
     readChanged := changed
     if readChanged.size == 0 then
       footer := refreshed
       footerAhead := true
+    else if o.timing then
+      howChanged ← footerSpec.howChanged world readChanged
   while footer.pending do
     footer ← footer.work world certs manifest leaderVotes slot epoch block.producedAt 1048576
   rankedOrder := footer.rankedOrder
@@ -3186,7 +3222,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
   us ← Phase.lap us Phase.lattice
   if o.timing && parallel then
-    IO.println s!"timing: slot {slot}: footer worked out ahead {if footerAhead then "yes" else s!"no: {footerSpec.whyNot footing idle readChanged}"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
+    IO.println s!"timing: slot {slot}: footer worked out ahead {if footerAhead then "yes" else s!"no: {footerSpec.whyNot notTried waits atOnce readChanged howChanged}"} ({footer.sent} of its {footer.written.size} accounts sent to be hashed then), {hashedAtEnd} hashed at the end"
   if o.timing then
     IO.println s!"timing: slot {slot}: new bank {Phase.at_ us Phase.bank / 1000} ms, accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
   if o.timing && parallel then
