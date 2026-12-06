@@ -31,6 +31,8 @@ jobs:
           sh tests/run.sh
       - name: step-2 run review summarizes the recorded logs
         run: tests/run_review.sh
+      - name: EC2 setup selects the instance-store filesystem
+        run: tests/ec2_setup_fs.sh
       - name: the dev-box hygiene report inventories worktrees and scratch directories
         run: tests/dev_box_hygiene.sh
       - name: the offline benchmark reports failed workloads
