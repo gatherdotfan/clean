@@ -142,6 +142,10 @@ def httpOpen (method : String) (ip : UInt32) (port : UInt16) (path : String) (fr
     Sys.close fd
     return noResponse
 
+/-- The downloader expects the archive bytes as stored, on the initial response and each restart. -/
+def codingError (host path coding : String) : String :=
+  s!"{host} sends {path} with Transfer-Encoding: {coding}, which this client does not undo"
+
 /-- Where the bytes of the archive come from. -/
 structure Source where
   http : Bool
@@ -193,6 +197,10 @@ def Source.next (s0 : Source) : IO (Source × ByteArray) := do
         break
       IO.sleep 3000
       let r ← httpOpen "GET" s.ip s.port s.path s.received 30000
+      if (r.status == 206 || r.status == 200) && r.coding != "" then
+        Sys.close r.fd
+        let why := codingError s!"{Ip.toString s.ip}:{s.port}" s.path r.coding
+        return ({ s with error := why }, ByteArray.empty)
       if r.status == 206 && r.length == s.total - s.received then
         s := { s with fd := r.fd, early := r.body, discard := 0, failures := s.failures + 1, reconnects := s.reconnects + 1 }
       else if r.status == 200 && r.length == s.total then
@@ -1019,7 +1027,7 @@ def main : IO Unit := do
     -- (Agave's RPC sends the archive as it is, its length said; the bytes of one sent in chunks, or otherwise
     -- encoded, are not the archive's, and would reach Zstandard with the chunks' lengths among them)
     if r.coding != "" then
-      fail s!"{hostPort} sends {path} with Transfer-Encoding: {r.coding}, which this client does not undo"
+      fail (codingError hostPort path r.coding)
     src := { src with http := true, fd := r.fd, ip := ip, port := port, path := path, total := r.length, early := r.body }
     name := archiveName path
   let (fullNamedSlot, fullNamedHash) := Snapshot.nameParts name
