@@ -1,0 +1,2 @@
+old pending word rejected after row reuse: true
+new occupant linked once: true
