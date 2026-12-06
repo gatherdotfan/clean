@@ -24,7 +24,7 @@ def fields (b : ByteArray) : Array Field := Id.run do
   let mut out : Array Field := Array.emptyWithCapacity 16
   let mut o := 0
   -- (each step is taken only once what it reads is known to be there, so `o` never passes the end)
-  while h : o < b.size do
+  while o < b.size do
     let n := Wire.varintLen b o
     if n == 0 || n > b.size - o then return out
     let key := Wire.varint b o

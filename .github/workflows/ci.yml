@@ -21,6 +21,13 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
+      - name: compare both transaction parsers on the native fixture suite
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          python3 tests/tx_reference/prepare.py "$work"
+          cd "$work"
+          sh tests/run.sh
       - name: step-2 run review summarizes the recorded logs
         run: tests/run_review.sh
       - name: the offline benchmark reports failed workloads
@@ -59,6 +66,8 @@ jobs:
         run: tests/snapshot_load.sh
       - name: that test fails when the loads it compares fail, or when there is nothing to load
         run: tests/snapshot_load_control.sh
+      - name: a snapshot loads the same with its Zstandard frames decoded in several processes (--decoders)
+        run: tests/snapshot_frames.sh
       - name: an archive sent in HTTP chunks is refused, saying why, not passed on with the chunks' lengths in it
         run: tests/snapshot_chunked.sh
       - name: a snapshot loads when the bytes unpacked so far end inside an account's padding
@@ -176,7 +185,10 @@ jobs:
           CC=clang make -B build/leanc-c
           make verify-seed
       - name: the machine code of the field routines in gen.c matches its source
-        run: CC=clang make check-field6
+        run: |
+          CC=clang make check-field6
+          CC=clang make check-fe25519
+          CC=clang make check-points
       - name: the build is reproducible
         # The same commit, cloned to another place and built with another time zone, locale and umask, must
         # give the same bytes: the hash a release publishes is one anyone can reproduce from its tag.

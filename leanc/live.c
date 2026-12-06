@@ -73,6 +73,12 @@ void op_modes(Expr *e, char *m) {
     break;
   case OP_ARR_REPLICATE: m[1] = 'b'; break;
   case OP_FIELD6: m[0] = m[1] = m[2] = 'b'; break;
+  case OP_FE25519: // a field of something else is borrowed; anything else is owned, to be the result if it can
+    for (int i = 0; i < n; i++) m[i] = e->args[i]->kind == E_PROJ || e->args[i]->kind == E_GLOBAL ? 'b' : 'o';
+    break;
+  case OP_POINT:
+    for (int i = 0; i < n; i++) m[i] = 'b';
+    break;
   case OP_RTCALL:
     for (int i = 0; i < n; i++) m[i] = e->own[i];
     break;

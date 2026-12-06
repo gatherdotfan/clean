@@ -860,7 +860,8 @@ static bool run_op(Expr *e, Lin *out) {
     mark(e, unreachable());
     return false;
   case OP_HOT: *out = v[0]; return true;
-  case OP_INTRIN: case OP_RTCALL: case OP_CPU: case OP_MULHI: case OP_FIELD6: { // may read what is not a value: nothing is known of the result
+  case OP_INTRIN: case OP_RTCALL: case OP_CPU: case OP_MULHI: case OP_FIELD6: case OP_FE25519:
+  case OP_POINT: { // may read what is not a value: nothing is known of the result
     *out = latom(fresh(t));
     open_type(t);
     if (op == OP_FIELD6) { // but that it is six words
