@@ -30,6 +30,8 @@ jobs:
           sh tests/run.sh
       - name: step-2 run review summarizes the recorded logs
         run: tests/run_review.sh
+      - name: the dev-box hygiene report inventories worktrees and scratch directories
+        run: tests/dev_box_hygiene.sh
       - name: the offline benchmark reports failed workloads
         run: tests/offline_benchmark.sh
       - name: all ten benchmark account lookups must succeed

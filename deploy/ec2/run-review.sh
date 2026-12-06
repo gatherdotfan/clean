@@ -5,6 +5,7 @@ import argparse
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
 import os
 from pathlib import Path
 import re
@@ -50,6 +51,57 @@ progress = re.compile(
     r"^slot \d+: \d+ blocks (?:executed, .*?|made final in the last \d+ s, none now) · (\d+) slots behind$"
 )
 footer = re.compile(r"^timing: slot \d+: footer worked out ahead (yes|no)\b")
+
+
+# Snapshot.size prints small sizes in bytes, then MiB or GiB to one decimal.
+frames = re.compile(r"^frames +(\d+(?:,\d{3})*) Zstandard frames?, the largest unpacked to "
+                    r"(\d+(?:,\d{3})*(?:\.\d+)?) (bytes|MiB|GiB)$")
+size_units = {"bytes": 1, "MiB": 2**20, "GiB": 2**30}
+found = re.compile(r"^timing: slot \d+: found (\d+) ms after (?:its file was written|it was saved)(?:, .+)?$")
+saved = re.compile(r"^state +saved at slot \d+: \d+ accounts were held, the log is [\d,]+ bytes · (\d+) ms$")
+# Only the durations preceding "(ms;" are times. The trailing major-fault counts use the same phase names.
+interval_lattice = re.compile(r"^phases +\d+ ms, \d+ blocks final, \d+ executed:[^(]*? lattice (\d+) ")
+
+
+def number(value):
+    return str(int(value)) if value == int(value) else format(value, "f")
+
+
+def frame_size(value):
+    for unit in ("GiB", "MiB"):
+        if value >= 10 * size_units[unit]:
+            return f"{value / size_units[unit]:.1f} {unit}"
+    return number(value) + " bytes"
+
+
+def sample_summary(label, counts, render=number):
+    if not counts:
+        print(f"  {label}: not present")
+        return
+    # Tally repeated millisecond readings in long logs without retaining every observation.
+    n = sum(counts.values())
+    seen = 0
+    for value, frequency in sorted(counts.items()):
+        if seen <= (n - 1) // 2 < seen + frequency:
+            lower = value
+        seen += frequency
+        if seen > n // 2:
+            middle = (Decimal(lower) + value) / 2
+            break
+    print(f"  {label}: n={n} min={render(min(counts))} median={render(middle)} max={render(max(counts))}")
+
+
+def snapshot_frame_report(run):
+    sizes = Counter()
+    frame_counts = Counter()
+    for name in ("snapshot-load.txt", "snapshot-incremental.txt"):
+        for line in lines(run / name):
+            match = frames.fullmatch(line)
+            if match:
+                frame_counts[int(match[1].replace(",", ""))] += 1
+                sizes[Decimal(match[2].replace(",", "")) * size_units[match[3]]] += 1
+    sample_summary("Zstandard frames per archive", frame_counts)
+    sample_summary("Largest unpacked frame per archive", sizes, frame_size)
 
 
 def miss_reason(tail):
@@ -104,6 +156,10 @@ def replay_report(path, limit, baseline):
     max_lag = None
     footer_reports = 0
     misses = Counter()
+    block_lattice = Counter()
+    interval_times = Counter()
+    find_latency = Counter()
+    save_stalls = Counter()
     slow_reads = timed_blocks = 0
     unusual = set()
     for line in lines(path):
@@ -113,6 +169,7 @@ def replay_report(path, limit, baseline):
         match = phases.match(line)
         if match:
             slot, read, run, keep, close, lattice = map(int, match.groups())
+            block_lattice[lattice] += 1
             timed_blocks += 1
             slow_reads += read >= 300
             # RunReplay includes new bank in accounts read.
@@ -133,6 +190,11 @@ def replay_report(path, limit, baseline):
                 block.total = int(elapsed[1])
                 block.estimated = False
             continue
+        for pattern, counts in ((found, find_latency), (saved, save_stalls), (interval_lattice, interval_times)):
+            match = pattern.match(line)
+            if match:
+                counts[int(match[1])] += 1
+                break
         match = progress.match(line)
         if match:
             lag = int(match[1])
@@ -165,6 +227,12 @@ def replay_report(path, limit, baseline):
         print("Footer misses by reason (whole log)")
         for reason, count in sorted(misses.items(), key=lambda pair: (-pair[1], pair[0])):
             print(f"  {count}  {reason}")
+    print("\nSnapshot and replay measurements (whole run)")
+    snapshot_frame_report(path.parent)
+    sample_summary("Block-file discovery latency (ms)", find_latency)
+    sample_summary("Lattice hash per block (ms)", block_lattice)
+    sample_summary("Lattice per reporting interval (ms)", interval_times)
+    sample_summary("Checkpoint save stall (ms)", save_stalls)
     return unusual
 
 
