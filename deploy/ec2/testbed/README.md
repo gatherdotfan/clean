@@ -107,5 +107,5 @@ from 0.4 GB and 55 ms from 4 GB resident.
 The memory cells, on the same store (`--only memory-off,memory-deltas --sample-every 5`): both ok, 708 blocks
 to slot 1152, every block MATCH, the same slots and last bank hash, nothing left over. Main's RSS at the last
 sample: 6,148,144 KiB (off) and 1,317,088 KiB (deltas); the cache 2,869 MB and 525 MB; growth over the payout
-8,980 and 896 MB per 1,000 blocks (on a store whose every block is a payout block of 2,048 accounts: only the
+8,980 and 896 MB per 1,000 blocks (659 of the 708 blocks are payout blocks of ~2,048 accounts: only the
 ratio means anything here).
