@@ -196,8 +196,8 @@ def main : IO Unit := do
         -- (in the small case, in the first round, untimed, its first account's address also goes as a program
         -- to register again)
         let register : Array ByteArray := if case_ == 2 && r == 0 then (if h : 0 < mine.size then #[mine[0].key] else #[]) else #[]
-        let (w2, out, how) := worker.request machine mine mine.size register holds
-        if !(← Parallel.sendTx ring worker.forget tx.serialize tx.message.blockhash out how register) then
+        let (w2, out, how, drop) := worker.request machine mine mine.size register holds 0 0
+        if !(← Parallel.sendTx ring worker.forget tx.serialize tx.message.blockhash out how register drop) then
           IO.println "the ring is full"
           return
         worker := w2

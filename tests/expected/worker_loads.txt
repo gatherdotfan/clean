@@ -1,6 +1,15 @@
-transaction 0: ran, 50 units; the answer is the executor's own: true
+transaction 0 (block 1000, the counter): ran, 50 units; the answer is the executor's own: true
   programs loaded 1 (the largest the counter, 1301 bytes: its code as stored), machine code grew: false
-transaction 1: ran, 50 units; the answer is the executor's own: true
+  told to forget 0; holds: the counter
+transaction 1 (block 1000, the counter): ran, 50 units; the answer is the executor's own: true
   programs loaded 0, machine code grew: true (most in the counter)
-transaction 2: ran, 50 units; the answer is the executor's own: true
+  told to forget 0; holds: the counter
+transaction 2 (block 1000, the counter): ran, 50 units; the answer is the executor's own: true
   programs loaded 0, machine code grew: false
+  told to forget 0; holds: the counter
+transaction 3 (block 1001, the no-op): ran, 2 units; the answer is the executor's own: true
+  programs loaded 1 (the largest the no-op, 397 bytes: its code as stored), machine code grew: false
+  told to forget 1 (the counter); holds: the no-op
+transaction 4 (block 1002, the counter): ran, 50 units; the answer is the executor's own: true
+  programs loaded 1 (the largest the counter, 1301 bytes: its code as stored), machine code grew: false
+  told to forget 1 (the no-op); holds: the counter

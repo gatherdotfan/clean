@@ -73,6 +73,8 @@ def usage : String :=
   "  --fetchers N   with --live: processes fetching missing blocks (default 24, at most 1024)\n" ++
   "  --workers N    run the transactions of each block on N processes, each as soon as those it depends on\n" ++
   "                 are kept (default 0: here, one after another)\n" ++
+  "  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond\n" ++
+  "                 it, those called there least lately are forgotten, and read and verified again when next called\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -1001,6 +1003,8 @@ structure Options where
   snapshot : StatusCache.Cache
   /-- the regime the cluster's genesis starts its slots in (`SlotTime.ofGenesis`; `--genesis`, else `legacy`) -/
   genesis : SlotTime.Regime
+  /-- the most bytes of programs' code each worker holds (`Parallel.Worker.request`; `--program-cache`, 0: no bound) -/
+  programCache : UInt64
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -1503,7 +1507,8 @@ splits it, `Reads.line`). Only clocks are read: nothing is decided by them.
   over the workers), the largest (bytes, address); the transactions in which machine code grew (runs translated
   as they first ran), their µs, the most it grew (bytes, address); and the longest a worker took over one
   transaction (µs, which);
-- how many times every program was forgotten (an account of an older loader changed), and by which account. -/
+- how many times every program was forgotten (an account of an older loader changed), and by which account;
+  and how many programs workers were told to forget to stay within `--program-cache` (`evicted`). -/
 structure Reads where
   lookups : UInt64
   loads : UInt64
@@ -1525,9 +1530,10 @@ structure Reads where
   longestTx : Nat
   forgets : UInt64
   forgetKey : ByteArray
+  evicted : UInt64
 
 def Reads.none : Reads := ⟨0, 0, 0, 0, ByteArray.empty, 0, 0, 0, 0, 0, 0, ByteArray.empty, 0, 0, 0, ByteArray.empty, 0, 0, 0,
-  ByteArray.empty⟩
+  ByteArray.empty, 0⟩
 
 /-- `r` with what registering programs here took noted: `us`, on a machine that had `from_` registered and now is `m`. -/
 def Reads.loaded (r : Reads) (from_ : Nat) (m : Sbpf.Machine) (us : UInt64) : Reads := Id.run do
@@ -1569,7 +1575,7 @@ def Reads.line (r : Reads) (slot : UInt64) (us : Array UInt64) : String :=
   s!"{msOf r.footerUs} ms, the next block {msOf r.aheadUs} ms), read here {msOf (Phase.at_ us Phase.load)} ms; on the workers: " ++
   s!"{r.workerLoads} programs loaded in {msOf r.workerLoadUs} ms (the largest {keyText r.workerKey}, {r.workerBytes} bytes), " ++
   s!"machine code grew in {r.cold} transactions taking {msOf r.coldUs} ms (most {keyText r.grewKey}, {r.grew} bytes), " ++
-  s!"the longest transaction {msOf r.longest} ms (#{r.longestTx}); every program forgotten {r.forgets} times (last by {keyText r.forgetKey})"
+  s!"the longest transaction {msOf r.longest} ms (#{r.longestTx}); every program forgotten {r.forgets} times (last by {keyText r.forgetKey}), {r.evicted} forgotten for the bound"
 
 /-- The major page faults of processes `pids` so far, in all (`Sys.majorFaultsOf`): the workers', read once an
 interval, as they do not say it themselves. -/
@@ -2736,10 +2742,12 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                   placed := false
               -- (one sent ahead only with every account placed, and no code to go with it)
               if !early || (placed && lacking.size == 0) then
-                let (worker, out, how) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
+                let (worker, out, how, drop) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
+                  o.programCache slot
                 let pushed ← Parallel.sendTx worker.ask pool[wi].forget other.serialize
-                  (if known2 then other.message.blockhash else latest) out how lacking
+                  (if known2 then other.message.blockhash else latest) out how lacking drop
                 if pushed then
+                  reads := { reads with evicted := reads.evicted + drop.size.toUInt64 }
                   pool := pool.set wi { worker with queue := worker.queue.push u } hw.1
                   if ho : u < onWorker.size then
                     onWorker := onWorker.set u wi ho
@@ -3447,6 +3455,7 @@ def main : IO Unit := do
   let mut interpret := false
   let mut checkers := 3
   let mut workerCount := 0
+  let mut programCache := Parallel.programCacheDefault
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
@@ -3497,6 +3506,8 @@ def main : IO Unit := do
         votes := (RunBlock.number v).toUInt16
       else if a == "--workers" then
         workerCount := (RunBlock.number v).toNat
+      else if a == "--program-cache" then
+        programCache := 1048576 * RunBlock.number v
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
@@ -3860,7 +3871,7 @@ def main : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache, genesis⟩
+  let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache, genesis, programCache⟩
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)

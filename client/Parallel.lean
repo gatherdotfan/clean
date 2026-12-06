@@ -21,6 +21,9 @@ A worker keeps the programs it has registered, as the executor would. A program'
 account) goes to a worker once for each version of it (the slot it was deployed at, and its size), and
 a program of the first two loaders (whose account is its code, and never changes) once at all. When a
 transaction kept changes a program, the executor registers it again, and each worker is sent it again.
+What a worker holds of the upgradeable loader's programs is bounded (`--program-cache`, `Worker.request`):
+beyond it, the executor tells it to forget those it was sent a transaction for least lately, and sends
+their code again when one is next called there. That costs only reading and verifying it again.
 
 At the end of a block the workers also hash the accounts it changed, each a share of them, for the
 lattice hash (`hashes`).
@@ -29,7 +32,8 @@ lattice hash (`hashes`).
 namespace Parallel
 
 /-- A worker as the executor sees it: where its requests go and its answers come from, the programs it
-has registered (address, then from when each is callable and the size of its code) and where each is
+has registered (address, then from when each is callable and the size of its code, then the slot of the last
+block a transaction that calls it was sent to it in: `versionOf`, then `stampAt`) and where each is
 (`index`, open-addressed, each a position plus one), the program accounts of the first two loaders it
 holds, the transactions it has in hand (in the order sent), whether it is to forget its programs before
 the next (a program changed since it was last sent one), and its process (a child of the executor's; 0 if
@@ -110,9 +114,10 @@ def withBlock (m : Sbpf.Machine) (b : ByteArray) : Sbpf.Machine := Id.run do
 
 /-- A transaction for a worker (message 3): whether to forget its programs first, the transaction as sent,
 the blockhash it is checked against, its accounts (each whole, or by its address alone: 1, a program of the
-first two loaders the worker holds; 2, an account it holds for the block), and the programs to register
-again from their code among them. -/
-def txMessage (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray) (register : Array ByteArray) : ByteArray := Id.run do
+first two loaders the worker holds; 2, an account it holds for the block), the programs to register
+again from their code among them, and the programs to forget before (`Worker.request`). -/
+def txMessage (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray) (register : Array ByteArray)
+    (drop : Array ByteArray) : ByteArray := Id.run do
   let mut b := putBytes (putBytes ((ByteArray.empty.push 3).push (if forget then 1 else 0)) tx) blockhash
   b := Fast.push32 b accounts.size.toUInt64
   for h : k in [0:accounts.size] do
@@ -125,6 +130,9 @@ def txMessage (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.
   b := Fast.push32 b register.size.toUInt64
   for key in register do
     b := b ++ key
+  b := Fast.push32 b drop.size.toUInt64
+  for key in drop do
+    b := b ++ key
   return b
 
 /-- Copies `b` to address `p`, and gives the address after it. -/
@@ -132,18 +140,20 @@ def putAt (p : UInt64) (b : ByteArray) : IO UInt64 := do
   Mem.move p (Unsafe.addr b + 24) b.size.toUInt64
   return p + b.size.toUInt64
 
-/-- Sends `txMessage forget tx blockhash accounts how register` on ring `r`, written straight into its slot
+/-- Sends `txMessage forget tx blockhash accounts how register drop` on ring `r`, written straight into its slot
 (no copy of it is made first). False if the ring is full, or if the message would come to `messageMost`
 less 64 bytes or more. -/
 def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray)
-    (register : Array ByteArray) : IO Bool := do
+    (register drop : Array ByteArray) : IO Bool := do
   -- (its size first, as `txMessage` writes it)
-  let mut size : UInt64 := 18 + tx.size.toUInt64 + blockhash.size.toUInt64
+  let mut size : UInt64 := 22 + tx.size.toUInt64 + blockhash.size.toUInt64
   for h : k in [0:accounts.size] do
     let a := accounts[k]
     let by_ := if hb : k < how.size then how[k] else 0
     size := size + 1 + a.key.size.toUInt64 + (if by_ != 0 then 0 else a.owner.size.toUInt64 + 13 + a.data.size.toUInt64)
   for key in register do
+    size := size + key.size.toUInt64
+  for key in drop do
     size := size + key.size.toUInt64
   if size + 64 >= messageMost then
     return false
@@ -172,6 +182,10 @@ def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts :
   Mem.store32 p register.size.toUInt64
   p := p + 4
   for key in register do
+    p ← putAt p key
+  Mem.store32 p drop.size.toUInt64
+  p := p + 4
+  for key in drop do
     p ← putAt p key
   r.publish 0 size
   return true
@@ -203,18 +217,59 @@ def indexOf (programs : Array ByteArray) : Array Nat := Id.run do
 def Worker.withPrograms (w : Worker) (programs : Array ByteArray) : Worker :=
   { w with programs := programs, index := indexOf programs }
 
-/-- Whether worker `w` has registered this version of a program. -/
-def Worker.has (w : Worker) (version : ByteArray) : Bool := Id.run do
+/-- Where among worker `w`'s programs this version of a program is (`versionOf`: the first 48 bytes of each),
+or `Sbpf.notFound`. -/
+def Worker.positionOf (w : Worker) (version : ByteArray) : Nat := Id.run do
+  if version.size != 48 then
+    return Sbpf.notFound
   let mut i := (Wire.u64 version 0 * (0x9E3779B97F4A7C15 : UInt64) >>> 20).toNat &&& (w.index.size - 1)
   for _ in [0:w.index.size] do
     let e := if h : i < w.index.size then w.index[i] else 0
     if e == 0 then
-      return false
+      return Sbpf.notFound
     if h : e - 1 < w.programs.size then
-      if w.programs[e - 1] == version then
-        return true
+      let p := w.programs[e - 1]
+      if p.size >= 48 && Wire.u64 p 0 == Wire.u64 version 0 && Wire.u64 p 8 == Wire.u64 version 8
+          && Wire.u64 p 16 == Wire.u64 version 16 && Wire.u64 p 24 == Wire.u64 version 24
+          && Wire.u64 p 32 == Wire.u64 version 32 && Wire.u64 p 40 == Wire.u64 version 40 then
+        return e - 1
     i := (i + 1) &&& (w.index.size - 1)
-  return false
+  return Sbpf.notFound
+
+/-- Whether worker `w` has registered this version of a program. -/
+def Worker.has (w : Worker) (version : ByteArray) : Bool := w.positionOf version != Sbpf.notFound
+
+/-- The slot a worker's program (an entry of `Worker.programs`) was last called in there (0: not known). -/
+def stampAt (entry : ByteArray) : UInt64 := if entry.size >= 56 then Wire.u64 entry 48 else 0
+
+/-- The bytes of code of a worker's program (an entry of `Worker.programs`: its size, in `versionOf`). -/
+def codeBytesAt (entry : ByteArray) : UInt64 := if entry.size >= 48 then Wire.u64 entry 40 else 0
+
+/-- How many bytes of the upgradeable loader's programs' code a worker holds, at most, by default (each
+holds about 1.2 to 4 times as much memory as its code once registered: deploy/ec2/bench/program_load.lean). -/
+def programCacheDefault : UInt64 := 1073741824
+
+/-- Of `programs` (a worker's, which hold `total` bytes of code), those to forget so that what is left holds
+at most three quarters of `budget`, those called there least lately first, none called in `slot` (the block
+being sent): their positions. -/
+def evictions (programs : Array ByteArray) (total budget slot : UInt64) : Array Bool := Id.run do
+  let mut out : Array Bool := Array.replicate programs.size false
+  let mut left := total
+  let goal := budget / 4 * 3
+  while left > goal do
+    let mut best := Sbpf.notFound
+    let mut bestStamp : UInt64 := 0
+    for hk : k in [0:programs.size] do
+      let st := stampAt programs[k]
+      if st != slot && !(if h : k < out.size then out[k] else true) && (best == Sbpf.notFound || st < bestStamp) then
+        best := k
+        bestStamp := st
+    if h : best < out.size then
+      out := out.set best true h
+      left := left - min left (codeBytesAt (if hp : best < programs.size then programs[best] else ByteArray.empty))
+    else
+      break
+  return out
 
 /-- The programs of the upgradeable loader among a transaction's accounts whose code worker `w` lacks, at the
 version the executor's machine `m` has registered: the programs, and the addresses of their code. -/
@@ -228,13 +283,17 @@ def Worker.lacks (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Account)
         holders := holders.push (a.data.extract 4 36)
   return (programs, holders)
 
-/-- What of a transaction's accounts goes to worker `w`: those it names and its tables' (`declared` of them),
-and the code of the programs `register` (fetched for it), which it registers again, at the versions the
-executor's machine `m` has; a program account of the first two loaders it holds, and an account it holds
-for the block (`holds`, for each of the declared), go by their addresses. Returns the worker as it will be,
-and the accounts and how each goes, for `txMessage` (or `sendTx`, with `w.forget`). -/
+/-- What of a transaction's accounts goes to worker `w`, in a block of `slot`: those it names and its tables'
+(`declared` of them), and the code of the programs `register` (fetched for it), which it registers again, at
+the versions the executor's machine `m` has; a program account of the first two loaders it holds, and an
+account it holds for the block (`holds`, for each of the declared), go by their addresses. The programs it
+holds that the transaction calls are noted as called in `slot`; and if those it holds come to more than
+`budget` bytes of code (0: no bound), it is to forget those called there least lately first (`evictions`),
+none called in this block, until they come to three quarters of it. Returns the worker as it will be, the
+accounts and how each goes, and the programs to forget, for `txMessage` (or `sendTx`, with `w.forget`). -/
 def Worker.request (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Account) (declared : Nat)
-    (register : Array ByteArray) (holds : Array Bool) : Worker × Array Sbpf.Account × ByteArray := Id.run do
+    (register : Array ByteArray) (holds : Array Bool) (budget slot : UInt64) :
+    Worker × Array Sbpf.Account × ByteArray × Array ByteArray := Id.run do
   let mut programs := w.programs
   let mut held := w.held
   let mut out : Array Sbpf.Account := Array.emptyWithCapacity accounts.size
@@ -244,7 +303,7 @@ def Worker.request (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Accoun
     for p in programs do
       if p.extract 0 32 != key then
         others := others.push p
-    programs := others.push (versionOf m key)
+    programs := others.push (Wire.putU64 (versionOf m key) slot)
   for hk : k in [0:accounts.size] do
     let a := accounts[k]
     -- (beyond its own: only the code of the programs to register)
@@ -266,8 +325,31 @@ def Worker.request (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Accoun
           held := held.push a.key
       out := out.push a
       how := how.push (if has then 1 else if (if hh : k < holds.size then holds[k] else false) then 2 else 0)
-  let w2 := if register.size != 0 then w.withPrograms programs else w
-  return ({ w2 with held := held, forget := false }, out, how)
+  let mut w2 := if register.size != 0 then w.withPrograms programs else w
+  -- (the programs it holds that this transaction calls: called in this block)
+  for hk : k in [0:min declared accounts.size] do
+    let a := accounts[k]'(Nat.lt_of_lt_of_le hk.upper (Nat.min_le_right _ _))
+    if a.owner == Sbpf.loaderId && Sbpf.loaderKind a == 2 then
+      let at_ := w2.positionOf (versionOf m a.key)
+      if h : at_ < w2.programs.size then
+        if stampAt w2.programs[at_] != slot then
+          w2 := { w2 with programs := w2.programs.set at_ (Wire.putU64 (w2.programs[at_].extract 0 48) slot) h }
+  -- (beyond its bound, those called there least lately are forgotten: only when it registers more)
+  let mut drop : Array ByteArray := Array.emptyWithCapacity 0
+  if budget != 0 && register.size != 0 then
+    let mut total : UInt64 := 0
+    for p in w2.programs do
+      total := total + codeBytesAt p
+    if total > budget then
+      let evicted := evictions w2.programs total budget slot
+      let mut kept : Array ByteArray := Array.emptyWithCapacity w2.programs.size
+      for hk : k in [0:w2.programs.size] do
+        if (if h : k < evicted.size then evicted[k] else false) then
+          drop := drop.push (w2.programs[k].extract 0 32)
+        else
+          kept := kept.push w2.programs[k]
+      w2 := w2.withPrograms kept
+  return ({ w2 with held := held, forget := false }, out, how, drop)
 
 /-- Where the account at `key` is among `accounts`: at `hint` if it is there, as it nearly always is (an
 account stays where it was unless one before it closed), else wherever it is. -/
@@ -840,6 +922,29 @@ def usageJson (files : Array String) (since now : UInt64) (most : Nat) : IO Stri
         s!"\"instructions\": {about >>> 16}, \"machine_code_bytes\": {valueAt u.fill best}}"
   return out ++ "\n ]}\n"
 
+/-- `m` without the programs registered at `drop`, and without any registration a later one of the same address
+hides (`Sbpf.Machine.find` finds the latest): their machine code is given back (`Jit.empty`). What is left is
+found as before, so it runs as before; one forgotten is registered again from its code when next sent it. -/
+def dropPrograms (m : Sbpf.Machine) (drop : Array ByteArray) : Sbpf.Machine := Id.run do
+  let fresh : Array UInt64 := Array.replicate 64 0
+  let mut out : Sbpf.Machine := { m with ids := Array.emptyWithCapacity m.ids.size, programs := Array.emptyWithCapacity m.ids.size, index := fresh }
+  let mut given : UInt64 := 0
+  for hi : i in [0:m.ids.size] do
+    let id := m.ids[i]
+    if h : i < m.programs.size then
+      let p := m.programs[i]
+      let mut dropped := m.find id != i
+      for key in drop do
+        if key == id then
+          dropped := true
+      if dropped then
+        if p.native != 0 && Jit.empty (p.native - Jit.entryAt.toUInt64) p.count then
+          given := given + 1
+      else
+        out := out.add id p
+  -- (`given` is looked at, so that what gives the code back is done)
+  return if given == 0xFFFFFFFFFFFFFFFF then m else out
+
 /-- A worker: takes a block's settings and transactions to run, until the executor ends. Every 30 s it writes
 where its time went (`Usage`) to `usageFile`. -/
 def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
@@ -915,6 +1020,14 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) : IO Unit := do
         let mut again : Array ByteArray := Array.emptyWithCapacity registers
         for k in [0:registers] do
           again := again.push (b.extract (o + 4 + 32 * k.toUInt64).toNat (o + 36 + 32 * k.toUInt64).toNat)
+        -- (the programs to forget first: `Worker.request`)
+        let od := o + 4 + 32 * registers.toUInt64
+        let drops := (Wire.u32 b od.toNat).toNat
+        if drops != 0 then
+          let mut drop : Array ByteArray := Array.emptyWithCapacity drops
+          for k in [0:drops] do
+            drop := drop.push (b.extract (od + 4 + 32 * k.toUInt64).toNat (od + 36 + 32 * k.toUInt64).toNat)
+          machine := dropPrograms machine drop
         if missing then
           -- (an account it was to hold is not here: the executor is told, and nothing is run)
           send hear (ByteArray.empty.push 2)
