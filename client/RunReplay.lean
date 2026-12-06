@@ -3830,6 +3830,8 @@ def status (slot executed early certified tip savedSlot : UInt64) (stopped : Boo
     if b then recentEarly := recentEarly + 1
   return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"recentFinal\": {min recentAt recent.size.toUInt64}, \"recentEarly\": {recentEarly}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}, \"phases\": {phases}, \"fetch\": {fetch}}".toUTF8
 
+-- (the options of every flag the executor takes: more than the default heartbeats for the official compiler)
+set_option maxHeartbeats 400000 in
 def main : IO Unit := do
   let args ← RunProgram.args
   let mut stateDir := ""
