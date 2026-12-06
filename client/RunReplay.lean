@@ -92,6 +92,8 @@ def usage : String :=
   "                 hashed at its end as it found it and as it left it. The sum is the same either way\n" ++
   "  --lattice-deltas-check  --lattice-deltas, and the sum worked out the default way too: the run stops at the\n" ++
   "                 first block where they differ\n" ++
+  "  --send-most B  with --workers: a transaction whose message to a worker would come to B bytes or more runs\n" ++
+  "                 here instead (default and most: 96 MiB, what a worker's ring takes; for tests)\n" ++
   "  --lines        print one line per transaction: its outcome, fee, compute units and balances\n" ++
   "  --follow       without --live: after a block whose hash differs (which is still said), continue from the\n" ++
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
@@ -1328,6 +1330,9 @@ structure Options where
   /-- with `latticeDeltas`: the sum worked out both ways, the run stopping at the first block where they differ
   (`--lattice-deltas-check`) -/
   latticeCheck : Bool
+  /-- with workers: the largest message a transaction is sent to one in (`--send-most`; `Parallel.messageMost` by
+  default, the most a ring's slot takes): one that would be larger runs here -/
+  sendMost : UInt64
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -3240,7 +3245,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             if Parallel.mayGo early mine owns holds pending lacking.size then
               let (worker, out, how, drop) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
                 o.programCache slot
-              let pushed ← Parallel.sendTx worker.ask pool[wi].forget other.serialize
+              let pushed ← Parallel.sendTxWithin o.sendMost worker.ask pool[wi].forget other.serialize
                 (if known2 then other.message.blockhash else latest) out how lacking drop
               if pushed then
                 -- (of those it was told to forget, those changed came first: `Worker.dropFirst`)
@@ -4019,6 +4024,7 @@ def main : IO Unit := do
   -- against the sum worked out as before)
   let mut latticeDeltas := false
   let mut latticeCheck := false
+  let mut sendMost := Parallel.messageMost
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
@@ -4088,6 +4094,12 @@ def main : IO Unit := do
         votes := (RunBlock.number v).toUInt16
       else if a == "--workers" then
         workerCount := (RunBlock.number v).toNat
+      else if a == "--send-most" then
+        match RunProgram.number v with
+        | some n => sendMost := min n Parallel.messageMost
+        | none =>
+          fail s!"--send-most takes a number of bytes, not {v}"
+          return
       else if a == "--worker-spin-us" then
         match RunProgram.number v with
         | some us => workerSpinUs := min us 60000000
@@ -4514,7 +4526,7 @@ def main : IO Unit := do
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
   let o : Options := ⟨live, lines, timing, follow, trace, traceSlot, cap, false, stopFile, snapshotCache, genesis, dispatch, programCache,
-    latticeDeltas, latticeCheck⟩
+    latticeDeltas, latticeCheck, sendMost⟩
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)

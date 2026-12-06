@@ -144,10 +144,10 @@ def putAt (p : UInt64) (b : ByteArray) : IO UInt64 := do
   return p + b.size.toUInt64
 
 /-- Sends `txMessage forget tx blockhash accounts how register drop` on ring `r`, written straight into its slot
-(no copy of it is made first). False if the ring is full, or if the message would come to `messageMost`
-less 64 bytes or more. -/
-def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray)
-    (register drop : Array ByteArray) : IO Bool := do
+(no copy of it is made first). False if the ring is full, or if the message would come to `most` (at most
+`messageMost`) less 64 bytes or more. -/
+def sendTxWithin (most : UInt64) (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account)
+    (how : ByteArray) (register drop : Array ByteArray) : IO Bool := do
   -- (its size first, as `txMessage` writes it)
   let mut size : UInt64 := 22 + tx.size.toUInt64 + blockhash.size.toUInt64
   for h : k in [0:accounts.size] do
@@ -158,7 +158,7 @@ def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts :
     size := size + key.size.toUInt64
   for key in drop do
     size := size + key.size.toUInt64
-  if size + 64 >= messageMost then
+  if size + 64 >= min most messageMost then
     return false
   let start ← r.claim size
   if start == 0 then
@@ -192,6 +192,11 @@ def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts :
     p ← putAt p key
   r.publish 0 size
   return true
+
+/-- `sendTxWithin messageMost`. -/
+def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray)
+    (register drop : Array ByteArray) : IO Bool :=
+  sendTxWithin messageMost r forget tx blockhash accounts how register drop
 
 /-- The version of the program registered at `key` in `m` (its address, from when it is callable, and the size
 of its code), or empty if none is. -/
