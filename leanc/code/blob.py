@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Prints the machine code of functions in an x86-64 ELF object as C arrays, for gen.c.
 
-  clang -target x86_64-linux-gnu -march=x86-64 -O2 -mno-red-zone -mgeneral-regs-only -fcf-protection=none \
-    -fno-stack-protector -fno-asynchronous-unwind-tables -c leanc/code/field6.c -o field6.o
+  python3 leanc/code/field6.py > field6.s
+  clang -target x86_64-linux-gnu -c field6.s -o field6.o
   python3 leanc/code/blob.py field6.o mul_mont6 add_mod6 sub_mod6
+
+`make check-field6` does this, and requires the arrays to be gen.c's, byte for byte (CI runs it).
 
 Each function must be whole in itself: the object may have no relocations against its code (no calls out,
 no constants elsewhere), since the bytes are copied into the client as they are.
@@ -53,10 +55,10 @@ def main():
             sys.exit("no function " + nm)
         at, size = found[nm]
         code = elf[toff + at:toff + at + size]
+        # (as gen.c has them: seventeen to a line, the last line closing the array)
+        rows = [", ".join("0x%02X" % b for b in code[i:i + 17]) for i in range(0, len(code), 17)]
         print("static const u8 code_%s[] = {" % nm)
-        for i in range(0, len(code), 17):
-            print("    " + " ".join("0x%02X," % b for b in code[i:i + 17]))
-        print("};")
+        print(",\n".join("    " + r for r in rows) + "};")
 
 
 main()
