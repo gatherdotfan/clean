@@ -1853,15 +1853,10 @@ def Aside.took (a : Aside) (data : ByteArray) : Aside := Id.run do
 
 /-- Sends these accounts (with their places) to be hashed, if there is room. -/
 def Aside.send (a : Aside) (pool : Array Parallel.Worker) (idx : Array Nat) (accounts : Array Sbpf.Account) : IO Aside := do
-  let mut inputs : Array ByteArray := Array.emptyWithCapacity accounts.size
-  for x in accounts do
-    inputs := inputs.push (LtHash.accountInput x.lamports x.data x.executable x.owner x.key)
-  let message := Parallel.hashMessage inputs 0 inputs.size
   if h : 0 < pool.size then
-    if message.size.toUInt64 + 64 < Parallel.messageMost then
-      if ← pool[pool.size - 1].ask.push 0 message then
-        let ⟨sentIdx, sentAcc, next, doneIdx, doneAcc, doneHash⟩ := a
-        return ⟨sentIdx.push idx, sentAcc.push accounts, next, doneIdx, doneAcc, doneHash⟩
+    if ← Parallel.sendHashInputs pool[pool.size - 1].ask accounts then
+      let ⟨sentIdx, sentAcc, next, doneIdx, doneAcc, doneHash⟩ := a
+      return ⟨sentIdx.push idx, sentAcc.push accounts, next, doneIdx, doneAcc, doneHash⟩
   return a
 
 /-- Takes an answer if one has come. -/
