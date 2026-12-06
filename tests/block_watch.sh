@@ -3,11 +3,13 @@
 # block files named as arrived since, and the wait between passes ends when one arrives. The blocks found must be
 # those found without it, executed the same. On tests/snapshots/snapshot-444, with blocks of transfers made by the
 # generator of tests/replay_workers.sh:
-#   1. --live, all the blocks there from the start: each is executed, with --timing saying it was "looked for";
+#   1. --live, all the blocks there from the start: each is found, with --timing saying it was "looked for", and
+#      the first executed (its footer states no bank hash, so that the chain is not built on: the blocks after it
+#      are held, not executed);
 #   2. --live --block-watch, the first block there from the start and the others moved in one at a time while it
 #      runs (written under another name, then renamed, as the follow tile and fetchers save them), the last
-#      copied in place (written where it is, not renamed): every block is executed, with the bank hashes of 1;
-#      the first found by looking for every slot, the others named by the watch;
+#      copied in place (written where it is, not renamed): every block is found, the first by looking for every
+#      slot, the others named by the watch; the first executed as in 1;
 #   3. --block-watch without --live does nothing different from replay without it.
 # The runs stop on SIGINT.
 #
@@ -70,10 +72,9 @@ check() {
 # the blocks executed and their bank hashes, as the run says them
 executed() { grep -E '^slot [0-9]+: [0-9]+ transactions|^  bank hash' "$1" | sed 's/,.*//'; }
 found() { grep -cE "^timing: slot [0-9]+: found [0-9]+ ms after its file was written, $2\$" "$1"; }
-check "1: every block is executed ($(grep -cE '^slot [0-9]+: [0-9]+ transactions' $W/all.out) of $BLOCKS)" \
-  [ "$(grep -cE '^slot [0-9]+: [0-9]+ transactions' $W/all.out)" = $BLOCKS ]
+check "1: the first block is executed" [ "$(grep -cE "^slot $first: [0-9]+ transactions" $W/all.out)" = 1 ]
 check "1: each found as it is looked for ($(found $W/all.out 'looked for'))" [ "$(found $W/all.out 'looked for')" = $BLOCKS ]
-check "2: every block is executed, as in 1" [ -n "$(executed $W/all.out)" -a "$(executed $W/watch.out)" = "$(executed $W/all.out)" ]
+check "2: the first block is executed, as in 1" [ -n "$(executed $W/all.out)" -a "$(executed $W/watch.out)" = "$(executed $W/all.out)" ]
 check "2: the first found looking for every slot ($(found $W/watch.out 'looked for with the others \(each second\)'))" \
   [ "$(grep -cE "^timing: slot $first: found [0-9]+ ms after its file was written, looked for with the others \\(each second\\)\$" $W/watch.out)" = 1 ]
 check "2: the others named by the watch ($(found $W/watch.out 'named by the watch') of $((BLOCKS - 1)))" \
