@@ -21,6 +21,10 @@ is saved (slot 20); block 3 changes some just after the save of slot 20 began.
    held, in the middle of the block files going, and done): bank.bin is that of slot 10 or of slot 20, the log is
    cut back to the length it says (`Accounts.Shard.reopen`), and every account reads as that save left it.
 4. A log that cannot be written stops the save, with no new bank.bin; and a damaged log is still refused.
+5. A save during which the log's index doubles (its log already holding 2,400 other accounts: the save of slot 20
+   takes it past five eighths full), the index doubling a part at a time (`Accounts.Shard.grow` with `gradual`, as
+   `run` has it): at once and in slices of 1, 7 and all, the same files as where it doubles at once; and a block
+   reads every account as it is in every state of the save, among them those where the old table is still asked.
 
 (Runs as machine code only: it uses files, processes and system calls.) -/
 
@@ -363,6 +367,89 @@ def failures : IO Unit := do
   let damaged ← Accounts.Shard.reopen s!"{dir}/live" 0 7 length true
   IO.println s!"a damaged log: {if damaged.failed then "refused" else "NOT REFUSED"}"
 
+-- ---- 5. a save during which the log's index doubles
+
+def filler (i : Nat) : Sbpf.Account := ⟨Sha256.hash (s!"filler {i}").toUTF8, owner, 1000 + i.toUInt64, dataOf i.toUInt64 40, false⟩
+
+/-- A world as `world`, its log holding 2,400 other accounts already; its index doubles a part at a time if
+`gradual`. -/
+def worldFilled (dir : String) (gradual : Bool) : IO World := do
+  let w ← world dir
+  let mut log := { w.overlays[0]! with gradual := gradual }
+  let mut pending := ByteArray.empty
+  for i in [0:2400] do
+    let r := recordOf (filler i)
+    let (entry, loc) ← log.locate pending r 0
+    log ← log.point entry (loc == Accounts.none_) (Accounts.Shard.keyOf r 0) (log.flushed + pending.size.toUInt64)
+    pending := pending ++ r
+  log ← log.flush pending
+  return w.withLog log
+
+/-- How many of every 7th filler `w` reads otherwise than it is. -/
+def wrongFillers (w : World) : IO Nat := do
+  let mut wrong := 0
+  let mut i := 0
+  while i < 2400 do
+    if !(same (← w.get (filler i).key) (filler i)) then
+      wrong := wrong + 1
+    i := i + 7
+  return wrong
+
+def doubling : IO Unit := do
+  let files := #["accounts-00.bin", "bank.bin", "stake-keys.bin", "processed-20.bin"]
+  -- (the reference: saved at once, the index doubling at once)
+  let dir0 := s!"{base}/doubling-reference"
+  let w ← worldFilled dir0 false
+  let (w, m) ← block1 w model0
+  let w ← saveAtOnce w s!"{dir0}/live" 10
+  let bits := w.overlays[0]!.bits
+  let (w, _) ← block2 w m
+  let ref ← saveAtOnce w s!"{dir0}/live" 20
+  IO.println s!"doubling: the save of slot 20 doubles the index ({if ref.overlays[0]!.bits == bits + 1 then "one bit more" else "IT DOES NOT"})"
+  let mut refFiles : Array ByteArray := Array.emptyWithCapacity 4
+  for f in files do
+    refFiles := refFiles.push (← fileOf s!"{dir0}/live/{f}")
+  for most in #[1000000, 1, 7, 0] do
+    let name := if most == 1000000 then "at once" else if most == 0 then "in slices of all" else s!"in slices of {most}"
+    let dir := s!"{base}/doubling-{most}"
+    let w ← worldFilled dir true
+    let (w, m) ← block1 w model0
+    let w ← if most == 1000000 then saveAtOnce w s!"{dir}/live" 10 else saveInSlices w s!"{dir}/live" 10 0 most
+    let (w, _) ← block2 w m
+    let w ← if most == 1000000 then saveAtOnce w s!"{dir}/live" 20 else saveInSlices w s!"{dir}/live" 20 10 most
+    let mut differ := ""
+    for h : k in [0:files.size] do
+      if (← fileOf s!"{dir}/live/{files[k]'h.upper}") != refFiles[k]! then
+        differ := differ ++ " " ++ files[k]'h.upper
+    let left := if w.indexGrowing then "the old table still asked after" else "the old table gone after"
+    IO.println s!"doubling by parts, {name}: {if differ == "" then "the same log, bank.bin, stake-keys.bin and processed-20.bin" else s!"DIFFERENT: {differ}"}; {left}; {if (← wrongFillers w) == 0 then "the others read as they are" else "OTHERS READ WRONG"}"
+  -- (what a block reads in every state of the save)
+  let dir := s!"{base}/doubling-reads"
+  let w ← worldFilled dir true
+  let (w, m) ← block1 w model0
+  let w ← saveInSlices w s!"{dir}/live" 10 0 0
+  let (w, m) ← block2 w m
+  match ← begin w s!"{dir}/live" 20 10 false with
+  | none => IO.println "NO LOG TO SAVE TO"
+  | some (s0, w) =>
+    let (s1, w) ← s0.work w 0 5
+    let (s1, w) ← s1.beforeSettle w
+    let (w, m) ← block3 w m
+    let mut s := s1
+    let mut w := w
+    let mut states := 0
+    let mut growing := 0
+    let mut wrong := 0
+    while !s.done do
+      let (s2, w2) ← s.work w 0 5
+      s := s2
+      w := w2
+      states := states + 1
+      if w.indexGrowing then
+        growing := growing + 1
+      wrong := wrong + (← wrongReads w m) + (← wrongFillers w)
+    IO.println s!"doubling by parts, reads: {keyCount} accounts and 343 others read in each of {states} states of the save, {if growing > 0 then "some" else "NONE"} while the old table was still asked: {if wrong == 0 then "every one as it is" else s!"{wrong} WRONG"}"
+
 def main : IO Unit := do
   Sys.mkdir "build"
   Sys.mkdir "build/tests"
@@ -372,3 +459,4 @@ def main : IO Unit := do
   reads "held let go" true
   stops
   failures
+  doubling
