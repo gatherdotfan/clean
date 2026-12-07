@@ -158,6 +158,27 @@ for r in rows:
     assert int(r['max_rss_kib']) > 0
     assert all(float(p['user_s']) >= 0 and float(p['sys_s']) >= 0 for p in json.loads(r['processes']))
 PY
+# --warm-cells: each cell named runs again warm, on a fresh copy read into the page cache first, in a row of its own.
+: > "$tmp/bin/runs"
+"$runner" --allow-uncovered --input "$base" --binary "$tmp/bin/leansol" --first 100 --last 102 --out "$tmp/warm" \
+    --warm-cells 1,3 > "$tmp/warm.out" 2> "$tmp/warm.err" || {
+    cat "$tmp/warm.err" >&2
+    exit 1
+}
+printf '%s\n' '(default)' '(default)' '--workers 0' '--workers 2' '--workers 2' '--workers 7' > "$tmp/expected-runs"
+diff "$tmp/expected-runs" "$tmp/bin/runs"
+grep -Fx 'cell 3 (warm): p50/p90/p99 19/41/41 ms' "$tmp/warm.out"
+grep -Ex 'cell 1: [1-9][0-9]* bytes of the state copy read into the page cache' "$tmp/warm.out"
+[ -d "$tmp/warm/cell-0001-warm" ] && [ -d "$tmp/warm/cell-0003-warm" ] && [ ! -e "$tmp/warm/cell-0002-warm" ]
+python3 - "$tmp/warm/results.tsv" <<'PY'
+import csv, sys
+with open(sys.argv[1]) as f:
+    rows = list(csv.DictReader(f, delimiter='\t'))
+assert [(r['cell'], r['page_cache']) for r in rows] == [('1','cold'),('1','warm'),('2','cold'),('3','cold'),('3','warm'),('4','cold')], rows
+assert all(r['status'] == 'ok' and r['p99_ms'] == '41' for r in rows)
+PY
+if "$runner" --dry-run --binary "$tmp/bin/leansol" --warm-cells 0 2> "$tmp/warm-bad.err"; then exit 1; fi
+grep -F -- "--warm-cells takes cell numbers" "$tmp/warm-bad.err"
 # The filesystem advertises reflinks both times. The probe of the actual
 # source/destination pair must govern the decision before the first replay.
 touch "$tmp/bin/cross-device"
