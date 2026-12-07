@@ -91,6 +91,10 @@ def codeArena : UInt64 := 0x20000030
 def freeLists : UInt64 := 0x20000100
 /-- Where the vDSO's `clock_gettime` is, once `Sys.vdsoClock` has looked (1: there is none to use). -/
 def vdsoClock : UInt64 := 0x20000F00
+/-- 16 bytes where `Sys.nowUs` and `Sys.nowMs` have the clock written (seconds, then nanoseconds), rather than
+in an array made for each reading: a process has one thread, and nothing else is written there between the
+writing and the reading. -/
+def clockSpec : UInt64 := 0x20000F10
 def chunkSize : UInt64 := 0x400000
 def bigThreshold : UInt64 := 0x100000
 def hugeThreshold : UInt64 := 0x4000000

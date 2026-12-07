@@ -498,20 +498,16 @@ clock (gossip's wallclock, a repair request's timestamp) or one printed as a dat
 back (NTP stepping it, a virtual machine's agent setting it to its host's every few seconds), so how long
 something took, a timeout or an interval is measured with `monoMs`, not with these. -/
 def nowMs : IO UInt64 := do
-  let ts := scratch 16
-  let p := Unsafe.addr ts
-  readClock 0 (p + 24)
-  let sec ← Mem.load64 (p + 24)
-  let nsec ← Mem.load64 (p + 32)
+  readClock 0 Rt.clockSpec
+  let sec ← Mem.load64 Rt.clockSpec
+  let nsec ← Mem.load64 (Rt.clockSpec + 8)
   return sec * 1000 + nsec / 1000000
 
 /-- Microseconds on a clock that only moves forward (for measuring how long something took). -/
 def nowUs : IO UInt64 := do
-  let ts := scratch 16
-  let p := Unsafe.addr ts
-  readClock 1 (p + 24)
-  let sec ← Mem.load64 (p + 24)
-  let nsec ← Mem.load64 (p + 32)
+  readClock 1 Rt.clockSpec
+  let sec ← Mem.load64 Rt.clockSpec
+  let nsec ← Mem.load64 (Rt.clockSpec + 8)
   return sec * 1000000 + nsec / 1000
 
 /-- Major page faults of this process so far (`getrusage`'s `ru_majflt`): touches of a mapped file, or of
@@ -564,11 +560,9 @@ def monoMs : IO UInt64 := do
 
 /-- Wall-clock time in microseconds since the Unix epoch (see `nowMs`): when a block is produced. -/
 def wallUs : IO UInt64 := do
-  let ts := scratch 16
-  let p := Unsafe.addr ts
-  readClock 0 (p + 24)
-  let sec ← Mem.load64 (p + 24)
-  let nsec ← Mem.load64 (p + 32)
+  readClock 0 Rt.clockSpec
+  let sec ← Mem.load64 Rt.clockSpec
+  let nsec ← Mem.load64 (Rt.clockSpec + 8)
   return sec * 1000000 + nsec / 1000
 
 -- ---------------------------------------------------------------- processes
