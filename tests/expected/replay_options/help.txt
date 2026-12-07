@@ -78,6 +78,8 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  than all at once (default 0: at once). The same is saved, at the same slots
   --save-every N save the state every N blocks made final (with --live, as well as when it is due; without, to
                  STATE/replay, deleting no block files). For benchmarks and tests of saving
+  --keep-blocks DIR  with --live: move the file of each block a save passes into DIR (made if it is not there; on
+                 the file system of --blocks), rather than delete it: every block the run executed, kept
   --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted
                  before a slot-time feature shortened them (default 400 ms, mainnet's, as any genesis
                  made with the defaults); give it on every run for a cluster whose genesis differs

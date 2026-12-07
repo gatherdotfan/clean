@@ -563,7 +563,7 @@ def main : IO Unit := do
   -- (the changes go to a log of their own, in OUT)
   Sys.mkdir s!"{out}/log"
   let log ← Accounts.Shard.create s!"{out}/log" 0 seed
-  let mut world : World := ⟨shards, #[log], Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
+  let mut world := World.over shards #[log] (Held.empty heldSlots)
   let featureSlots := Features.slots (← featureAccounts world) manifest.slot
   let regimes ← slotRegimes SlotTime.legacy world manifest
   manifest := { manifest with regimes := regimes }
@@ -575,7 +575,7 @@ def main : IO Unit := do
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, ByteArray.empty,
     Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, manifest.lamportsPerSignature,
     manifest.signatureCount⟩
-  let o : Options := ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault, 0⟩
+  let o := Options.plain
   -- ---- who pays: the richest identity, then the payers it funds
   let voters := (stakesOf manifest (epochOf manifest manifest.slot)).voters
   let mut source := ByteArray.empty

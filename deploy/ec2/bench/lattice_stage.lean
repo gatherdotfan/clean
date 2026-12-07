@@ -96,7 +96,7 @@ def hashAllCopied (pool : Array Parallel.Worker) (inputs : Array ByteArray) : IO
           if got.isNone then
             got ← pool[j].hear.recv 1000
     if hb : j + 1 < bounds.size then
-      outs := outs ++ (match got with | some m => m.data | none => Parallel.hashes inputs bounds[j] bounds[j + 1])
+      outs := outs ++ (match got with | some m => m.data | none => Parallel.hashes inputs bounds[j] bounds[j + 1] 0)
   return outs
 
 def sumOf (outs : ByteArray) (n : Nat) : ByteArray := Id.run do
@@ -130,8 +130,8 @@ def main : IO Unit := do
   let bounds := boundsOf inputs0 pool.size
   let mut answers : Array ByteArray := Array.emptyWithCapacity pool.size
   for j in [0:pool.size] do
-    answers := answers.push (Parallel.hashes inputs0 bounds[j]! bounds[j + 1]!)
-  let want := sumOf (Parallel.hashes inputs0 0 inputs0.size) count
+    answers := answers.push (Parallel.hashes inputs0 bounds[j]! bounds[j + 1]! 0)
+  let want := sumOf (Parallel.hashes inputs0 0 inputs0.size 0) count
   let mut asideNs : Array UInt64 := Array.emptyWithCapacity rounds
   let mut movedNs : Array UInt64 := Array.emptyWithCapacity rounds
   let mut ok := true
@@ -179,7 +179,7 @@ def main : IO Unit := do
     let mut inputs : Array ByteArray := Array.emptyWithCapacity accounts.size
     for x in accounts do
       inputs := inputs.push (LtHash.accountInput x.lamports x.data x.executable x.owner x.key)
-    let outs ← if copied then hashAllCopied pool inputs else Parallel.hashAll pool inputs "" 0
+    let outs ← if copied then hashAllCopied pool inputs else Parallel.hashAll pool inputs "" 0 0
     let t5 ← Mem.rdtsc
     if shared then
       for hj : j in [0:pool.size] do

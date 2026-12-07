@@ -1,0 +1,96 @@
+#!/bin/sh
+# deploy/ec2/blocks-check.py: whether a live run kept every block it executed. A replay.log made here, as
+# `replay --live` writes it (a start, `blocks executed` lines counted from it, saves, a restart), and the block
+# files kept:
+#
+#   1. every block executed kept (slots without a block between them, as leaders skip): passes;
+#   2. the blocks of a run of slots ending at a save gone (as run 4 lost 9,786 slots, before --keep-blocks):
+#      fails, and says the hole;
+#   3. only the saved state's block gone, after the last `blocks executed` line before a restart: fails;
+#   4. the same check from a listing of keys (as S3 gives them), not a directory: passes, then fails;
+#   5. a log with nothing executed: exit 2.
+#
+#   tests/blocks_check.sh      (needs python3)
+set -u
+cd "$(dirname "$0")/.."
+mkdir -p build
+W=$(mktemp -d build/blocks-check.XXXXXX)
+trap 'rm -rf "$W"' EXIT
+pass=0
+fail=0
+ok() { echo "ok    $1"; pass=$((pass + 1)); }
+bad() { echo "FAIL  $1"; fail=$((fail + 1)); }
+C="python3 -I deploy/ec2/blocks-check.py"
+
+# slots 101..160 have blocks but 113, 114 and 150 (skipped); the run starts at 100, saves at 130, stops at 140
+# (its last line at 138), and goes on from 140 to 160
+cat > $W/replay.log <<'EOF'
+state        slot 100, bank hash 11111111111111111111111111111111
+slot 100: 0 blocks made final in the last 6 s, none now · 30 slots behind
+slot 112: 12 blocks executed, every bank hash matching · 30 ms a block · 20 slots behind
+slot 125: 23 blocks executed, every bank hash matching · 30 ms a block · 10 slots behind
+state        saved at slot 130: 1000 accounts were held, the log is 1,000 bytes · 5 ms
+slot 138: 36 blocks executed, every bank hash matching · 30 ms a block · 2 slots behind
+state        saved at slot 140, bank hash 22222222222222222222222222222222
+state        slot 140, bank hash 22222222222222222222222222222222
+slot 152: 11 blocks executed, every bank hash matching · 30 ms a block · 2 slots behind
+slot 160: 19 blocks executed, every bank hash matching · 30 ms a block · 0 slots behind
+EOF
+fill() {  # fill DIR: a file for every slot with a block
+  mkdir -p $1
+  for s in $(seq 101 160); do
+    case $s in 113|114|150) ;; *) : > $1/$s.block ;; esac
+  done
+}
+
+# 1. all kept
+fill $W/all
+out=$($C --log $W/replay.log --dir $W/all); code=$?
+if [ $code -eq 0 ] && echo "$out" | grep -q "^blocks-check: every one of the 55 blocks executed in slots 101-160 is kept"; then
+  ok "every block executed kept: passes ($(echo "$out" | tail -n 1))"
+else
+  bad "every block executed kept (exit $code): $out"
+fi
+
+# 2. a run ending at the save at 130 gone (121..130)
+fill $W/hole
+for s in $(seq 121 130); do rm $W/hole/$s.block; done
+out=$($C --log $W/replay.log --dir $W/hole); code=$?
+if [ $code -eq 1 ] && echo "$out" | grep -q "^blocks-check: MISSING 10 of the 55 blocks" && echo "$out" | grep -q "121-130)"; then
+  ok "blocks of slots 121-130, up to the save, gone: fails and says so ($(echo "$out" | head -n 1))"
+else
+  bad "a hole up to the save (exit $code): $out"
+fi
+
+# 3. the saved state's block alone gone, executed after the last line before the restart (139, 140)
+fill $W/stop
+rm $W/stop/140.block
+out=$($C --log $W/replay.log --dir $W/stop); code=$?
+if [ $code -eq 1 ] && echo "$out" | grep -q "no file for 140)"; then
+  ok "the block of the state saved at the stop gone: fails"
+else
+  bad "the saved state's block (exit $code): $out"
+fi
+
+# 4. from a listing of keys
+ls $W/all | sed 's#^#run/step2/blocks/#; s#$#\t1000#' > $W/keys.txt
+ls $W/hole | sed 's#^#run/step2/blocks/#' > $W/keys-hole.txt
+$C --log $W/replay.log --keys $W/keys.txt > $W/k1.out; k1=$?
+$C --log $W/replay.log --keys $W/keys-hole.txt > $W/k2.out; k2=$?
+if [ $k1 -eq 0 ] && [ $k2 -eq 1 ]; then
+  ok "from a listing of keys: the same (exit $k1, then $k2)"
+else
+  bad "from a listing of keys (exit $k1, then $k2)"; cat $W/k1.out $W/k2.out
+fi
+
+# 5. nothing executed
+head -n 2 $W/replay.log > $W/none.log
+$C --log $W/none.log --dir $W/all > $W/none.out; code=$?
+if [ $code -eq 2 ]; then
+  ok "a log with nothing executed: exit 2"
+else
+  bad "a log with nothing executed (exit $code)"; cat $W/none.out
+fi
+
+echo "$pass passed, $fail failed"
+[ $fail -eq 0 ]
