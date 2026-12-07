@@ -19,3 +19,9 @@ stopped while the block files go: killed; bank.bin of slot 20, the log cut back 
 stopped done: killed; bank.bin of slot 20, the log cut back to its length, its files there; every account as the save of slot 20 left it; 0 block files left
 a log that cannot be written: the save stops the run, bank.bin still of slot 10
 a damaged log: refused
+doubling: the save of slot 20 doubles the index (one bit more)
+doubling by parts, at once: the same log, bank.bin, stake-keys.bin and processed-20.bin; the old table still asked after; the others read as they are
+doubling by parts, in slices of 1: the same log, bank.bin, stake-keys.bin and processed-20.bin; the old table gone after; the others read as they are
+doubling by parts, in slices of 7: the same log, bank.bin, stake-keys.bin and processed-20.bin; the old table gone after; the others read as they are
+doubling by parts, in slices of all: the same log, bank.bin, stake-keys.bin and processed-20.bin; the old table still asked after; the others read as they are
+doubling by parts, reads: 430 accounts and 343 others read in each of 186 states of the save, some while the old table was still asked: every one as it is

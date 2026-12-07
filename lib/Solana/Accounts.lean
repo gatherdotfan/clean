@@ -189,6 +189,15 @@ structure Shard where
   flushed : UInt64
   /-- set when the disk refused a write or memory ran out -/
   failed : Bool
+  /-- while the table doubles a part at a time (`gradual`): the table before (0 when none), its size as a power of
+  two, and how many of its entries have been put in the new one (`moveSome`); a lookup asks the new one first -/
+  old : UInt64
+  oldBits : Nat
+  moved : UInt64
+  /-- whether the table doubles a part at a time (`grow`, `moveSome`), for an index kept in memory alone (the log of
+  changes, whose index a restart builds again): where its entries lie then differs from a table doubled at once,
+  so an index that is written (`closeTo`) never does -/
+  gradual : Bool
   deriving Inhabited
 
 -- While a shard is being filled, the end of its log is still in memory:
@@ -216,7 +225,7 @@ def create (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
   let fd ← Sys.openFile (path dir "accounts" id) 0x242
   let bits := 12
   let table ← Sys.mapMemory (16 <<< bits.toUInt64)
-  return ⟨table, bits, 0, seed, fd, 0, Sys.isErr fd || table == 0⟩
+  return ⟨table, bits, 0, seed, fd, 0, Sys.isErr fd || table == 0, 0, 0, 0, false⟩
 
 /-- A new, empty shard, as `create`, whose log must be new or empty: one with bytes in it is never emptied, and
 the shard is failed instead (a run that goes on from its own saved state keeps its log here: see
@@ -230,7 +239,7 @@ def createEmpty (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
   if !bad then
     let (why, used) ← Sys.sizeOfFd fd
     bad := why != 0 || used != 0
-  return ⟨table, bits, 0, seed, fd, 0, bad⟩
+  return ⟨table, bits, 0, seed, fd, 0, bad, 0, 0, 0, false⟩
 
 /-- Writes the pending bytes to the log. The caller then starts a new, empty run of pending bytes. -/
 def flush (s : Shard) (pending : ByteArray) : IO Shard := do
@@ -267,17 +276,14 @@ def recordAt (s : Shard) (pending : ByteArray) (loc : UInt64) : IO ByteArray := 
     return ByteArray.empty
   return head ++ tail
 
-/-- Looks an address up. Returns the address of its index entry (or of the
-empty entry where it would go) and where its record is (`none_` if it has
-none). An entry address of 0 means the log could not be read: neither that
-the address is there nor that it is not. The second word is then where the
-record is that could not be read (`fault` says why). -/
-def locate (s : Shard) (pending : ByteArray) (b : ByteArray) (o : Nat) : IO (UInt64 × UInt64) := do
+/-- `locate` in one table (`table`, of `2 ^ bits` entries). -/
+def locateIn (s : Shard) (table : UInt64) (bits : Nat) (pending : ByteArray) (b : ByteArray) (o : Nat) :
+    IO (UInt64 × UInt64) := do
   let key := keyOf b o
-  let mask := ((1 : UInt64) <<< s.bits.toUInt64) - 1
-  let mut i := home s.seed key s.bits
+  let mask := ((1 : UInt64) <<< bits.toUInt64) - 1
+  let mut i := home s.seed key bits
   repeat
-    let entry := s.table + 16 * i
+    let entry := table + 16 * i
     let k ← Mem.load64 entry
     if k == 0 then
       return (entry, none_)
@@ -292,20 +298,35 @@ def locate (s : Shard) (pending : ByteArray) (b : ByteArray) (o : Nat) : IO (UIn
     i := (i + 1) &&& mask
   return (0, none_)
 
+/-- Looks an address up. Returns the address of its index entry (or of the
+empty entry where it would go) and where its record is (`none_` if it has
+none). An entry address of 0 means the log could not be read: neither that
+the address is there nor that it is not. The second word is then where the
+record is that could not be read (`fault` says why). While the table grows a
+part at a time, an address not in the new table may be in the old one (not
+moved yet): its entry there is the one to change; one in neither goes in the
+new table. -/
+def locate (s : Shard) (pending : ByteArray) (b : ByteArray) (o : Nat) : IO (UInt64 × UInt64) := do
+  let (entry, loc) ← s.locateIn s.table s.bits pending b o
+  if s.old == 0 || entry == 0 || loc != none_ then
+    return (entry, loc)
+  let (before, at_) ← s.locateIn s.old s.oldBits pending b o
+  if before == 0 || at_ != none_ then
+    return (before, at_)
+  return (entry, none_)
+
 /-- Bytes `find` reads at once where the index points: the address, the header and the data of most accounts
 (a token account's record is 253 bytes, a stake account's 288). -/
 def firstRead : Nat := 512
 
-/-- `locate` and then `recordAt`, for a read: where the index entry is, where the record is, and the record
-(empty if there is none, or it cannot be read). The same three answers as the two, from one read of the log
-(`firstRead` bytes) where they make three (the address, the header, the rest); a second only for a record
-longer than that. -/
-def find (s : Shard) (pending : ByteArray) (key : ByteArray) : IO (UInt64 × UInt64 × ByteArray) := do
+/-- `find` in one table (`table`, of `2 ^ bits` entries). -/
+def findIn (s : Shard) (table : UInt64) (bits : Nat) (pending : ByteArray) (key : ByteArray) :
+    IO (UInt64 × UInt64 × ByteArray) := do
   let k := keyOf key 0
-  let mask := ((1 : UInt64) <<< s.bits.toUInt64) - 1
-  let mut i := home s.seed k s.bits
+  let mask := ((1 : UInt64) <<< bits.toUInt64) - 1
+  let mut i := home s.seed k bits
   repeat
-    let entry := s.table + 16 * i
+    let entry := table + 16 * i
     let e ← Mem.load64 entry
     if e == 0 then
       return (entry, none_, ByteArray.empty)
@@ -329,6 +350,19 @@ def find (s : Shard) (pending : ByteArray) (key : ByteArray) : IO (UInt64 × UIn
     i := (i + 1) &&& mask
   return (0, none_, ByteArray.empty)
 
+/-- `locate` and then `recordAt`, for a read: where the index entry is, where the record is, and the record
+(empty if there is none, or it cannot be read). The same three answers as the two, from one read of the log
+(`firstRead` bytes) where they make three (the address, the header, the rest); a second only for a record
+longer than that. While the table grows a part at a time, the old table is asked for what the new one has not. -/
+def find (s : Shard) (pending : ByteArray) (key : ByteArray) : IO (UInt64 × UInt64 × ByteArray) := do
+  let (entry, loc, r) ← s.findIn s.table s.bits pending key
+  if s.old == 0 || entry == 0 || loc != none_ then
+    return (entry, loc, r)
+  let (before, at_, r2) ← s.findIn s.old s.oldBits pending key
+  if before == 0 || at_ != none_ then
+    return (before, at_, r2)
+  return (entry, none_, ByteArray.empty)
+
 /-- Why the record at `loc`, where the index points, cannot be read (`locate` gave an entry of 0, or `recordAt`
 an empty record), for a message: the log's file, and where reading the record stops and how. Only for that:
 it reads the record again. -/
@@ -350,14 +384,49 @@ def fault (s : Shard) (pending : ByteArray) (loc : UInt64) : IO String := do
     else s!"a read at offset {stop} had failed"
   return s!"{← Sys.fdPath s.fd}: the record at offset {loc} that its index points to cannot be read ({how})"
 
-/-- Doubles the table (one of 2^48 entries would not fit in memory). -/
-def grow (s : Shard) : IO Shard := do
+/-- Puts the entries of the old table from `moved` on into the new one, at most `most` of them (the old table's
+size in all), each where the new table's search for it finds it; with all in, the old table goes. -/
+def moveSome (s : Shard) (most : UInt64) : IO Shard := do
+  if s.old == 0 then
+    return s
+  let size := (1 : UInt64) <<< s.oldBits.toUInt64
+  let stop := if most >= size - s.moved then size else s.moved + most
+  let mask := ((1 : UInt64) <<< s.bits.toUInt64) - 1
+  let mut i := s.moved
+  while i < stop do
+    let entry := s.old + 16 * i
+    let k ← Mem.load64 entry
+    if k != 0 then
+      -- (an address is in one table or the other, never both: it goes to the first free entry from its home)
+      let mut j := home s.seed k s.bits
+      let mut taken ← Mem.load64 (s.table + 16 * j)
+      while taken != 0 do
+        j := (j + 1) &&& mask
+        taken ← Mem.load64 (s.table + 16 * j)
+      Mem.store64 (s.table + 16 * j) k
+      Mem.store64 (s.table + 16 * j + 8) (← Mem.load64 (entry + 8))
+    i := i + 1
+  if i < size then
+    return { s with moved := i }
+  Sys.unmap s.old (16 <<< s.oldBits.toUInt64)
+  return { s with old := 0, oldBits := 0, moved := 0 }
+
+/-- Every entry of the old table in the new one (`moveSome`). -/
+def moveAll (s : Shard) : IO Shard := s.moveSome 0xFFFFFFFFFFFFFFFF
+
+/-- Doubles the table (one of 2^48 entries would not fit in memory): at once, or, `gradual`, by taking a new
+table for what comes, the old one kept to be moved into it a part at a time (`moveSome`) and asked meanwhile. -/
+def grow (s0 : Shard) : IO Shard := do
+  -- (a table that doubles a part at a time has all of the doubling before in it first)
+  let s ← s0.moveAll
   if s.bits >= 48 then
     return { s with failed := true }
   let bits := s.bits + 1
   let table ← Sys.mapMemory (16 <<< bits.toUInt64)
   if table == 0 then
     return { s with failed := true }
+  if s.gradual then
+    return { s with table := table, bits := bits, old := s.table, oldBits := s.bits, moved := 0 }
   let mask := ((1 : UInt64) <<< bits.toUInt64) - 1
   let old := (16 : UInt64) <<< s.bits.toUInt64
   let mut entry := s.table
@@ -393,7 +462,9 @@ def point (s : Shard) (entry : UInt64) (fresh : Bool) (key loc : UInt64) : IO Sh
   return next
 
 /-- Finishes filling: writes the rest of the log, and the index to `indexPath`. -/
-def closeTo (s : Shard) (pending : ByteArray) (indexPath : String) : IO Shard := do
+def closeTo (s0 : Shard) (pending : ByteArray) (indexPath : String) : IO Shard := do
+  -- (an index that is written has doubled at once; were it not, the table it writes is whole first)
+  let s ← s0.moveAll
   let done ← s.flush pending
   Sys.close done.fd
   let fd ← Sys.openFile indexPath 0x241
@@ -416,7 +487,7 @@ def openUpdate (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
   if Sys.isErr fd || Sys.isErr ifd then
     if !(Sys.isErr ifd) then
       Sys.close ifd
-    return ⟨0, 0, 0, seed, fd, 0, true⟩
+    return ⟨0, 0, 0, seed, fd, 0, true, 0, 0, 0, false⟩
   let size ← Sys.fileSize ifd
   let mut bits := 0
   while bits < 48 && (16 : UInt64) <<< bits.toUInt64 < size do
@@ -426,7 +497,7 @@ def openUpdate (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
   Sys.close ifd
   let length ← Sys.fileSize fd
   if table == 0 || (16 : UInt64) <<< bits.toUInt64 != size then
-    return ⟨table, bits, 0, seed, fd, length, true⟩
+    return ⟨table, bits, 0, seed, fd, length, true, 0, 0, 0, false⟩
   -- how full the table is, for when it has to grow
   -- (counted in 64 bits, as `point` counts)
   let mut used : UInt64 := 0
@@ -435,7 +506,7 @@ def openUpdate (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
     if (← Mem.load64 entry) != 0 then
       used := used + 1
     entry := entry + 16
-  return ⟨table, bits, used.toNat, seed, fd, length, false⟩
+  return ⟨table, bits, used.toNat, seed, fd, length, false, 0, 0, 0, false⟩
 
 /-- Opens a log that an earlier run was filling: its first `length` bytes are indexed again. With
 `filling`, to go on filling it: what lies after them (a write that was never finished) is cut off. -/
@@ -443,7 +514,8 @@ def reopen (dir : String) (id : Nat) (seed length : UInt64) (filling : Bool) : I
   -- (read; or read, written, and written at its end)
   let fd ← Sys.openFile (path dir "accounts" id) (if filling then 0x402 else 0)
   let table ← Sys.mapMemory 65536
-  let mut s : Shard := ⟨table, 12, 0, seed, fd, length, Sys.isErr fd || table == 0 || (← Sys.fileSize fd) < length⟩
+  let mut s : Shard :=
+    ⟨table, 12, 0, seed, fd, length, Sys.isErr fd || table == 0 || (← Sys.fileSize fd) < length, 0, 0, 0, false⟩
   if !s.failed && filling then
     Sys.truncate fd length
   let mut loc : UInt64 := 0
@@ -466,7 +538,7 @@ def openReadFrom (dir : String) (id : Nat) (seed : UInt64) (indexPath : String) 
   let fd ← Sys.openFile (path dir "accounts" id) 0
   let ifd ← Sys.openFile indexPath 0
   if Sys.isErr fd || Sys.isErr ifd then
-    return ⟨0, 0, 0, seed, 0, 0, true⟩
+    return ⟨0, 0, 0, seed, 0, 0, true, 0, 0, 0, false⟩
   let size ← Sys.fileSize ifd
   let table ← Sys.mapFile ifd size
   Sys.close ifd
@@ -474,7 +546,7 @@ def openReadFrom (dir : String) (id : Nat) (seed : UInt64) (indexPath : String) 
   while bits < 60 && (16 : UInt64) <<< bits.toUInt64 < size do
     bits := bits + 1
   let length ← Sys.fileSize fd
-  return ⟨table, bits, 0, seed, fd, length, table == 0 || (16 : UInt64) <<< bits.toUInt64 != size⟩
+  return ⟨table, bits, 0, seed, fd, length, table == 0 || (16 : UInt64) <<< bits.toUInt64 != size, 0, 0, 0, false⟩
 
 /-- Opens a filled shard for reading (there are no pending bytes then). -/
 def openRead (dir : String) (id : Nat) (seed : UInt64) : IO Shard :=
@@ -484,6 +556,8 @@ def openRead (dir : String) (id : Nat) (seed : UInt64) : IO Shard :=
 def release (s : Shard) : IO Unit := do
   if s.table != 0 then
     Sys.unmap s.table ((16 : UInt64) <<< s.bits.toUInt64)
+  if s.old != 0 then
+    Sys.unmap s.old ((16 : UInt64) <<< s.oldBits.toUInt64)
   if !(Sys.isErr s.fd) && s.fd != 0 then
     Sys.close s.fd
 
