@@ -28,9 +28,15 @@ if [ ! -f "$REPO/Makefile" ] || [ ! -d "$REPO/client" ]; then echo "setup: run f
 
 say() { printf '\n== %s\n' "$*"; }
 
+case "${FS:-ext4}" in
+  ext4) formatter=(mkfs.ext4 -q -F -m 0 -E nodiscard); fs_packages=() ;;
+  xfs)  formatter=(mkfs.xfs -f -m reflink=1); fs_packages=(xfsprogs) ;;
+  *) echo "setup: unsupported FS '$FS' (choose ext4 or xfs)" >&2; exit 1 ;;
+esac
+
 say "1. packages"
 apt-get update -q
-DEBIAN_FRONTEND=noninteractive apt-get install -yq git make curl jq python3 mdadm sysstat iproute2 util-linux shellcheck procps
+DEBIAN_FRONTEND=noninteractive apt-get install -yq git make curl jq python3 mdadm sysstat iproute2 util-linux shellcheck procps "${fs_packages[@]}"
 # perf, for `step2-follow.sh profile`: /usr/bin/perf (linux-tools-common) runs the one built for the running
 # kernel, which on AWS is an -aws flavour (linux-tools-6.8.0-1021-aws, say). Not needed by anything else, so a
 # kernel without its tools package in the archive only loses the profile.
@@ -61,7 +67,7 @@ else
     dev=/dev/md0
     mdadm --create "$dev" --run --level=0 --raid-devices=${#disks[@]} "${disks[@]}"
   fi
-  mkfs.ext4 -q -F -m 0 -E nodiscard "$dev"
+  "${formatter[@]}" "$dev"
   mkdir -p "$DATA"
   # Not in /etc/fstab: the disks are empty again after a stop, and a boot must not wait for them.
   mount -o noatime "$dev" "$DATA"

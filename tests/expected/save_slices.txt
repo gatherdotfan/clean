@@ -1,0 +1,21 @@
+at once: the log 4118545 bytes, bank.bin 2144; 310 held, 310 kept, 0 unsaved; 310 in the cache
+in slices of 1: the same log, bank.bin, stake-keys.bin and processed-20.bin; the same held; the same cache; nothing left saving; 0 block files left
+in slices of 2: the same log, bank.bin, stake-keys.bin and processed-20.bin; the same held; the same cache; nothing left saving; 0 block files left
+in slices of 3: the same log, bank.bin, stake-keys.bin and processed-20.bin; the same held; the same cache; nothing left saving; 0 block files left
+in slices of 7: the same log, bank.bin, stake-keys.bin and processed-20.bin; the same held; the same cache; nothing left saving; 0 block files left
+in slices of 63: the same log, bank.bin, stake-keys.bin and processed-20.bin; the same held; the same cache; nothing left saving; 0 block files left
+in slices of all: the same log, bank.bin, stake-keys.bin and processed-20.bin; the same held; the same cache; nothing left saving; 0 block files left
+reads, held kept: 430 accounts read in each of 135 states of the save: every one as it is; none found only in what was held
+reads, held let go: 430 accounts read in each of 134 states of the save: every one as it is; some found only in what was held when the save began, which without it would read wrong
+stopped before any slice: killed; bank.bin of slot 10, the log cut back to its length, its files there; every account as the save of slot 10 left it; 10 block files left
+stopped after a slice of the log: killed; bank.bin of slot 10, the log cut back to its length, its files there; every account as the save of slot 10 left it; 10 block files left
+stopped after the log, before its fsync: killed; bank.bin of slot 10, the log cut back to its length, its files there; every account as the save of slot 10 left it; 10 block files left
+stopped after the fsync: killed; bank.bin of slot 10, the log cut back to its length, its files there; every account as the save of slot 10 left it; 10 block files left
+stopped after stake-keys.bin: killed; bank.bin of slot 10, the log cut back to its length, its files there; every account as the save of slot 10 left it; 10 block files left
+stopped after processed-20.bin: killed; bank.bin of slot 10, the log cut back to its length, its files there; every account as the save of slot 10 left it; 10 block files left
+stopped after bank.bin: killed; bank.bin of slot 20, the log cut back to its length, its files there; every account as the save of slot 20 left it; 10 block files left
+stopped while the cache takes what was held: killed; bank.bin of slot 20, the log cut back to its length, its files there; every account as the save of slot 20 left it; 10 block files left
+stopped while the block files go: killed; bank.bin of slot 20, the log cut back to its length, its files there; every account as the save of slot 20 left it; 3 block files left
+stopped done: killed; bank.bin of slot 20, the log cut back to its length, its files there; every account as the save of slot 20 left it; 0 block files left
+a log that cannot be written: the save stops the run, bank.bin still of slot 10
+a damaged log: refused
