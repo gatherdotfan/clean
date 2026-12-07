@@ -55,6 +55,8 @@ def matrix(definitions, args):
     # The pool works out precompiles without transaction workers.
     signatures = ["--signatures", "1"] if "--signatures" in definitions else []
     add(signatures, "--check-precompiles")
+    # The certificates too are checked ahead, in the Prover process, with --signatures.
+    add(signatures, "--check-certs")
     add([], "--blake3", "native")
     add([], "--reward-workers", args.reward_workers)
 
