@@ -2,14 +2,15 @@ import Solana.Epoch
 
 /-! The quick arithmetic of an epoch's turn gives what the slow one gave, to the bit.
 
-* `Alpenglow.ratio` (`a × b / (c × d)`, by two word divisions when `c × d` fits 64 bits) against `ratioBits`, the
-  long division a bit at a time that `ratio` was before: every `a, b, c, d` drawn from 16 edge values (0, 1, 2,
-  3, 7, 100, 10,000, 9,999, 2^32 - 1, 2^32, 2^32 + 1, 2^63 - 1, 2^63, 2^64 - 2, 2^64 - 1, and 1,000,000,007),
-  65,536 quadruples: zero divisors, quotients that round, divisors of exactly 64 bits and of more, quotients
-  too large for 64 bits (their low 64 bits); then 5,000 pseudo-random quadruples of each of four shapes
-  (any words; numerator below 2^96 with divisors below 2^64, as the rewards' are; a divisor just below 2^64;
-  a numerator just below the divisor times 2^64), and the rewards' own: points of a stake over its validator's,
-  and the staker's share of them by commission.
+* `Alpenglow.ratio` (`a × b / (c × d)`, by two word divisions when `c × d` fits 64 bits, else over `c` and then over
+  `d`, `ratioWide`) against `ratioBits`, the long division a bit at a time that `ratio` was before: every
+  `a, b, c, d` drawn from 16 edge values (0, 1, 2, 3, 7, 100, 10,000, 9,999, 2^32 - 1, 2^32, 2^32 + 1, 2^63 - 1, 2^63,
+  2^64 - 2, 2^64 - 1, and 1,000,000,007), 65,536 quadruples: zero divisors, quotients that round, divisors of exactly 64
+  bits and of more, quotients too large for 64 bits (their low 64 bits); then 5,000 pseudo-random quadruples of each
+  of four shapes (any words; numerator below 2^96 with divisors below 2^64, as the rewards' are; a divisor just
+  below 2^64; a numerator just below the divisor times 2^64), and the rewards' own: points of a stake over its
+  validator's, and the staker's share of them by commission; then 5,000 whose divisor needs more than 64 bits, half
+  as a block's certificate rewards (the slots of an epoch times the total stake), half with both divisors large.
 * `SipHash.hash13Of64` and `Epoch.partitionAt` (the 64 bytes hashed in place) against `hash13` and `partition` of
   the bytes put together: 2,000 pseudo-random blockhashes and addresses, at every offset 0 to 7 in a larger array,
   over 1 to 43,200 blocks; and an address that does not lie whole in the array (`partitionAt` hashes it as
@@ -93,6 +94,27 @@ def main : IO Unit := do
     acc := check acc earned stake total 1
     acc := check acc points (10000 - bps) 10000 1
   IO.println s!"ratio, 5000 rewards' points and stakers' shares: {acc.1} differ; checksum {acc.2}"
+  -- ---- the rewards of a block's certificate: possible × stake / (slots of the epoch × total stake), where the
+  -- divisor needs more than 64 bits (`ratioWide`); and divisors of both words large
+  -- (from a seed of its own: the draws after it are as they were)
+  acc := (0, 0)
+  let mut wide := 0
+  let mut w : UInt64 := 0x61DE
+  for k in [0:5000] do
+    let (s1, r1) := mix w
+    let (s2, r2) := mix s1
+    let (s3, r3) := mix s2
+    let (s4, r4) := mix s3
+    w := s4
+    let (a, b, c, d) : UInt64 × UInt64 × UInt64 × UInt64 :=
+      if k % 2 == 0 then
+        let total := (r2 >>> 4) ||| 0x100000000000
+        (r1 % 0x4000000000000, r3 % total + 1, r4 % 0x100000 + 1, total)
+      else (r1, r2, r3 ||| 0x100000000, r4 ||| 0x100000000)
+    if (LeaderSchedule.wide c d).1 != 0 then
+      wide := wide + 1
+    acc := check acc a b c d
+  IO.println s!"ratio, 5000 with a divisor of more than 64 bits as the rewards' ({wide} of them): {acc.1} differ; checksum {acc.2}"
   -- ---- SipHash of 64 bytes in place, and the block each reward falls to
   let mut differ := 0
   let mut sum : UInt64 := 0

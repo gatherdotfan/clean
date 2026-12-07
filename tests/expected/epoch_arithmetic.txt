@@ -5,5 +5,6 @@ ratio, 5000 pseudo-random quadruples of shape 1: 0 differ; checksum 118539588503
 ratio, 5000 pseudo-random quadruples of shape 2: 0 differ; checksum 8381053876341888186
 ratio, 5000 pseudo-random quadruples of shape 3: 0 differ; checksum 14266808318964646362
 ratio, 5000 rewards' points and stakers' shares: 0 differ; checksum 7175979855486148059
+ratio, 5000 with a divisor of more than 64 bits as the rewards' (5000 of them): 0 differ; checksum 492282994797834847
 siphash of 64 bytes in place, and the block: 2000 pseudo-random, 0 differ; checksum 10084947383131074082
 an address cut short: true; a seed of 31 bytes: true
