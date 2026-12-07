@@ -878,11 +878,17 @@ def signersFor (m : Snapshot.Manifest) (known : Alpenglow.Signers) (slot : UInt6
   if known.epoch == epoch && known.keys.size != 0 then known else Alpenglow.signers epoch (stakesOf m epoch).voters
 
 /-- The validators who can certify `slot`, as the process that checks certificates is sent them (`Prover`): their
-epoch, them, and their digest (`Prover.digest`). -/
-def certValidators (m : Snapshot.Manifest) (slot : UInt64) : UInt64 × Array Snapshot.Voter × UInt64 :=
+epoch, them, and their digest (`Prover.digest`). Worked out anew only when the epoch changes, as `signersFor`'s
+signers are (kept in `p`, `Prover.State.knownVoters`). -/
+def certValidators (p : Prover.State) (m : Snapshot.Manifest) (slot : UInt64) :
+    Prover.State × UInt64 × Array Snapshot.Voter × UInt64 :=
   let epoch := (scheduleOf m).epochOf slot
-  let voters := (stakesOf m epoch).voters
-  (epoch, voters, Prover.digest voters)
+  if p.knownAny && p.knownEpoch == epoch then (p, epoch, p.knownVoters, p.knownDigest)
+  else
+    let voters := (stakesOf m epoch).voters
+    let d := Prover.digest voters
+    ({ p with knownEpoch := epoch, knownVoters := voters, knownDigest := d, knownAny := voters.size != 0 },
+     epoch, voters, d)
 
 /-- Asks the process that checks certificates (`Prover`) about those of the blocks waiting, ahead of their being
 needed, the lowest slot first: each block whose footer says a block is final, not proven yet, and not asked about
@@ -900,8 +906,8 @@ def askCertsAhead (p0 : Prover.State) (waiting : Array Waiting) (m : Snapshot.Ma
         best := k
     if hb : best < waiting.size then
       let x := waiting[best]
-      let (epoch, voters, d) := certValidators m x.final.finalSlot
-      let (q, sent) ← p.check x.slot x.id x.version epoch d voters x.block.certificates
+      let (p1, epoch, voters, d) := certValidators p m x.final.finalSlot
+      let (q, sent) ← p1.check x.slot x.id x.version epoch d voters x.block.certificates
       p := q
       if !sent then
         return p
@@ -936,11 +942,14 @@ def takeCertAnswers (p0 : Prover.State) (waiting0 : Array Waiting) (signers0 : A
         let x := waiting[k]
         -- (taken only if checked with the version and validators it would be checked with here; else it is
         -- asked about again)
-        let verdict : Option Bool := match answers[k] with
-          | none => none
-          | some a =>
-            let (epoch, _, d) := certValidators m x.final.finalSlot
-            if a.fits x.version epoch d then some a.holds else none
+        let mut verdict : Option Bool := none
+        match answers[k] with
+        | none => pure ()
+        | some a =>
+          let (q, epoch, _, d) := certValidators prover m x.final.finalSlot
+          prover := q
+          if a.fits x.version epoch d then
+            verdict := some a.holds
         match verdict with
         | none => pure ()
         | some holds =>
@@ -968,9 +977,9 @@ validators known here, whether it holds, whether the process's answer was taken,
 they do not). -/
 def offlineCert (p0 : Prover.State) (signers0 : Alpenglow.Signers) (m : Snapshot.Manifest) (w : Waiting)
     (checkCerts : Bool) : IO (Prover.State × Alpenglow.Signers × Bool × Bool × String) := do
-  let (epoch, voters, d) := certValidators m w.final.finalSlot
+  let (p1, epoch, voters, d) := certValidators p0 m w.final.finalSlot
   let mut verdict : Option Bool := none
-  let mut prover := p0
+  let mut prover := p1
   if prover.on then
     prover ← prover.poll
     if !prover.asked w.slot w.id && !prover.answered w.slot w.id then
@@ -5830,8 +5839,8 @@ def run (opts : ReplayOptions) : IO Unit := do
           let mut verdict : Option Bool := none
           let mut here := !prover.on
           if prover.on then
-            let (epoch, voters, d) := certValidators final.manifest w.final.finalSlot
-            let (asked, why) ← prover.settle w.slot w.id w.version epoch d voters w.block.certificates Prover.patience
+            let (p1, epoch, voters, d) := certValidators prover final.manifest w.final.finalSlot
+            let (asked, why) ← p1.settle w.slot w.id w.version epoch d voters w.block.certificates Prover.patience
             prover := asked
             if why != "" then
               IO.println s!"slot {w.slot}: {why}"

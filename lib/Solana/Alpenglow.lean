@@ -633,13 +633,22 @@ def divWide (hi lo v : UInt64) : UInt64 := Id.run do
       break
   return (q1 <<< 32) + q0
 
+/-- The 128-bit number `nh nl` over `c`, then that over `d`, where `c × d` needs more than 64 bits (neither is 0):
+⌊⌊x / c⌋ / d⌋ = ⌊x / (c × d)⌋. Each is a 128-bit number over a 64-bit one, its high word by a word division and
+its low by `divWide` (the remainder above it below the divisor); the quotient's low 64 bits, as `ratioBits` gives. -/
+def ratioWide (nh nl c d : UInt64) : UInt64 :=
+  let qh := nh / c
+  let ql := divWide (nh % c) nl c
+  divWide (qh % d) ql d
+
 /-- `a × b / (c × d)` for 64-bit numbers whose products need 128 bits (the quotient must fit 64; if it does not,
-its low 64 bits). When `c × d` fits 64 bits, as it does wherever the chain's rewards divide, by two word
-divisions (`divWide`); else a bit at a time (`ratioBits`). The same quotient either way. -/
+its low 64 bits). When `c × d` fits 64 bits, by two word divisions (`divWide`); else (as where the chain's rewards
+divide by the slots of an epoch times the stake) over `c` and then over `d` (`ratioWide`). The same quotient as
+the long division a bit at a time (`ratioBits`), either way. -/
 def ratio (a b c d : UInt64) : UInt64 :=
   let (nh, nl) := LeaderSchedule.wide a b
   let (dh, dl) := LeaderSchedule.wide c d
-  if dh != 0 then ratioBits nh nl dh dl
+  if dh != 0 then ratioWide nh nl c d
   else if dl == 0 then 0
   -- (the quotient's high half is `nh / dl`, of which only the remainder carries into the low half)
   else divWide (nh % dl) nl dl

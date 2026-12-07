@@ -1,0 +1,6 @@
+a multiplier found: true, heads in different slots: true; heads: 31, addresses: 31
+reserved addresses found in their slots and reserved: 31 of 31
+a reserved head, another tail: 1488 keys, 0 answers that differ, 0 reserved
+one bit off in the head: 1984 keys, 0 answers that differ, 0 reserved
+random keys: 200000, 0 answers that differ, 0 reserved
+keys of 0 to 32 zero bytes: 0 answers that differ

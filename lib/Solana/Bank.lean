@@ -249,13 +249,57 @@ def reservedFully (key : ByteArray) : Bool :=
   || key == configProgram || key == loaderV2 || key == loaderV1 || key == loaderV4 || key == Sbpf.zkProofProgram
   || key == zkTokenProgram || key == featureProgram || key == stakeConfig || key == rewardsSysvar
 
-/-- Addresses a transaction can never write to, whatever it asks for: the sysvars and the built-in programs. -/
-def reserved (key : ByteArray) : Bool := Id.run do
+/-- `reserved` as it was: each head compared, then the address in full if one is its head. The same answer as
+`reservedFully`; `reserved` falls back to it if no multiplier separates the heads (`reservedMultiplier`). -/
+def reservedByHeads (key : ByteArray) : Bool := Id.run do
   let head := Wire.u64 key 0
   let mut maybe := false
   for h in reservedHeads do
     maybe := maybe || h == head
   return maybe && reservedFully key
+
+/-- The slot of `reservedTable` a head falls in under the multiplier `m`: the top 7 bits of their product (128
+slots). -/
+@[inline] def reservedSlot (m head : UInt64) : UInt64 := (head * m) >>> 57
+
+/-- The reserved heads in their slots under `m` (an empty slot holds 0, the system program's head, which falls in
+slot 0 under any multiplier: a head looked up in another slot is never 0 there), and whether two different heads
+fell in one slot, or another head in slot 0. Two addresses with one head share a slot. -/
+def reservedTableOf (m : UInt64) : Array UInt64 × Bool := Id.run do
+  let mut t : Array UInt64 := Array.replicate 128 0
+  let mut clash := false
+  for h in reservedHeads do
+    let k := (reservedSlot m h).toNat
+    if hk : k < t.size then
+      let was := t[k]
+      if (k == 0 && h != 0) || (was != 0 && was != h) then
+        clash := true
+      else
+        t := t.set k h hk
+  return (t, clash)
+
+/-- A multiplier under which no two reserved heads share a slot (`reservedTableOf`): the first odd
+`0x9E3779B97F4A7C15 × i` (i = 1, 2, …) that does, or 0 if none of the first 4096 does. -/
+def reservedMultiplier : UInt64 := Id.run do
+  for i in [1:4097] do
+    let m := (0x9E3779B97F4A7C15 * i.toUInt64) ||| 1
+    if !(reservedTableOf m).2 then
+      return m
+  return 0
+
+/-- The reserved heads by slot, under `reservedMultiplier`. -/
+def reservedTable : Array UInt64 := (reservedTableOf reservedMultiplier).1
+
+/-- Addresses a transaction can never write to, whatever it asks for: the sysvars and the built-in programs. The
+head of `key` is looked up in its one slot of `reservedTable` (nearly every key misses there), and only a key whose
+head is a reserved one's is compared in full (`reservedFully`): the same answer, every key. -/
+def reserved (key : ByteArray) : Bool :=
+  let head := Wire.u64 key 0
+  let m := reservedMultiplier
+  if m == 0 then reservedByHeads key
+  else
+    let k := (reservedSlot m head).toNat
+    (if hk : k < reservedTable.size then reservedTable[k] == head else false) && reservedFully key
 
 /-- Key `k` of a transaction; empty past the end (where a transaction's indexes are checked before
 they are used). -/

@@ -136,7 +136,8 @@ def most : Nat := 4
 
 /-- The executor's side: the rings, the process, the validators last sent (their epoch and digest, and whether
 there were any: none are sent again until they change), the requests out (their blocks, and when each went), and
-the answers come and not yet taken. -/
+the answers come and not yet taken; and the validators the executor last worked out (`RunReplay.certValidators`),
+kept with the process off too. -/
 structure State where
   ask : Ipc.Ring
   hear : Ipc.Ring
@@ -148,11 +149,22 @@ structure State where
   outIds : Array ByteArray
   outAts : Array UInt64
   answers : Array Answer
+  /-- the validators of an epoch the executor last worked out for certificates, and their digest (`digest`):
+  kept while the epoch stays the same (`knownAny`: there are any) -/
+  knownEpoch : UInt64
+  knownVoters : Array Snapshot.Voter
+  knownDigest : UInt64
+  knownAny : Bool
   deriving Inhabited
 
 /-- None started (`pid` 0). -/
 def none_ : State := ⟨⟨0, 0, 0, ⟨0⟩⟩, ⟨0, 0, 0, ⟨0⟩⟩, 0, 0, 0, false, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0,
-  Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
+  Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, Array.emptyWithCapacity 0, 0, false⟩
+
+/-- Off (as `none_`), keeping the validators known (`knownVoters`). -/
+def State.off (p : State) : State :=
+  { none_ with knownEpoch := p.knownEpoch, knownVoters := p.knownVoters, knownDigest := p.knownDigest,
+               knownAny := p.knownAny }
 
 def State.on (p : State) : Bool := p.pid != 0
 
@@ -268,13 +280,13 @@ def State.health (p : State) (patienceMs : UInt64) : IO (State × String) := do
   if how == "" && waited < patienceMs then
     return (p, "")
   if how != "" then
-    return (none_, s!"the process that checks certificates (pid {p.pid}) {how}: they are checked here from now on")
+    return (p.off, s!"the process that checks certificates (pid {p.pid}) {how}: they are checked here from now on")
   Sys.kill p.pid 9
   for _ in [0:200] do
     if (← Parallel.ended p.pid) != "" then
       break
     IO.sleep 5
-  return (none_, s!"the process that checks certificates (pid {p.pid}) has not answered in {waited} ms, and is stopped: they are checked here from now on")
+  return (p.off, s!"the process that checks certificates (pid {p.pid}) has not answered in {waited} ms, and is stopped: they are checked here from now on")
 
 /-- With the process on, the certificate of block (`slot`, `id`) not answered yet: asks about it, if it is not
 asked already and fewer than `most` are out (`State.check`); and says why it must be checked here instead, if it
