@@ -20,7 +20,7 @@ PREFIX = "s3://lean-client-runs-950315822039/run4"
 HERE = Path(__file__).resolve().parent
 SLOT_FILE = re.compile(r"(0|[1-9][0-9]*)\.block")
 COLUMNS = ["cell", "flags", "status", "blocks", "match", "p50_ms", "p90_ms", "p99_ms",
-           "timing_ms", "interval_phases_ms", "max_rss_kib", "processes", "first_slot", "last_slot"]
+           "timing_ms", "interval_phases_ms", "max_rss_kib", "processes", "first_slot", "last_slot", "page_cache"]
 
 
 def arguments():
@@ -57,6 +57,8 @@ Examples:
     parser.add_argument("--dry-run", action="store_true", help="print cells and coverage using only the binary's help screens")
     parser.add_argument("--allow-uncovered", action="store_true", help="run despite listed replay or snapshot coverage gaps")
     parser.add_argument("--allow-slow-copy", action="store_true", help="allow full state copies if the cross-directory reflink probe fails")
+    parser.add_argument("--warm-cells", default="", help="replay cells (numbers, comma-separated, or 'all') measured warm too: "
+                        "each runs again on a fresh state copy whose files were first read into the page cache")
     parser.add_argument("--full-key", help="exact archive/snapshot-*.tar.zst key under the S3 prefix")
     parser.add_argument("--incremental-key", help="exact archive/incremental-snapshot-*.tar.zst key under the S3 prefix")
     args = parser.parse_args()
@@ -76,7 +78,32 @@ Examples:
         parser.error("--reward-workers must be positive")
     if args.save_flag and not re.fullmatch(r"--save(?:-[a-z0-9]+)*(?:=\d+)?", args.save_flag):
         parser.error("--save-flag must name a save option, optionally with its numeric value")
+    if not re.fullmatch(r"(all|[1-9][0-9]*(,[1-9][0-9]*)*)?", args.warm_cells):
+        parser.error("--warm-cells takes cell numbers, comma-separated, or 'all'")
     return args
+
+
+def warm_cells(spec, count):
+    """The replay cells to measure warm as well as cold (`--warm-cells`), by number from 1."""
+    if spec == "all":
+        return set(range(1, count + 1))
+    return {int(n) for n in spec.split(",") if n}
+
+
+def read_into_page_cache(state):
+    """Reads every file of `state` once, so that the replay finds it in the page cache. A reflinked copy is a new
+    file with nothing cached, so a cold cell reads the store from the disk as a restarted node does; a warm one
+    reads it as a node that has been running does. Nothing is written."""
+    total, chunk = 0, bytearray(16 << 20)
+    for root, _, names in os.walk(state):
+        for name in names:
+            path = Path(root) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open("rb", buffering=0) as f:
+                while n := f.readinto(chunk):
+                    total += n
+    return total
 
 
 def copy_object(prefix, key, dest):
@@ -186,22 +213,29 @@ def sweep(args, source, binary, out, cells):
             subprocess.run(["cp", "--reflink=auto", "--", p, selected], check=True)
         writer = csv.writer(tsv, delimiter="\t", lineterminator="\n")
         writer.writerow(COLUMNS)
+        warm = warm_cells(getattr(args, "warm_cells", ""), len(cells["replay"]))
         for number, flags in enumerate(cells["replay"], start=1):
-            cell = out / f"cell-{number:04d}"
-            cell.mkdir()
-            with tempfile.TemporaryDirectory(prefix="work-", dir=out) as work:
-                state = Path(work) / "state"
-                subprocess.run(["cp", "-aL", mode, "--", initial, state], check=True)
-                row, slots, final_hash = measure(binary, state, selected, count, resume, flags, cell, number,
-                                                 expected_slots=expected, expected_hash=baseline_hash)
-            if row[2] == "ok" and (slots[0] != args.first or slots[-1] != args.last):
-                row[2] = "wrong slot range"
-            writer.writerow(row)
-            tsv.flush()
-            if row[2] != "ok":
-                raise ValueError(f"cell {number}: {row[2]} (see {cell / 'replay.log'})")
-            if expected is None:
-                expected, baseline_hash = slots, final_hash
+            for cache in ["cold", "warm"] if number in warm else ["cold"]:
+                cell = out / (f"cell-{number:04d}" + ("-warm" if cache == "warm" else ""))
+                cell.mkdir()
+                with tempfile.TemporaryDirectory(prefix="work-", dir=out) as work:
+                    state = Path(work) / "state"
+                    subprocess.run(["cp", "-aL", mode, "--", initial, state], check=True)
+                    if cache == "warm":
+                        print(f"cell {number}: {read_into_page_cache(state)} bytes of the state copy read into the page cache",
+                              flush=True)
+                    row, slots, final_hash = measure(binary, state, selected, count, resume, flags, cell, number,
+                                                     expected_slots=expected, expected_hash=baseline_hash)
+                if row[2] == "ok" and (slots[0] != args.first or slots[-1] != args.last):
+                    row[2] = "wrong slot range"
+                row.append(cache)
+                writer.writerow(row)
+                tsv.flush()
+                if row[2] != "ok":
+                    raise ValueError(f"cell {number} ({cache}): {row[2]} (see {cell / 'replay.log'})")
+                print(f"cell {number} ({cache}): p50/p90/p99 {row[5]}/{row[6]}/{row[7]} ms", flush=True)
+                if expected is None:
+                    expected, baseline_hash = slots, final_hash
     run_snapshots(binary, source, out, cells["snapshot"])
 
 
@@ -226,6 +260,7 @@ def main():
     if not args.input:
         fetch_inputs(args, source)
     job = dict(settings=dict(first=args.first, last=args.last, count=args.count, allow_slow_copy=args.allow_slow_copy,
+                            warm_cells=args.warm_cells,
                             resume_supported="--resume" in options(usage["replay"], "replay")),
                source=str(source), binary=str(binary), out=str(out), cells=cells)
     sys.stdout.flush()
