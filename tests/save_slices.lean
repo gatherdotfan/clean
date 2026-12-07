@@ -11,14 +11,16 @@ is saved (slot 20); block 3 changes some just after the save of slot 20 began.
 
 1. The same: the two saves done at once (`World.save`, and the files as `checkpoint` writes them) and in slices of
    every size (1, 2, 3, 7 and 63 positions of what was held, and all at once): the same log, bank.bin, stake-keys.bin
-   and processed-SLOT.bin, byte for byte; what is held after; and the same accounts in the cache.
+   and processed-SLOT.bin, byte for byte; what is held after; and the same accounts in the cache. Also with a cache so
+   small that each save trims it (`AccountCache.Cache.trimPart`, a part at a time in slices): the same cache, entry
+   for entry, as the saves at once leave.
 2. What a block reads while the save goes on, in every state of it (after each slice): every account as it is,
    whether block 2 changed it just before the save began, block 3 just after, or neither; also where what was
    held is let go at the save's start (as it is once there are many), so that the saved accounts are found only in
    `World.saving`: and without that layer, reads would be wrong, which shows the reads go through it.
 3. A stop at any moment (kill -9 of the process saving, at each point: before the first slice, after one of the
    log, after the log, after its fsync, after each file, after bank.bin, in the middle of the cache taking what was
-   held, in the middle of the block files going, and done): bank.bin is that of slot 10 or of slot 20, the log is
+   held, in the middle of the block files going, in the middle of what was held being let go, and done): bank.bin is that of slot 10 or of slot 20, the log is
    cut back to the length it says (`Accounts.Shard.reopen`), and every account reads as that save left it.
 4. A log that cannot be written stops the save, with no new bank.bin; and a damaged log is still refused.
 5. A save during which the log's index doubles (its log already holding 2,400 other accounts: the save of slot 20
@@ -125,15 +127,18 @@ def processedOf (slot : UInt64) : Array (Array UInt64) := #[#[slot, 1], #[slot, 
 
 def bankTail (slot : UInt64) : ByteArray := dataOf (slot + 99) 2120
 
-/-- A world over the snapshot in `dir/snap`, its log of changes in `dir/live`, a cache that checks what it takes. -/
-def world (dir : String) : IO World := do
+/-- A world over the snapshot in `dir/snap`, its log of changes in `dir/live`, a cache of `most` bytes that checks
+what it takes. -/
+def worldOf (dir : String) (most : UInt64) : IO World := do
   Sys.mkdir dir
   fillSnapshot s!"{dir}/snap"
   Sys.mkdir s!"{dir}/live"
   let shard ← Accounts.Shard.openRead s!"{dir}/snap" 0 7
   let log ← Accounts.Shard.create s!"{dir}/live" 0 7
-  let cache ← AccountCache.create 1073741824 true
+  let cache ← AccountCache.create most true
   return ⟨#[shard], #[log], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, cache, Held.empty 1⟩
+
+def world (dir : String) : IO World := worldOf dir 1073741824
 
 /-- Saves at once, as `checkpoint` does (`World.save`, then the files). -/
 def saveAtOnce (w : World) (dir : String) (slot : UInt64) : IO World := do
@@ -238,6 +243,24 @@ def identity : IO Unit := do
     let heldSame := heldDigest w.held == heldDigest ref.held && w.held.accounts.size == ref.held.accounts.size
     let cacheSame := cacheDigest w.cache == cacheDigest ref.cache
     IO.println s!"in slices of {if most == 0 then "all" else toString most}: {if differ == "" then "the same log, bank.bin, stake-keys.bin and processed-20.bin" else s!"DIFFERENT: {differ}"}; {if heldSame then "the same held" else s!"A DIFFERENT HELD ({heldDigest w.held})"}; {if cacheSame then "the same cache" else "A DIFFERENT CACHE"}; {if w.saving.accounts.size == 0 then "nothing left saving" else "SAVING LEFT"}; {← blocksLeft dir 11 20} block files left"
+  -- (with a cache so small that each save trims it: trimmed in slices, it lets go of what it does at once)
+  let small : UInt64 := 300000
+  let dirS := s!"{base}/small-at-once"
+  let w ← worldOf dirS small
+  let (w, m) ← block1 w model0
+  let w ← saveAtOnce w s!"{dirS}/live" 10
+  let (w, _) ← block2 w m
+  let refS ← saveAtOnce w s!"{dirS}/live" 20
+  let evicted ← refS.cache.counter AccountCache.cEvicted
+  for most in #[1, 7, 0] do
+    let dir := s!"{base}/small-slices-{most}"
+    let w ← worldOf dir small
+    let (w, m) ← block1 w model0
+    let w ← saveInSlices w s!"{dir}/live" 10 0 most
+    let (w, _) ← block2 w m
+    let w ← saveInSlices w s!"{dir}/live" 20 10 most
+    let sameCache := cacheDigest w.cache == cacheDigest refS.cache && w.cache.hand == refS.cache.hand && w.cache.marks == refS.cache.marks
+    IO.println s!"a cache of {small} bytes, in slices of {if most == 0 then "all" else toString most}: {if sameCache then "the same cache as at once" else "A DIFFERENT CACHE"}, {if evicted > 0 && w.cache.bytes <= small then "trimmed within its bound" else s!"NOT TRIMMED ({evicted} let go, {w.cache.bytes} bytes)"}"
 
 -- ---- 2. what blocks read while the save goes on
 
@@ -287,7 +310,14 @@ structure Point where
 def points : Array Point := #[
   ⟨"before any slice", 0, 0⟩, ⟨"after a slice of the log", 0, 1⟩, ⟨"after the log, before its fsync", 1, 0⟩,
   ⟨"after the fsync", 2, 0⟩, ⟨"after stake-keys.bin", 3, 0⟩, ⟨"after processed-20.bin", 4, 0⟩, ⟨"after bank.bin", 5, 0⟩,
-  ⟨"while the cache takes what was held", 5, 1⟩, ⟨"while the block files go", 6, 0⟩, ⟨"done", 7, 0⟩]
+  ⟨"while the cache takes what was held", 5, 1⟩, ⟨"while the block files go", 6, 0⟩,
+  ⟨"while what was held is let go", 6, 1⟩, ⟨"done", 7, 0⟩]
+
+/-- Whether save `s` has come to point `p` (at step 6, `past` 0 is once a block file is gone, 1 once some of what was
+held is let go). -/
+def reached (s : Saving) (p : Point) : Bool :=
+  s.step > p.step || (s.step == p.step &&
+    (if p.step == 6 then (if p.past == 0 then s.next > 11 else s.held.accounts.size < s.count) else s.at_ >= p.past))
 
 /-- Each account as the store in `dir` has it once reopened as bank.bin says (the log cut back to its length). -/
 def reopened (dir : String) : IO (UInt64 × UInt64 × Bool × Array Sbpf.Account) := do
@@ -321,7 +351,7 @@ def stops : IO Unit := do
         let mut s := s0
         let mut w := w0
         repeat
-          if (s.step == p.step && s.at_ >= p.past && (p.step != 6 || s.next > 11)) || s.step > p.step then
+          if reached s p then
             Sys.kill (← Sys.getpid) 9
           let (s2, w2) ← s.work w 0 7
           s := s2

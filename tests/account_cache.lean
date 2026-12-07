@@ -22,7 +22,8 @@ Then the accounts held across saves: a save marks them used, or puts them back (
 stay while others come and go; without that, they would be let go first.
 
 Then memory: the default bound for what is available, and a cache letting go of what is missing below the floor
-(`AccountCache.Cache.fitTo`).
+(`AccountCache.Cache.fitTo`); and a cache trimmed in parts, as a save in slices trims it (`trimPart`), letting go of
+what one trimmed at once does.
 
 Last, two ways a run must stop rather than read an account older than it is: a save whose log of changes cannot be
 written (the cache then holds an account the store was to change), and a cache that does not hold what the store
@@ -239,6 +240,37 @@ def memory : IO Unit := do
   let squeezed2 ← squeezed.fitTo (2 * gib - 50000) (2 * gib)
   IO.println s!"memory short: {if same2.bytes == before then "with enough, or not known, nothing let go" else "LET GO WITH ENOUGH"}; 50000 bytes short: {if squeezed.bytes + 50000 <= before && squeezed.bytes + 50000 + 2000 > before then "as much let go" else s!"WRONG ({before} to {squeezed.bytes})"}, and again at the next save; the bound stays {if squeezed2.most == 1073741824 && squeezed2.bytes + 100000 <= before then "as it was" else "CHANGED"}"
 
+/-- A cache filled far past its bound, some of it marked used again, trimmed at once (`trimTo`) and in parts
+(`trimPart` with a clock already past: 64 steps of the hand at a time, as a save in slices does): the same let go. -/
+def inParts : IO Unit := do
+  let mut c ← AccountCache.create 40000 false
+  for i in [0:400] do
+    c := c.put (accountOf (address i) (i.toUInt64 * 13 + 7)) ByteArray.empty
+  c ← c.trim
+  for i in [0:400] do
+    if i % 3 == 0 then
+      c := c.touch (address i)
+    else if i % 5 == 0 then
+      c := c.put (accountOf (address (500 + i)) (i.toUInt64 * 11 + 3)) ByteArray.empty
+  let atOnce ← c.trimTo 20000
+  let mut p := c
+  let mut steps : UInt64 := 0
+  let mut parts := 0
+  let mut done := false
+  while !done && parts < 1000 do
+    let (p2, s2, d2) ← p.trimPart 20000 steps 0
+    p := p2
+    steps := s2
+    done := d2
+    parts := parts + 1
+  let mut same := atOnce.count == p.count && atOnce.bytes == p.bytes && atOnce.hand == p.hand && atOnce.marks == p.marks
+  for i in [0:900] do
+    let a := atOnce.get (address i)
+    let b := p.get (address i)
+    if a.isSome != b.isSome || (match a, b with | some x, some y => !AccountCache.same x y | _, _ => false) then
+      same := false
+  IO.println s!"trimmed in parts: {if parts > 3 && done then "in many parts" else s!"IN {parts} PARTS"}, {if same && p.bytes <= 20000 then "the same let go as at once, within the bound" else "NOT AS AT ONCE"}"
+
 /-- How many of `keys` (32 bytes each), from the first, `c` holds, if it holds no other of them (else 0). -/
 def firstIn (c : AccountCache.Cache) (keys : ByteArray) : Nat := Id.run do
   let mut m := 0
@@ -314,6 +346,7 @@ def main : IO Unit := do
   let marked ← heldRounds hw hot true 80000
   IO.println s!"accounts held across saves: {marked} of 10 still cached after 30 saves of 40 others, kept by each save; {if unmarked < 10 then "fewer" else "AS MANY"} unmarked"
   memory
+  inParts
   -- a save whose log cannot be written: it stops, rather than let go of what it held and read the cache's older account
   let stale ← Sys.fork
   if stale == 0 then
