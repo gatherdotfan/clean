@@ -11,7 +11,9 @@ is saved (slot 20); block 3 changes some just after the save of slot 20 began.
 
 1. The same: the two saves done at once (`World.save`, and the files as `checkpoint` writes them) and in slices of
    every size (1, 2, 3, 7 and 63 positions of what was held, and all at once): the same log, bank.bin, stake-keys.bin
-   and processed-SLOT.bin, byte for byte; what is held after; and the same accounts in the cache.
+   and processed-SLOT.bin, byte for byte; what is held after; and the same accounts in the cache. Also with a cache so
+   small that each save trims it (`AccountCache.Cache.trimPart`, a part at a time in slices): the same cache, entry
+   for entry, as the saves at once leave.
 2. What a block reads while the save goes on, in every state of it (after each slice): every account as it is,
    whether block 2 changed it just before the save began, block 3 just after, or neither; also where what was
    held is let go at the save's start (as it is once there are many), so that the saved accounts are found only in
@@ -125,15 +127,18 @@ def processedOf (slot : UInt64) : Array (Array UInt64) := #[#[slot, 1], #[slot, 
 
 def bankTail (slot : UInt64) : ByteArray := dataOf (slot + 99) 2120
 
-/-- A world over the snapshot in `dir/snap`, its log of changes in `dir/live`, a cache that checks what it takes. -/
-def world (dir : String) : IO World := do
+/-- A world over the snapshot in `dir/snap`, its log of changes in `dir/live`, a cache of `most` bytes that checks
+what it takes. -/
+def worldOf (dir : String) (most : UInt64) : IO World := do
   Sys.mkdir dir
   fillSnapshot s!"{dir}/snap"
   Sys.mkdir s!"{dir}/live"
   let shard ← Accounts.Shard.openRead s!"{dir}/snap" 0 7
   let log ← Accounts.Shard.create s!"{dir}/live" 0 7
-  let cache ← AccountCache.create 1073741824 true
+  let cache ← AccountCache.create most true
   return ⟨#[shard], #[log], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, cache, Held.empty 1⟩
+
+def world (dir : String) : IO World := worldOf dir 1073741824
 
 /-- Saves at once, as `checkpoint` does (`World.save`, then the files). -/
 def saveAtOnce (w : World) (dir : String) (slot : UInt64) : IO World := do
@@ -238,6 +243,24 @@ def identity : IO Unit := do
     let heldSame := heldDigest w.held == heldDigest ref.held && w.held.accounts.size == ref.held.accounts.size
     let cacheSame := cacheDigest w.cache == cacheDigest ref.cache
     IO.println s!"in slices of {if most == 0 then "all" else toString most}: {if differ == "" then "the same log, bank.bin, stake-keys.bin and processed-20.bin" else s!"DIFFERENT: {differ}"}; {if heldSame then "the same held" else s!"A DIFFERENT HELD ({heldDigest w.held})"}; {if cacheSame then "the same cache" else "A DIFFERENT CACHE"}; {if w.saving.accounts.size == 0 then "nothing left saving" else "SAVING LEFT"}; {← blocksLeft dir 11 20} block files left"
+  -- (with a cache so small that each save trims it: trimmed in slices, it lets go of what it does at once)
+  let small : UInt64 := 300000
+  let dirS := s!"{base}/small-at-once"
+  let w ← worldOf dirS small
+  let (w, m) ← block1 w model0
+  let w ← saveAtOnce w s!"{dirS}/live" 10
+  let (w, _) ← block2 w m
+  let refS ← saveAtOnce w s!"{dirS}/live" 20
+  let evicted ← refS.cache.counter AccountCache.cEvicted
+  for most in #[1, 7, 0] do
+    let dir := s!"{base}/small-slices-{most}"
+    let w ← worldOf dir small
+    let (w, m) ← block1 w model0
+    let w ← saveInSlices w s!"{dir}/live" 10 0 most
+    let (w, _) ← block2 w m
+    let w ← saveInSlices w s!"{dir}/live" 20 10 most
+    let sameCache := cacheDigest w.cache == cacheDigest refS.cache && w.cache.hand == refS.cache.hand && w.cache.marks == refS.cache.marks
+    IO.println s!"a cache of {small} bytes, in slices of {if most == 0 then "all" else toString most}: {if sameCache then "the same cache as at once" else "A DIFFERENT CACHE"}, {if evicted > 0 && w.cache.bytes <= small then "trimmed within its bound" else s!"NOT TRIMMED ({evicted} let go, {w.cache.bytes} bytes)"}"
 
 -- ---- 2. what blocks read while the save goes on
 

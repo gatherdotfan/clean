@@ -233,14 +233,22 @@ def Cache.drop (c : Cache) (at_ : Nat) : Cache := Id.run do
       (if bytes >= cost then bytes - cost else 0), most, hand, count - 1, stats, check⟩
   return ⟨parts0, accounts0, hashes0, marks0, free0, bytes, most, hand, count, stats, check⟩
 
-/-- Lets go of entries, by the clock, until the bytes are at most `most`. -/
-def Cache.trimTo (c0 : Cache) (most : UInt64) : IO Cache := do
+/-- `trimTo`'s work from its step `steps0` on (the hand's steps taken so far), until the bytes are at most `most` or the
+clock (`Sys.nowUs`) passes `stopAt` (looked at every 64 steps): the cache, the steps taken in all, and whether it is
+done. A save in slices (`RunReplay.Saving`) does it a part at a time; its parts let go of what `trimTo` would. -/
+def Cache.trimPart (c0 : Cache) (most : UInt64) (steps0 : UInt64) (stopAt : UInt64) : IO (Cache × UInt64 × Bool) := do
   let mut c := c0
   let mut evicted : UInt64 := 0
   -- (two rounds of the hand clear every mark, so this ends)
-  let mut steps : UInt64 := 0
+  let mut steps : UInt64 := steps0
+  let mut done := true
+  let mut n : UInt64 := 0
   let limit := 2 * c.marks.size.toUInt64 + 2
   while c.bytes > most && c.count != 0 && steps < limit do
+    if n % 64 == 63 && (← Sys.nowUs) >= stopAt then
+      done := false
+      break
+    n := n + 1
     steps := steps + 1
     let at_ := if c.hand < c.marks.size then c.hand else 0
     let next := (at_.toUInt64 + 1).toNat
@@ -255,7 +263,12 @@ def Cache.trimTo (c0 : Cache) (most : UInt64) : IO Cache := do
       c := { c with hand := next }
   if c.stats != 0 && evicted != 0 then
     Mem.store64 (c.stats + 8 * cEvicted) ((← Mem.load64 (c.stats + 8 * cEvicted)) + evicted)
-  return c
+  return (c, steps, done)
+
+/-- Lets go of entries, by the clock, until the bytes are at most `most`. -/
+def Cache.trimTo (c : Cache) (most : UInt64) : IO Cache := do
+  let (c2, _, _) ← c.trimPart most 0 0xFFFFFFFFFFFFFFFF
+  return c2
 
 /-- Lets go of entries, by the clock, until the bytes are within the bound. -/
 def Cache.trim (c : Cache) : IO Cache := c.trimTo c.most
@@ -385,14 +398,32 @@ def defaultMost : IO UInt64 := do
 /-- The memory available below which the cache lets go (`fitMemory`): a sixteenth of the machine's, at least 2 GiB. -/
 def floorOf (total : UInt64) : UInt64 := if total / 16 > 2 * gib then total / 16 else 2 * gib
 
+/-- With `available` bytes available and `floor` the least there should be: the bytes `c` is to come down to, if
+memory is short (as much as is missing let go), else none. -/
+def Cache.goalFor (c : Cache) (available floor : UInt64) : Option UInt64 :=
+  if c.most == 0 || available == 0 || available >= floor then none
+  else
+    let short := floor - available
+    some (if c.bytes > short then c.bytes - short else 0)
+
 /-- With `available` bytes available and `floor` the least there should be: `c`, having let go of as much as is
 missing (by the clock), if any is. The bound stays: the cache fills again as memory allows. -/
 def Cache.fitTo (c : Cache) (available floor : UInt64) : IO Cache := do
-  if c.most == 0 || available == 0 || available >= floor then
-    return c
-  let short := floor - available
-  c.bump cSqueezed 1
-  c.trimTo (if c.bytes > short then c.bytes - short else 0)
+  match c.goalFor available floor with
+  | none => return c
+  | some goal =>
+    c.bump cSqueezed 1
+    c.trimTo goal
+
+/-- `goalFor` with what /proc/meminfo says now (at a save), counted (`cSqueezed`) if memory is short: what a save
+in slices then trims to (`trimPart`), as `fitMemory` does at once. -/
+def Cache.memoryGoal (c : Cache) : IO (Option UInt64) := do
+  if c.most == 0 then
+    return none
+  let goal := c.goalFor (← memAvailable) (floorOf (← memTotal))
+  if goal.isSome then
+    c.bump cSqueezed 1
+  return goal
 
 /-- `fitTo` with what /proc/meminfo says now (at a save). -/
 def Cache.fitMemory (c : Cache) : IO Cache := do
