@@ -3019,6 +3019,66 @@ def Reads.line (r : Reads) (slot : UInt64) (us : Array UInt64) : String :=
   s!"machine code grew in {r.cold} transactions taking {msOf r.coldUs} ms (most {keyText r.grewKey}, {r.grew} bytes), " ++
   s!"the longest transaction {msOf r.longest} ms (#{r.longestTx}); every program forgotten {r.forgets} times (last by {keyText r.forgetKey}), {r.evicted} forgotten for the bound"
 
+/-- With `--timing`, what a block waited on, to tell one long transaction or one long chain of transactions apart
+from the workers themselves (`step`; its `timing` line, `Slowest.line`): the longest transaction (µs, which, the
+program of its first instruction that is not the compute budget's, its first signature), and the longest chain
+of transactions that wait one on another (`Parallel.plan`'s), by the time each took (µs, how many, the last).
+A transaction's time is a worker's, as its answer says (`Parallel.tookOf`), or here the time it ran. Only
+clocks are read: nothing is decided by them. -/
+structure Slowest where
+  us : UInt64
+  tx : Nat
+  program : ByteArray
+  signature : ByteArray
+  chainUs : UInt64
+  chainTxs : UInt64
+  chainLast : Nat
+
+def Slowest.none : Slowest := ⟨0, 0, ByteArray.empty, ByteArray.empty, 0, 0, 0⟩
+
+/-- The program of `tx`'s first instruction that is not the compute budget's (else of its first; empty if none). -/
+def programOf (tx : Tx.Transaction) : ByteArray := Id.run do
+  let keys := tx.message.keys
+  let mut first := ByteArray.empty
+  for i in tx.message.instructions do
+    let p := if h : i.program < keys.size then keys[i.program] else ByteArray.empty
+    if first.size == 0 then
+      first := p
+    if p != Sbpf.computeBudgetProgram then
+      return p
+  return first
+
+/-- `s` with transaction `t` (`tx`), which took `took` µs, noted. -/
+def Slowest.note (s : Slowest) (tx : Tx.Transaction) (t : Nat) (took : UInt64) : Slowest :=
+  if took > s.us || s.signature.size == 0 then
+    { s with us := took, tx := t, program := programOf tx,
+             signature := if h : 0 < tx.signatures.size then tx.signatures[0] else ByteArray.empty }
+  else s
+
+/-- The `timing` line: `s`, against the `ms` from the block's new bank to its last answer. -/
+def Slowest.line (s : Slowest) (slot : UInt64) (ms : UInt64) (chains : Bool) : String :=
+  let chain := if chains then
+      s!"; the longest chain of transactions that wait one on another took {msOf s.chainUs} ms ({s.chainTxs} transactions, the last #{s.chainLast})"
+    else ""
+  s!"timing: slot {slot}: the longest transaction {msOf s.us} ms (#{s.tx}, program {keyText s.program}, " ++
+  s!"signature {if s.signature.size == 0 then "-" else Base58.encode s.signature}){chain}; {ms} ms from the new bank to the last transaction"
+
+/-- The longest chain of transactions that wait one on another ending with transaction `t` (its µs and how many),
+from those of the transactions it waits for (`deps`) and its own `took`, set into `chainUs` and `chainTxs`. -/
+def chainThrough (chainUs : Array UInt64) (chainTxs : Array UInt64) (deps : Array Nat) (t : Nat) (took : UInt64) :
+    Array UInt64 × Array UInt64 × UInt64 × UInt64 := Id.run do
+  let mut before : UInt64 := 0
+  let mut beforeTxs : UInt64 := 0
+  for d in deps do
+    if h : d < chainUs.size ∧ d < chainTxs.size then
+      if chainUs[d] > before || (chainUs[d] == before && chainTxs[d] > beforeTxs) then
+        before := chainUs[d]
+        beforeTxs := chainTxs[d]
+  let mine := before + took
+  let us := if h : t < chainUs.size then chainUs.set t mine h else chainUs
+  let txs := if h : t < chainTxs.size then chainTxs.set t (beforeTxs + 1) h else chainTxs
+  return (us, txs, mine, beforeTxs + 1)
+
 /-- The major page faults of processes `pids` so far, in all (`Sys.majorFaultsOf`): the workers', read once an
 interval, as they do not say it themselves. -/
 def faultsOf (pids : Array UInt64) : IO UInt64 := do
@@ -4184,6 +4244,12 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut entryBytes : UInt64 := 0
   let streaming := o.choose && stream0.seed.size != 0
   let mut stream := stream0
+  -- (with --timing: the longest transaction, and with workers the longest chain of those that wait one on
+  -- another, by their times: `Slowest`)
+  let chains := o.timing && parallel
+  let mut slowest := Slowest.none
+  let mut chainUs : Array UInt64 := Array.replicate (if chains then n else 0) 0
+  let mut chainTxs : Array UInt64 := Array.replicate (if chains then n else 0) 0
   let mut candidates := block.transactions
   let mut upto := 0
   while upto < candidates.size || streaming do
@@ -4461,7 +4527,17 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       kept := kept.push t
     if receipt.charged || noop then
       cached := (cached.push pair.1).push pair.2
+    let ranBefore := Phase.at_ us Phase.run
     us ← Phase.lap us (if fromWorker then Phase.take else Phase.run)
+    if o.timing then
+      let took := if fromWorker then Parallel.tookOf answered else Phase.at_ us Phase.run - ranBefore
+      slowest := slowest.note tx t took
+      if chains then
+        let (cu, ct, mine, txs) := chainThrough chainUs chainTxs (if hd : t < deps.size then deps[t] else Array.emptyWithCapacity 0) t took
+        chainUs := cu
+        chainTxs := ct
+        if mine > slowest.chainUs then
+          slowest := { slowest with chainUs := mine, chainTxs := txs, chainLast := t }
     if fromWorker then
       reads := reads.answer answered t
       us := Phase.add (Phase.add us Phase.onWorkers 1) Phase.workerUs (Parallel.tookOf answered)
@@ -4650,6 +4726,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   if o.timing && parallel then
     let longest := Parallel.longestChain (if rank.size != 0 then rank else Parallel.chainLengths unlocks)
     IO.println s!"timing: slot {slot}: dispatch {o.dispatch}: the longest run of transactions that wait one on another is {longest} of {n}"
+  if o.timing then
+    IO.println (slowest.line slot ((← Sys.monoMs) - started) chains)
   us ← Phase.lap us Phase.drain
   -- (a block received over the limits is dead to Agave, and is not voted on)
   if over != "" then
