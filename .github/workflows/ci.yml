@@ -193,6 +193,8 @@ jobs:
         run: tests/step2_snapshot_store.sh
       - name: step2 uploads with put-only access and counts completed bytes
         run: tests/step2_upload.sh
+      - name: step2 passes REPLAY_FLAGS and SNAPSHOT_FLAGS to the executor and every snapshot load
+        run: tests/step2_flags.sh
       - name: saved profiles use the matching client binary to name self time
         run: tests/name_profile.sh
       - name: the checked-in compiler matches its source
