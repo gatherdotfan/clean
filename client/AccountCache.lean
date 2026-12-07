@@ -148,6 +148,9 @@ def cPut : UInt64 := 7
 def cEvicted : UInt64 := 8
 /-- since the start: saves at which the machine's memory was short and the cache let go to make room (`fitMemory`) -/
 def cSqueezed : UInt64 := 9
+/-- with `--store-hints`: blocks in a row whose hints found few accounts to ask for (`hintFew`); kept from block to
+block, as the three above -/
+def cHintQuiet : UInt64 := 10
 def counters : UInt64 := 16
 
 /-- The bytes an entry is counted as. -/
@@ -331,6 +334,11 @@ def Cache.put (c : Cache) (a : Sbpf.Account) (hash : ByteArray) : Cache := Id.ru
 def Cache.bump (c : Cache) (k v : UInt64) : IO Unit := do
   if c.stats != 0 then
     Mem.store64 (c.stats + 8 * k) ((← Mem.load64 (c.stats + 8 * k)) + v)
+
+/-- Sets counter `k` to `v`. -/
+def Cache.setCounter (c : Cache) (k v : UInt64) : IO Unit := do
+  if c.stats != 0 then
+    Mem.store64 (c.stats + 8 * k) v
 
 def Cache.counter (c : Cache) (k : UInt64) : IO UInt64 := do
   if c.stats == 0 then

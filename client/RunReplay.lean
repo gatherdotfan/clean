@@ -112,6 +112,10 @@ def usage : String :=
   "                 default: a third of the memory available at the start less 8, at most 64; at most half\n" ++
   "                 the machine's; smaller for a while at any save where little memory is left)\n" ++
   "  --account-cache-check  read every account the cache gives from the store too, and stop if they differ\n" ++
+  "  --store-hints  before each block runs, ask the kernel to start reading where the store keeps the accounts\n" ++
+  "                 the block names that are not held (index pages, then records), all at once, so that the\n" ++
+  "                 reads that follow, one at a time, find them in memory (the same is read either way); after\n" ++
+  "                 4 blocks in a row with fewer than 16 to ask for, every 16th block only, until one has more\n" ++
   "  --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),\n" ++
   "                 and a start reads them back into the account cache, many at once, before following (0: not)\n" ++
   "  --save-slices US  save the state a slice at a time, each about US microseconds at most, between blocks, rather\n" ++
@@ -382,6 +386,78 @@ def World.get (w : World) (key : ByteArray) : IO Sbpf.Account := do
   match w.recent key with
   | some a => return a
   | none => w.stored key
+
+/-- Asks the kernel to start reading, without waiting, where the store keeps the accounts at `keys` that are not
+held, in the account cache or being saved (`--store-hints`): first, for each, the page of the snapshot's index where
+its search starts (or, in a log, the start of its record), all of them; then, from those index entries, the start
+of each record in the snapshot. The reads that come after find them in memory, or wait only for what is left,
+where one after another would each wait for the disk. A hint alone: nothing is read into the world here, and what
+the store gives is the same. `seen` holds the first eight bytes of the keys asked for already (each once).
+Returns how many were asked for, and of them how many by the snapshot's index. -/
+def World.hint (w : World) (keys : Array ByteArray) (seen0 : Set64) : IO (UInt64 × UInt64 × Set64) := do
+  let mut seen := seen0
+  let mut later : Array ByteArray := Array.emptyWithCapacity keys.size
+  let mut asked : UInt64 := 0
+  for key in keys do
+    let word := Accounts.Shard.keyOf key 0
+    -- (the set is kept at most half full by the caller; one more than it was made for is not asked for)
+    if key.size != 32 || seen.contains word || 2 * (seen.count.toUInt64 + 1) > seen.slots.size.toUInt64 then
+      continue
+    seen := seen.insert word
+    if (w.recent key).isSome || w.cache.find key != AccountCache.notFound || w.saving.find key != Sbpf.notFound then
+      continue
+    asked := asked + 1
+    let mut inLog := false
+    for overlay in w.overlays do
+      if !inLog then
+        let loc ← overlay.guess key
+        if loc != Accounts.none_ then
+          overlay.adviseRecord loc
+          inLog := true
+    if !inLog then
+      let id := Accounts.shardOf key 0 w.shards.size
+      if h : id < w.shards.size then
+        w.shards[id].adviseIndex key
+        later := later.push key
+  -- (each touch of the index waits for its page, if it has not come yet; the pages were all asked for above)
+  for key in later do
+    let id := Accounts.shardOf key 0 w.shards.size
+    if h : id < w.shards.size then
+      let shard := w.shards[id]
+      let loc ← shard.guess key
+      if loc != Accounts.none_ then
+        shard.adviseRecord loc
+  return (asked, later.size.toUInt64, seen)
+
+/-- The keys whose reads a block may ask for first (`World.hint`): with workers, those planned for each
+transaction (its own and those its tables give); without, each transaction's own and its tables'. -/
+def hintKeys (txs : Array Tx.Transaction) (planned : Array (Array ByteArray)) : Array ByteArray := Id.run do
+  let mut keys : Array ByteArray := Array.emptyWithCapacity 1024
+  if planned.size != 0 then
+    for ks in planned do
+      for k in ks do
+        keys := keys.push k
+    return keys
+  for tx in txs do
+    for k in tx.message.keys do
+      keys := keys.push k
+    for l in tx.message.lookups do
+      keys := keys.push l.table
+  return keys
+
+/-- Fewer accounts than this asked for by a block's hints (`World.hint`) make it a quiet one: once `hintQuiet` blocks
+in a row have been, only every `hintEvery`th block asks (the store's pages the blocks read are in memory by then, and
+looking each key up costs more than the hints save); one that asks for more starts them all asking again. -/
+def hintFew : UInt64 := 16
+def hintQuiet : UInt64 := 4
+def hintEvery : UInt64 := 16
+
+/-- A set (`Set64`) with room for `n` keys at most half full: a power of two slots, at least 64. -/
+def setFor (n : Nat) : Set64 := Id.run do
+  let mut size : UInt64 := 64
+  while size < 2 * n.toUInt64 + 2 && size < 0x100000000 do
+    size := 2 * size
+  return Set64.create size.toNat
 
 def heldSlots : Nat := 2097152
 
@@ -2465,13 +2541,16 @@ structure Options where
   /-- where BLAKE3's own code was put to be run (`--blake3 native`: `Blake3.nativeEntry`), for the lattice hash;
   0: the Lean code -/
   blake3 : UInt64
+  /-- before each block runs, ask the kernel to start reading where the store keeps the accounts it names that are
+  not held, all at once (`World.hint`; `--store-hints`) -/
+  storeHints : Bool := false
 
 /-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
 time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
   ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
-    0, false, 0⟩
+    0, false, 0, false⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -4197,6 +4276,19 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let txWorkers := if parallel && pool.size >= 2 then pool.size - 1 else pool.size
   let hashing := parallel && pool.size >= 2
   let lastWriter := if hashing then writers else Array.emptyWithCapacity 0
+  -- (with --store-hints: the store asked to start reading what the block names and is not held, all at once)
+  -- (after quiet blocks, only now and then: `hintFew`)
+  if o.storeHints then
+    let quiet ← world.cache.counter AccountCache.cHintQuiet
+    if quiet < hintQuiet || quiet % hintEvery == 0 then
+      let hintFrom ← Sys.nowUs
+      let keys := hintKeys block.transactions planned
+      let (asked, indexed, _) ← world.hint keys (setFor keys.size)
+      world.cache.setCounter AccountCache.cHintQuiet (if asked < hintFew then quiet + 1 else 0)
+      if o.timing then
+        IO.println s!"timing: slot {slot}: store hints: {asked} accounts not held asked for ahead, {indexed} of them by the snapshot's index, in {(← Sys.nowUs) - hintFrom} us"
+    else
+      world.cache.setCounter AccountCache.cHintQuiet (quiet + 1)
   let mut aside := Aside.empty
   -- (where the time reading accounts went beyond the phases, for the `timing` line that splits it: `Reads`)
   let mut reads := Reads.none
@@ -5193,6 +5285,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   -- the account cache's bound in bytes (`AccountCache`; none given: `AccountCache.defaultMost`), and its check
   let mut cacheMost : UInt64 := 0xFFFFFFFFFFFFFFFF
   let mut cacheCheck := false
+  let mut storeHints := false
   -- with --live: how many addresses of accounts in use a clean stop writes down, for the next start to read back
   -- into the cache before it follows (`warm`; 0: neither)
   let mut warmMost : UInt64 := 2000000
@@ -5225,6 +5318,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--account-cache-check" then
       cacheCheck := true
+      i := i + 1
+    else if a == "--store-hints" then
+      storeHints := true
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
@@ -5359,7 +5455,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
     dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers, checkCodes := checkCodes,
-    blake3 := blake3 }
+    blake3 := blake3, storeHints := storeHints }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
