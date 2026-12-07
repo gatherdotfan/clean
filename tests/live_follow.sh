@@ -21,6 +21,10 @@
 #   4. offline, without --follow: 445 and 446 both differ (446 is built on the hash worked out for 445).
 #
 #   tests/live_follow.sh      (needs build/leanc and build/leansol, and python3)
+#
+# WORKERS and REPLAY_FLAGS (unset: none), as deploy/ec2/step2-follow.sh takes them, are added to each --live run,
+# to check a live run's settings against these blocks, e.g.
+#   WORKERS=7 REPLAY_FLAGS="--worker-spin-us 0 --blake3 native --store-hints" tests/live_follow.sh
 set -u
 cd "$(dirname "$0")/.."
 B=build/leansol
@@ -117,7 +121,7 @@ live() {
   mkdir $W/blocks-$name && cp $W/blocks/*.block $W/blocks-$name/
   listen $name
   timeout --preserve-status -s INT 20 $B replay --state $W/store-$name --blocks $W/blocks-$name --live --fetchers 0 --node 127.0.0.1:9 \
-    --votes $PORT "$@" > $W/$name.out 2>&1
+    --votes $PORT ${WORKERS:+--workers $WORKERS} ${REPLAY_FLAGS:-} "$@" > $W/$name.out 2>&1
   code=$?
   heard
 }

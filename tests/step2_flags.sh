@@ -1,0 +1,90 @@
+#!/bin/sh
+# REPLAY_FLAGS and SNAPSHOT_FLAGS reach the executor's and every snapshot load's command line, are recorded
+# in the run's directory, and when empty leave the command lines as they were.
+set -eu
+. "$(dirname "$0")/step2_fixture.sh"
+export STUB_LOG="$tmp/calls"
+real_sleep=$(command -v sleep)
+cat > "$tmp/bin/sleep" <<STUB
+#!/bin/sh
+# Skip the startup waits; end the incremental-copy watcher (60 s) at once; the watcher's own interval sleeps.
+case "\$1" in 20|180) exit 0 ;; 60) exit 1 ;; esac
+exec $real_sleep "\$@"
+STUB
+# setsid: the node is a process that lives a few seconds; the executor only says how it was started.
+cat > "$tmp/bin/setsid" <<STUB
+#!/bin/sh
+if [ "\$2" = replay ]; then shift; echo "REPLAY \$*" >> "\$STUB_LOG"; exit 0; fi
+echo "NODE" >> "\$STUB_LOG"
+exec $real_sleep 5
+STUB
+cat > "$tree/build/leansol" <<'STUB'
+#!/bin/sh
+set -eu
+case "$2" in
+  --find)
+    if [ "$3" = --base ]; then echo 'leansol snapshot --incremental-url http://fresh.invalid/incr'
+    else echo 'leansol snapshot --url http://full.invalid/snapshot-100-hash.tar.zst'; fi ;;
+  --url)
+    shift; echo "LOAD $*" >> "$STUB_LOG"
+    mkdir -p "$DATA/state"; echo '{"slot":100}' > "$DATA/state/state.json" ;;
+  --incremental-url|--incremental-file)
+    shift; echo "INCR $*" >> "$STUB_LOG"
+    # (the full snapshot's source and the fresh one fail, so that all three kinds of line are seen)
+    [ "$1" = --incremental-file ] || exit 1
+    echo '{"slot":150}' > "$DATA/state/state.json" ;;
+  *) exit 99 ;;
+esac
+STUB
+chmod +x "$tmp/bin/sleep" "$tmp/bin/setsid" "$tree/build/leansol"
+export ARCHIVE=0 EVERY=1
+
+# ---- snapshot: the flags end each load's line (the full one and the three incremental ones), or nothing does
+for flags in '--zstd libzstd --decoders 16' ''; do
+  rm -rf "$DATA/state" "$DATA/step2"
+  mkdir -p "$DATA/step2/incremental"
+  touch "$DATA/step2/incremental/incremental-snapshot-100-120-hash.tar.zst"
+  : > "$STUB_LOG"
+  SNAPSHOT_FLAGS="$flags" "$step2" snapshot > "$tmp/out" 2>&1 || { echo "snapshot failed with '$flags'"; cat "$tmp/out"; exit 1; }
+  grep -F 'done; the store is at slot 150' "$tmp/out" >/dev/null
+  [ "$(cat "$DATA/step2/snapshot-flags")" = "$flags" ] || { echo "snapshot-flags is not '$flags'"; exit 1; }
+  want_load="LOAD http://full.invalid/snapshot-100-hash.tar.zst --accounts $DATA/state --workers 16 --nodes 127.0.0.1:9184${flags:+ $flags}"
+  [ "$(grep '^LOAD ' "$STUB_LOG")" = "$want_load" ] || { echo "full load: $(grep '^LOAD ' "$STUB_LOG")"; exit 1; }
+  [ "$(grep -c '^INCR ' "$STUB_LOG")" = 3 ] || { echo "not three incremental loads"; cat "$STUB_LOG"; exit 1; }
+  grep '^INCR ' "$STUB_LOG" | while IFS= read -r line; do
+    case "$line" in
+      *"--nodes 127.0.0.1:9184${flags:+ $flags}") ;;
+      *) echo "incremental load: $line"; exit 1 ;;
+    esac
+  done
+  if [ -n "$flags" ]; then grep -F "with $flags" "$DATA/step2/watch.log" >/dev/null; fi
+done
+
+# ---- run: the flags end the executor's line, after the script's own, and are recorded
+for flags in '--worker-spin-us 0 --blake3 native --store-hints' ''; do
+  rm -rf "$DATA/step2"
+  mkdir -p "$DATA/step2"
+  : > "$STUB_LOG"
+  rc=0; WORKERS=7 REPLAY_FLAGS="$flags" "$step2" run > "$tmp/out" 2>&1 || rc=$?
+  # (the stub executor exits at once, so the watcher stops at its first sample)
+  [ "$rc" = 2 ] || { echo "run returned $rc with '$flags'"; cat "$tmp/out"; exit 1; }
+  want="REPLAY replay --state $DATA/state --blocks $DATA/spool --live --node 127.0.0.1:9184 --workers 7 --timing${flags:+ $flags}"
+  [ "$(grep '^REPLAY ' "$STUB_LOG")" = "$want" ] || { echo "executor: $(grep '^REPLAY ' "$STUB_LOG")"; exit 1; }
+  [ "$(cat "$DATA/step2/replay-flags")" = "$flags" ] || { echo "replay-flags is not '$flags'"; exit 1; }
+  [ "$(cat "$DATA/step2/workers")" = 7 ]
+  if [ -n "$flags" ]; then grep -F "executor with 7 workers, TIMING=1, $flags" "$DATA/step2/watch.log" >/dev/null; fi
+done
+
+# ---- what the script gives itself is refused, before anything starts
+for bad in 'REPLAY_FLAGS=--workers 3' 'REPLAY_FLAGS=--blake3 native --state /elsewhere' 'SNAPSHOT_FLAGS=--accounts /elsewhere'; do
+  rm -rf "$DATA/step2" "$DATA/state"
+  mkdir -p "$DATA/step2" "$DATA/state"
+  echo '{"slot":100}' > "$DATA/state/state.json"
+  : > "$STUB_LOG"
+  cmd=run
+  case "$bad" in SNAPSHOT*) cmd=snapshot; rm -rf "$DATA/state" ;; esac
+  if env "$bad" "$step2" $cmd > "$tmp/out" 2>&1; then echo "$cmd accepted $bad"; exit 1; fi
+  grep -F 'may not give' "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
+  [ ! -s "$STUB_LOG" ] || { echo "$cmd started something with $bad"; cat "$STUB_LOG"; exit 1; }
+done
+echo 'shell checks passed'

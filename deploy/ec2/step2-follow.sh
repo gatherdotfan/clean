@@ -33,7 +33,13 @@
 # $DATA/step2/blocks: the executor moves there each block a save passes (`replay --keep-blocks`), rather
 # than delete it, and the blocks still in the spool are hard-linked there each sample and before an upload,
 # which checks that every block executed is there (deploy/ec2/blocks-check.py); 0: not),
-# INCR_COPY_EVERY (600: during the full load, seconds between copies kept of the newest incremental on it).
+# INCR_COPY_EVERY (600: during the full load, seconds between copies kept of the newest incremental on it),
+# REPLAY_FLAGS (empty: more of the executor's flags, appended to its command line, e.g. "--worker-spin-us 0
+# --blake3 native --store-hints"; not those this script sets itself: WORKERS, FETCHERS, TIMING and ARCHIVE are
+# for those), SNAPSHOT_FLAGS (empty: more flags for every snapshot load, the full one and each incremental,
+# e.g. "--zstd libzstd --decoders 16"; a --workers there replaces the full load's 16, and an incremental takes
+# the store's shards whatever it says). Each is split at spaces; both are said in watch.log and written to
+# $DATA/step2/replay-flags and snapshot-flags, so that the run's record shows what it ran with.
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
 # start while another is alive. A watcher stops only the node and executor it found running when it
@@ -69,6 +75,10 @@ MAX_HOURS=${MAX_HOURS:-12}
 DISK_MAX_PCT=${DISK_MAX_PCT:-90}
 EVERY=${EVERY:-60}
 INCR_COPY_EVERY=${INCR_COPY_EVERY:-600}
+REPLAY_FLAGS=${REPLAY_FLAGS:-}
+SNAPSHOT_FLAGS=${SNAPSHOT_FLAGS:-}
+read -r -a replay_flags <<< "$REPLAY_FLAGS"
+read -r -a snapshot_flags <<< "$SNAPSHOT_FLAGS"
 METRICS=127.0.0.1:9184
 RUN="$DATA/step2"
 STATE="$DATA/state"
@@ -264,6 +274,26 @@ cmd_stop() {
   if alive node || alive replay; then stop_all; fi
 }
 
+# REPLAY_FLAGS and SNAPSHOT_FLAGS may not give what the script itself gives (`replay` takes the last of a
+# flag given twice: --workers there would leave $RUN/workers wrong, and --state would load another store).
+flags_ok() {
+  local f
+  for f in ${replay_flags[@]+"${replay_flags[@]}"}; do
+    case "$f" in
+      --state|--blocks|--live|--node|--workers|--fetchers|--timing|--keep-blocks|--identity|--votes|--transactions|--shadow)
+        echo "step2: REPLAY_FLAGS may not give $f: the script gives it (WORKERS, FETCHERS, TIMING, ARCHIVE), or it is not for a receive-only run"
+        return 1 ;;
+    esac
+  done
+  for f in ${snapshot_flags[@]+"${snapshot_flags[@]}"}; do
+    case "$f" in
+      --file|--from|--url|--incremental-file|--incremental-url|--accounts|--nodes|--find|--base|--private|--expect|--peek|--replace)
+        echo "step2: SNAPSHOT_FLAGS may not give $f: the script gives where the snapshot comes from and goes"
+        return 1 ;;
+    esac
+  done
+}
+
 snapshot_slot() {
   python3 - "$STATE/state.json" <<'PY'
 import json
@@ -286,6 +316,8 @@ cmd_snapshot() {
     exit 1
   fi
   if alive node; then echo "step2: a node is running; stop it first"; exit 1; fi
+  flags_ok || exit 1
+  printf '%s\n' "$SNAPSHOT_FLAGS" > "$RUN/snapshot-flags"
   say "snapshot: a gossip-only node, to learn who serves snapshots (3 minutes), and to watch for incremental ones"
   start_node --duration 14400
   sleep 180
@@ -297,11 +329,12 @@ cmd_snapshot() {
     exit 1
   fi
   base=$(basename "$url" | cut -d- -f2)
-  say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)"
+  say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)${SNAPSHOT_FLAGS:+, with $SNAPSHOT_FLAGS}"
   # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
   watch_incremental "$base" &
   local watcher=$!
-  "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" 2>&1 | tee "$RUN/snapshot-load.txt"
+  "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} 2>&1 \
+    | tee "$RUN/snapshot-load.txt"
   rc=${PIPESTATUS[0]}
   # (its curl too, if a copy is under way)
   pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
@@ -353,14 +386,14 @@ incremental() {  # incremental BASE: applies the newest incremental on BASE that
   source=$(printf '%s' "$url" | sed -E 's|^http://([^/]+).*|\1|')
   # 1. the newest, from the validator the full snapshot came from (if it has made no newer full snapshot)
   say "snapshot: the newest incremental snapshot on slot $base, from $source"
-  "$BIN" snapshot --incremental-url "http://$source" --accounts "$STATE" --nodes "$METRICS" 2>&1 \
+  "$BIN" snapshot --incremental-url "http://$source" --accounts "$STATE" --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} 2>&1 \
     | tee "$RUN/snapshot-incremental.txt"
   case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
   # 2. from any validator gossip says serves one on it
   "$BIN" snapshot --find --base "$base" --nodes "$METRICS" | tee "$RUN/snapshot-find-incremental.txt"
   while IFS= read -r iurl; do
     say "snapshot: trying $iurl"
-    "$BIN" snapshot --incremental-url "$iurl" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
+    "$BIN" snapshot --incremental-url "$iurl" --accounts "$STATE" --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} < /dev/null 2>&1 \
       | tee -a "$RUN/snapshot-incremental.txt"
     case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
   done < <(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4}' "$RUN/snapshot-find-incremental.txt")
@@ -368,7 +401,7 @@ incremental() {  # incremental BASE: applies the newest incremental on BASE that
   # incremental-snapshot-BASE-SLOT-HASH.tar.zst)
   while IFS= read -r f; do
     say "snapshot: applying the copy $f"
-    "$BIN" snapshot --incremental-file "$f" --accounts "$STATE" --nodes "$METRICS" < /dev/null 2>&1 \
+    "$BIN" snapshot --incremental-file "$f" --accounts "$STATE" --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} < /dev/null 2>&1 \
       | tee -a "$RUN/snapshot-incremental.txt"
     case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
   done < <(for f in "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst; do
@@ -382,11 +415,13 @@ cmd_run() {
   if watcher_alive; then echo "step2: a watcher is still running (pid $(cat "$RUN/watch.pid")): '$0 stop' first"; exit 1; fi
   snapshot_slot >/dev/null || { echo "step2: no state: run '$0 snapshot' first"; exit 1; }
   if alive node || alive replay; then echo "step2: already running ($0 status, $0 stop)"; exit 1; fi
+  flags_ok || exit 1
   rm -f "$RUN/metrics.prom"  # counters belong to the node about to start
   txbytes > "$RUN/tx0"
   date +%s > "$RUN/t0"
   echo "$WORKERS" > "$RUN/workers"
-  say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}"
+  printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags"
+  say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}${REPLAY_FLAGS:+, $REPLAY_FLAGS}"
   start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL"
   sleep 20
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
@@ -397,6 +432,7 @@ cmd_run() {
   # samples, as 9,786 slots of run 4's were, in 89 runs, each ending at a save)
   if [ "$ARCHIVE" = 1 ]; then mkdir -p "$BLOCKS_KEPT"; keep="--keep-blocks $BLOCKS_KEPT"; fi
   setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} $timing $keep \
+    ${replay_flags[@]+"${replay_flags[@]}"} \
     >> "$RUN/replay.log" 2>&1 < /dev/null &
   echo $! > "$RUN/replay.pid"
   cmd_watch
