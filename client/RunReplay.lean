@@ -121,6 +121,8 @@ def usage : String :=
   "                 than all at once (default 0: at once). The same is saved, at the same slots\n" ++
   "  --save-every N save the state every N blocks made final (with --live, as well as when it is due; without, to\n" ++
   "                 STATE/replay, deleting no block files). For benchmarks and tests of saving\n" ++
+  "  --keep-blocks DIR  with --live: move the file of each block a save passes into DIR (made if it is not there; on\n" ++
+  "                 the file system of --blocks), rather than delete it: every block the run executed, kept\n" ++
   "  --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted\n" ++
   "                 before a slot-time feature shortened them (default 400 ms, mainnet's, as any genesis\n" ++
   "                 made with the defaults); give it on every run for a cluster whose genesis differs\n"
@@ -275,6 +277,12 @@ structure World where
   /-- while a save goes on in slices (`Saving`), what was held when it began: the store's from then on, so asked
   before the cache and the store, which may not have those accounts yet (`World.stored`; empty otherwise) -/
   saving : Held
+
+/-- A world over the store `shards` and the logs `overlays`, holding `held`: no blocks below, nothing changed yet,
+no account cache, no save going on. What a world is made from elsewhere (the benchmarks in deploy/ec2/bench too), so
+that a field added to `World` is added here and nowhere else. -/
+def World.over (shards overlays : Array Accounts.Shard) (held : Held) : World :=
+  ⟨shards, overlays, held, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩
 
 def absent (key : ByteArray) : Sbpf.Account := ⟨key, Sbpf.systemProgram, 0, ByteArray.empty, false⟩
 
@@ -589,7 +597,7 @@ def World.save (w : World) (slot : UInt64) : IO World := do
     -- (the cache, which holds what the store holds, takes what the store now has of the accounts held; and is
     -- turned off, were the save not to stop above, rather than hold what the store may not)
     let cache ← if overlay.failed then pure AccountCache.off else if !cache0.on then pure cache0 else
-      remember ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩ cache0 held
+      remember (World.over shards overlays (Held.empty 1024)) cache0 held
     -- (what was held stays held, now as the log has it, while there is room)
     return ⟨shards, overlays, held.afterSave, below, top, keys, cache, saving⟩
 
@@ -676,7 +684,7 @@ def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64
     waitFor pid
   let read ← Sys.monoMs
   let ⟨shards, overlays, held, below, top, stakes, cache0, saving⟩ := w
-  let store : World := ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩
+  let store := World.over shards overlays (Held.empty 1024)
   let mut got : Array Sbpf.Account := Array.emptyWithCapacity 65536
   let mut bytes := cache0.bytes
   let mut unread : UInt64 := 0
@@ -2178,13 +2186,24 @@ def leaderEpochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
   else if m.slotsPerEpoch == 0 then m.firstNormalEpoch
   else m.firstNormalEpoch + (slot - m.firstNormalSlot + m.leaderScheduleOffset) / m.slotsPerEpoch
 
+/-- What becomes of the file of the block of `slot` once a save has passed it (`--keep-blocks`): moved into `keep` if
+that is not "" (where it stays for what keeps the run's blocks: a move, so that nothing is lost between the save and
+a copy), else deleted. One that cannot be moved (none there, or `keep` on another file system) stays where it is. A
+part not yet put together goes. -/
+def dropBlock (blocksDir keep : String) (slot : UInt64) : IO Unit := do
+  if keep != "" then
+    let _ ← Sys.rename s!"{blocksDir}/{slot}.block" s!"{keep}/{slot}.block"
+  else
+    Sys.unlink s!"{blocksDir}/{slot}.block"
+  Sys.unlink s!"{blocksDir}/{slot}.part"
+
 /-- Saves the state as of the final chain `c` for a later run to go on from: the changed accounts to the
 log, then `bank.bin` beside it (a tag, the slot, the length of the log, the bank hash, the blockhash, the
 lattice hash, the supply, the block height, the lamports a signature and the signatures, the recent blockhashes), which is what makes the log's new end
 count; before it `stake-keys.bin`, the stake accounts met since the snapshot. (An epoch's turn leaves two
 more files there: the stakes it worked out, and the rewards being paid.) The blocks executed since `from_`
-are no longer needed (in `blocksDir`; "" for none to delete). This survives the process being killed at any moment. -/
-def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain) : IO World := do
+are no longer needed (in `blocksDir`; "" for none to delete): they go (`dropBlock`: to `keep`, if that is not ""). This survives the process being killed at any moment. -/
+def checkpoint (w : World) (dir blocksDir keep : String) (from_ : UInt64) (c : Chain) : IO World := do
   let saved ← w.save c.slot
   if h : saved.overlays.size = 0 then
     fail s!"cannot save the state in {dir}"
@@ -2209,8 +2228,7 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
       Sys.unlink s!"{dir}/processed-{from_}.bin"
   let mut s := from_ + 1
   while blocksDir != "" && s <= c.slot do
-    Sys.unlink s!"{blocksDir}/{s}.block"
-    Sys.unlink s!"{blocksDir}/{s}.part"
+    dropBlock blocksDir keep s
     s := s + 1
   return saved
 
@@ -2244,6 +2262,8 @@ structure Saving where
   dir : String
   /-- where the blocks executed since the state saved before (of slot `from_`) are, to be deleted ("" for none) -/
   blocksDir : String
+  /-- where those block files go instead (`--keep-blocks`, `dropBlock`; "": deleted) -/
+  keepDir : String
   from_ : UInt64
   /-- stake-keys.bin, the status cache, and bank.bin but for the log's length (`bankHead`, the length, `bankTail`) -/
   stakeKeys : ByteArray
@@ -2290,22 +2310,22 @@ structure Saving where
 files given), or none if there is no log to save to. Returns the save and the world as it goes on, with what was held
 in `saving`: holding what `World.save` leaves, the same accounts (`stays`: copied first, held as they were meanwhile)
 or none. -/
-def Saving.beginWith (w : World) (stays : Bool) (slot : UInt64) (files : Bool) (dir blocksDir : String) (from_ : UInt64)
+def Saving.beginWith (w : World) (stays : Bool) (slot : UInt64) (files : Bool) (dir blocksDir keep : String) (from_ : UInt64)
     (stakeKeys : ByteArray) (processed : Array (Array UInt64)) (bankHead bankTail : ByteArray) : IO (Option (Saving × World)) := do
   if w.overlays.size == 0 then
     return none
   let held := w.held
   let copy : Held := ⟨Array.emptyWithCapacity held.slots.size, Array.emptyWithCapacity held.accounts.size, held.bytes,
     Array.emptyWithCapacity held.hashes.size, Array.emptyWithCapacity 0, ByteArray.empty, 0, none⟩
-  let s : Saving := ⟨slot, held, files, dir, blocksDir, from_, stakeKeys, processed, bankHead, bankTail, 0, 0, ByteArray.empty,
+  let s : Saving := ⟨slot, held, files, dir, blocksDir, keep, from_, stakeKeys, processed, bankHead, bankTail, 0, 0, ByteArray.empty,
     stays, (if stays then copy else Held.empty 1), 0, 0, from_ + 1, w.logged, w.logged, 0, ← Sys.nowUs, 0, 0, 0,
     held.accounts.size, 0, 0, 0⟩
   return some (s, if stays then { w with saving := held } else { w with held := Held.empty heldSlots, saving := held })
 
 /-- `Saving.beginWith`, holding then what `World.save` leaves. -/
-def Saving.begin (w : World) (slot : UInt64) (files : Bool) (dir blocksDir : String) (from_ : UInt64)
+def Saving.begin (w : World) (slot : UInt64) (files : Bool) (dir blocksDir keep : String) (from_ : UInt64)
     (stakeKeys : ByteArray) (processed : Array (Array UInt64)) (bankHead bankTail : ByteArray) : IO (Option (Saving × World)) :=
-  Saving.beginWith w w.held.staysAfterSave slot files dir blocksDir from_ stakeKeys processed bankHead bankTail
+  Saving.beginWith w w.held.staysAfterSave slot files dir blocksDir keep from_ stakeKeys processed bankHead bankTail
 
 /-- The copy of what is held (`Saving.copying`), made further until it is done or the clock (`Sys.nowUs`) passes `stopAt`
 (at most `most` entries a part); once done, it is what is held: the same accounts, as `Held.afterSave` leaves them. -/
@@ -2332,8 +2352,8 @@ def Saving.beforeSettle (s : Saving) (w : World) : IO (Saving × World) :=
   if s.copying then s.copyWork w 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF else pure (s, w)
 
 /-- `Saving.begin` for `checkpoint`'s save of the final chain `c`. -/
-def Saving.ofChain (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain) : IO (Option (Saving × World)) :=
-  Saving.begin w c.slot true dir blocksDir from_ w.stakeKeys c.processed (Resume.bankMagic ++ u64 c.slot)
+def Saving.ofChain (w : World) (dir blocksDir keep : String) (from_ : UInt64) (c : Chain) : IO (Option (Saving × World)) :=
+  Saving.begin w c.slot true dir blocksDir keep from_ w.stakeKeys c.processed (Resume.bankMagic ++ u64 c.slot)
     (c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ u64 c.lamportsPerSignature ++ u64 c.signatures ++ c.recent)
 
 /-- The world `w` with its first log `log`. -/
@@ -2441,8 +2461,7 @@ def Saving.work (s0 : Saving) (w0 : World) (stopAt : UInt64) (most : Nat) : IO (
       if !w.cache.on then
         s := { s with step := 6 }
       else if s.at_ < s.held.accounts.size then
-        let store : World := ⟨w.shards, w.overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty,
-          AccountCache.off, Held.empty 1⟩
+        let store := World.over w.shards w.overlays (Held.empty 1024)
         let ⟨shards, overlays, held, below, top, keys, cache0, saving⟩ := w
         let (cache, put, k) ← rememberPart store cache0 s.held s.at_ most stopAt
         let puts := s.puts + put
@@ -2466,8 +2485,7 @@ def Saving.work (s0 : Saving) (w0 : World) (stopAt : UInt64) (most : Nat) : IO (
     else if s.step == 6 then
       let mut slot := s.next
       while s.files && s.blocksDir != "" && slot <= s.slot do
-        Sys.unlink s!"{s.blocksDir}/{slot}.block"
-        Sys.unlink s!"{s.blocksDir}/{slot}.part"
+        dropBlock s.blocksDir s.keepDir slot
         slot := slot + 1
         if slot - s.next >= most.toUInt64 || (slot % 32 == 0 && (← Sys.nowUs) >= stopAt) then
           break
@@ -2576,6 +2594,13 @@ structure Options where
   blake3 : UInt64
   /-- the pipes to the readers (`--readers`, `feedReaders`; none: the store is read here alone) -/
   readers : Array UInt64
+
+/-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
+time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
+deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
+def Options.plain : Options :=
+  ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
+    0, false, 0, Array.emptyWithCapacity 0⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -5272,6 +5297,8 @@ structure ReplayOptions where
   saveSlices : UInt64
   /-- `--save-every`: a save every this many blocks made final (0: as `World.full` and, with --live, the clock say) -/
   saveEvery : UInt64
+  /-- `--keep-blocks`: where a block's file goes once a save has passed it, rather than deleted ("": deleted) -/
+  keepBlocks : String
   /-- `--readers`: how many processes read the next transactions' accounts ahead (`startReaders`; 0: none) -/
   readerCount : Nat
 
@@ -5320,6 +5347,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut warmMost : UInt64 := 2000000
   let mut saveSlices : UInt64 := 0
   let mut saveEvery : UInt64 := 0
+  let mut keepBlocks := ""
   let mut readerCount := 0
   let mut i := 2
   while i < args.size do
@@ -5451,6 +5479,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
         | none =>
           fail s!"--save-every takes a number of blocks, not {v}"
           return none
+      else if a == "--keep-blocks" then
+        keepBlocks := v
       else if a == "--readers" then
         match RunProgram.number v with
         | some n =>
@@ -5497,6 +5527,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
+    keepBlocks := keepBlocks,
     readerCount := readerCount }
   return some replay
 
@@ -5508,6 +5539,9 @@ def run (opts : ReplayOptions) : IO Unit := do
   let timing := opts.block.timing
   let stateDir := opts.stateDir
   let blocksDir := opts.blocksDir
+  -- (where the blocks a save passes go, `--keep-blocks`: there before the first save)
+  if opts.keepBlocks != "" then
+    Sys.mkdir opts.keepBlocks
   let mut count := opts.count
   let resume := opts.resume
   let node := opts.node
@@ -6371,19 +6405,19 @@ def run (opts : ReplayOptions) : IO Unit := do
       if checkpointDue then
         let held := world.held.accounts.size
         if opts.saveSlices != 0 then
-          match ← Saving.ofChain world dir blocksOf savedSlot final with
+          match ← Saving.ofChain world dir blocksOf opts.keepBlocks savedSlot final with
           | some (sv, w2) =>
             world := w2
             saving := some sv
           | none => fail s!"cannot save the state in {dir}"
         else
-          world ← checkpoint world dir blocksOf savedSlot final
+          world ← checkpoint world dir blocksOf opts.keepBlocks savedSlot final
           savedSlot := final.slot
           IO.println s!"state        saved at slot {final.slot}: {held} accounts were held, the log is {Fmt.thousands world.logged} bytes · {(← Sys.monoMs) - now} ms"
         savedAt := now
       else if world.full then
         if opts.saveSlices != 0 then
-          match ← Saving.begin world final.slot false dir "" savedSlot ByteArray.empty (Array.emptyWithCapacity 0) ByteArray.empty ByteArray.empty with
+          match ← Saving.begin world final.slot false dir "" "" savedSlot ByteArray.empty (Array.emptyWithCapacity 0) ByteArray.empty ByteArray.empty with
           | some (sv, w2) =>
             world := w2
             saving := some sv
@@ -6524,7 +6558,7 @@ def run (opts : ReplayOptions) : IO Unit := do
     if workers.size != 0 then
       IO.println (Phase.workersLine phases)
   if live then
-    let saved ← checkpoint world dir blocksDir savedSlot final
+    let saved ← checkpoint world dir blocksDir opts.keepBlocks savedSlot final
     -- (and the accounts in use, for the next start: `warm`)
     if warmMost != 0 && saved.cache.on then
       let hot := hotKeys saved warmMost

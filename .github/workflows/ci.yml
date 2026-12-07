@@ -21,6 +21,10 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
+      - name: a live run's kept blocks are checked against those it executed
+        run: tests/blocks_check.sh
+      - name: every benchmark in deploy/ec2/bench compiles (none is run)
+        run: tests/bench_compile.sh
       - name: compare transaction and vote-state parsers on the native fixture suite
         run: |
           work=$(mktemp -d)

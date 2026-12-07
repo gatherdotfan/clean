@@ -153,7 +153,7 @@ def saveAtOnce (w : World) (dir : String) (slot : UInt64) : IO World := do
 /-- Begins a save in slices of `w` as of `slot` (after the save of `from_`); with `letGo`, what is held is let go, as
 it is when there is much. -/
 def begin (w : World) (dir : String) (slot from_ : UInt64) (letGo : Bool) : IO (Option (Saving × World)) :=
-  Saving.beginWith w (!letGo && w.held.staysAfterSave) slot true dir s!"{dir}/blocks" from_ w.stakeKeys (processedOf slot)
+  Saving.beginWith w (!letGo && w.held.staysAfterSave) slot true dir s!"{dir}/blocks" "" from_ w.stakeKeys (processedOf slot)
     (Resume.bankMagic ++ u64 slot) (bankTail slot)
 
 /-- Does a save in slices of `most` positions (0: all at once). -/

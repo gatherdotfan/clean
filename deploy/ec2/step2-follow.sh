@@ -30,7 +30,9 @@
 # TIMING (1: the executor's --timing, two lines a block on where its time went, among them whether the
 # footer was worked out while the transactions ran; 0: without them), EGRESS_CAP_GB (50), MAX_HOURS (12),
 # DISK_MAX_PCT (90), EVERY (60 seconds between samples), ARCHIVE (1: every block of the run kept in
-# $DATA/step2/blocks, as hard links made each sample, though the executor prunes the spool; 0: not),
+# $DATA/step2/blocks: the executor moves there each block a save passes (`replay --keep-blocks`), rather
+# than delete it, and the blocks still in the spool are hard-linked there each sample and before an upload,
+# which checks that every block executed is there (deploy/ec2/blocks-check.py); 0: not),
 # INCR_COPY_EVERY (600: during the full load, seconds between copies kept of the newest incremental on it).
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
@@ -71,7 +73,7 @@ METRICS=127.0.0.1:9184
 RUN="$DATA/step2"
 STATE="$DATA/state"
 SPOOL="$DATA/spool"
-BLOCKS_KEPT="$RUN/blocks"  # (with ARCHIVE=1: every block of the run, kept, see keep_blocks)
+BLOCKS_KEPT="$RUN/blocks"  # (with ARCHIVE=1: every block of the run, kept: `replay --keep-blocks`, keep_blocks)
 IDENTITY="$DATA/identity.key"
 mkdir -p "$RUN"
 
@@ -389,9 +391,12 @@ cmd_run() {
   sleep 20
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
   # No --identity (it would lead blocks), no --votes, no --transactions.
-  local timing=""
+  local timing="" keep=""
   [ "$TIMING" = 1 ] && timing=--timing
-  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} $timing \
+  # (with ARCHIVE=1, a block a save passes is moved to $BLOCKS_KEPT, not deleted: none is lost between two
+  # samples, as 9,786 slots of run 4's were, in 89 runs, each ending at a save)
+  if [ "$ARCHIVE" = 1 ]; then mkdir -p "$BLOCKS_KEPT"; keep="--keep-blocks $BLOCKS_KEPT"; fi
+  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} $timing $keep \
     >> "$RUN/replay.log" 2>&1 < /dev/null &
   echo $! > "$RUN/replay.pid"
   cmd_watch
@@ -439,9 +444,10 @@ on_signal() {
   exit 0
 }
 
-keep_blocks() {  # with ARCHIVE=1: a hard link in $BLOCKS_KEPT to each block saved in the spool so far
-  # (the executor removes the blocks below each state it saves; a link made here keeps the file, at no cost
-  # in copying, as the spool and $RUN share the data disk. Links already there are left as they are.)
+keep_blocks() {  # with ARCHIVE=1: a hard link in $BLOCKS_KEPT to each block in the spool now
+  # (the executor moves the blocks below each state it saves to $BLOCKS_KEPT, `--keep-blocks`; these are the
+  # ones above it, not yet final: a link keeps the file, at no cost in copying, as the spool and $RUN share the
+  # data disk. Links already there are left as they are.)
   [ "$ARCHIVE" = 1 ] || return 0
   mkdir -p "$BLOCKS_KEPT"
   find "$SPOOL" -maxdepth 1 -name '*.block' -exec cp -aln -t "$BLOCKS_KEPT" {} + 2>/dev/null
@@ -681,6 +687,17 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
   # (after the run only: what goes to S3 leaves by the network interface, which the egress cap counts)
   if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (an upload now would count against the egress cap)"; exit 1; fi
   command -v aws >/dev/null || { echo "step2: the AWS CLI is not installed (sudo snap install aws-cli --classic)"; exit 1; }
+  # (the blocks still in the spool kept too; then whether every block the executor executed is kept: the
+  # upload goes on either way, and fails at the end if one is missing)
+  # (exit 2, a log with no blocks executed, is said and is no failure)
+  local blocks_rc=0
+  if [ "$ARCHIVE" = 1 ] && [ -f "$RUN/replay.log" ]; then
+    keep_blocks
+    mkdir -p "$BLOCKS_KEPT"
+    python3 -I "$REPO/deploy/ec2/blocks-check.py" --log "$RUN/replay.log" --dir "$BLOCKS_KEPT" > "$RUN/blocks-check.txt" 2>&1 || blocks_rc=$?
+    say "upload: $(tail -n 1 "$RUN/blocks-check.txt")"
+    [ "$blocks_rc" = 1 ] || blocks_rc=0
+  fi
   say "upload: $RUN (logs, samples, profiles, blocks) to $dest/step2"
   upload_path "$RUN" "$dest/step2" --recursive --exclude upload.log || rc=1
   for d in "$DATA"/state-*; do
@@ -700,6 +717,7 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
   upload_path "$RUN/upload.log" "$dest/step2/upload.log" || rc=1
   if [ "$rc" = 0 ]; then say "upload: done in $((SECONDS - t)) s, $sent bytes sent"
   else say "upload: FAILED in part after $((SECONDS - t)) s, $sent bytes sent (see $RUN/upload.log)"; exit 1; fi
+  if [ "$blocks_rc" != 0 ]; then say "upload: blocks executed are MISSING from $BLOCKS_KEPT (see $RUN/blocks-check.txt)"; exit 1; fi
 }
 
 case "${1:-}" in

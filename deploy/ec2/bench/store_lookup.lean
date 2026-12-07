@@ -170,7 +170,7 @@ def main : IO Unit := do
     r := next r
     let i := (r % count.toUInt64).toNat
     order := order.push (if r % 10 == 0 then keyOf (count + i) else keyOf i)
-  let w : World := ⟨#[s], Array.emptyWithCapacity 0, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off⟩
+  let w := World.over #[s] (Array.emptyWithCapacity 0) (Held.empty 1024)
   -- the full-key index and the cache, filled (untimed)
   let mut full : FullIndex := ⟨Array.replicate (count * 8 / 5 + 1024) 0, ByteArray.emptyWithCapacity (32 * count), Array.emptyWithCapacity count⟩
   let mut cache ← AccountCache.create 0xFFFFFFFFFFFF false
