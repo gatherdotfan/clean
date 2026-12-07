@@ -48,7 +48,7 @@ for flags in '--zstd libzstd --decoders 16' ''; do
   SNAPSHOT_FLAGS="$flags" "$step2" snapshot > "$tmp/out" 2>&1 || { echo "snapshot failed with '$flags'"; cat "$tmp/out"; exit 1; }
   grep -F 'done; the store is at slot 150' "$tmp/out" >/dev/null
   [ "$(cat "$DATA/step2/snapshot-flags")" = "$flags" ] || { echo "snapshot-flags is not '$flags'"; exit 1; }
-  want_load="LOAD http://full.invalid/snapshot-100-hash.tar.zst --accounts $DATA/state --workers 16 --nodes 127.0.0.1:9184${flags:+ $flags}"
+  want_load="LOAD --url http://full.invalid/snapshot-100-hash.tar.zst --accounts $DATA/state --workers 16 --nodes 127.0.0.1:9184${flags:+ $flags}"
   [ "$(grep '^LOAD ' "$STUB_LOG")" = "$want_load" ] || { echo "full load: $(grep '^LOAD ' "$STUB_LOG")"; exit 1; }
   [ "$(grep -c '^INCR ' "$STUB_LOG")" = 3 ] || { echo "not three incremental loads"; cat "$STUB_LOG"; exit 1; }
   grep '^INCR ' "$STUB_LOG" | while IFS= read -r line; do
