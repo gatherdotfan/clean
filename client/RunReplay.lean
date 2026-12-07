@@ -2550,7 +2550,7 @@ time, no workers' settings but the default program cache, the Lean code for BLAK
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
   ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
-    0, false, 0⟩
+    0, false, 0, false⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
