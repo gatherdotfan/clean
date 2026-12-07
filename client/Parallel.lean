@@ -1271,12 +1271,14 @@ structure Planning where
   stamp : Array UInt64
   next : Nat
 
-/-- `plan` of `uses`, nothing planned yet. -/
+/-- `plan` of `uses`, nothing planned yet. Its tables have room for twice as many accounts as `uses` names, a
+power of two of at least 64 places (a block with few transactions, or none, makes small ones: they are made for
+every block). Where an account is placed tells it apart from the others, and nothing more. -/
 def Planning.start (uses : Array (Array (ByteArray × Bool))) : Planning := Id.run do
   let mut total : UInt64 := 0
   for u in uses do
     total := total + u.size.toUInt64
-  let mut cap : UInt64 := 1024
+  let mut cap : UInt64 := 64
   while cap < 2 * total + 2 do
     cap := 2 * cap
   return ⟨uses, Array.replicate cap.toNat 0, Array.replicate cap.toNat 0, Array.replicate cap.toNat (Array.emptyWithCapacity 0),

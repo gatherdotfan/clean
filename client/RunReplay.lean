@@ -3876,6 +3876,18 @@ def drainMissed (pool : Array Parallel.Worker) (missed : Nat) (onWorker : Array 
     drained := drained.push { y with queue := Array.emptyWithCapacity 4 }
   return drained
 
+/-- The slots a block's tables of the accounts it changes start with (`step`'s `touchedSlots`, and its layer,
+`World.top`): 1,024, and four for each address its transactions name, at most `most`. Both grow as they fill
+(`Sbpf.accountLinkGrowing`, `Held.keep`), so the start only spares growing them; where an account is found
+does not depend on it. -/
+def blockSlots (txs : Array Tx.Transaction) (most : Nat) : Nat := Id.run do
+  let mut n := 1024
+  for tx in txs do
+    n := n + 4 * tx.message.keys.size
+    if n >= most then
+      return most
+  return n
+
 set_option maxHeartbeats 400000 in
 /-- Executes block `w` on its parent's chain `c`, over the final world, which it only reads. The chain it
 leaves has one layer more: what the block changed. The signature checkers, if any, asked of the block by
@@ -3892,7 +3904,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let parent := c.slot
   let block := w.block
   let latest := c.latest
-  let mut world : World := { base with below := c.layers, top := Held.empty 16384 }
+  let mut world : World := { base with below := c.layers, top := Held.empty (blockSlots block.transactions 16384) }
   -- (the reads of the store and of the account cache, counted from here: `AccountCache.Cache.line`)
   base.cache.restart o.timing
   let mut machine := c.machine
@@ -3960,7 +3972,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- every account this block changes, as it was before the block (its table grows as it fills: a block
   -- may change more accounts than it first has room for)
   let mut touched : Array Sbpf.Account := Array.emptyWithCapacity 4096
-  let mut touchedSlots : Array UInt64 := Array.replicate 65536 0
+  let mut touchedSlots : Array UInt64 := Array.replicate (blockSlots block.transactions 65536) 0
   -- what each of them added to the lattice hash, where the last block to change it left that on record
   let mut touchedHashes : Array ByteArray := Array.emptyWithCapacity 4096
   -- ---- a new bank: the parent's hash joins the recent slot hashes, and the clock moves to this slot
