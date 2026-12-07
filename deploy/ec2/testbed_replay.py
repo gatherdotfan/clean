@@ -46,6 +46,9 @@ def matrix(definitions, args):
     deltas = [*workers, "--lattice-deltas"]
     add(deltas, "--send-most", 4096)
     add(deltas, "--lattice-deltas-check")
+    # Store hints overlap a block's cold reads: without workers, and with them.
+    add([], "--store-hints")
+    add(workers, "--store-hints")
     add([], "--account-cache", 0)
     if "--account-cache-check" in definitions and "--account-cache" in definitions:
         # Positive explicit cache size even if the machine's default is zero.

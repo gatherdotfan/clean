@@ -1108,6 +1108,20 @@ def unmap (addr len : UInt64) : IO Unit := do
   let _ ← syscall 11 addr len 0 0 0 0
   pure ()
 
+/-- Asks the kernel to start reading, from their file, the pages of the `len` bytes of a file's mapping at `addr`
+(page aligned), and not to wait for them (`madvise`, `MADV_WILLNEED`): a later touch finds them in memory, or waits
+only for what is left of the read. A hint alone: what the memory holds is the same either way. -/
+def adviseMapped (addr len : UInt64) : IO Unit := do
+  let _ ← syscall 28 addr len 3 0 0 0
+  pure ()
+
+/-- Asks the kernel to start reading `len` bytes of file `fd` at offset `off` into memory, and not to wait for them
+(`posix_fadvise`, `POSIX_FADV_WILLNEED`): a later read finds them there, or waits only for what is left. A hint
+alone: what a read gives is the same either way. -/
+def adviseRead (fd off len : UInt64) : IO Unit := do
+  let _ ← syscall 221 fd off len 3 0 0
+  pure ()
+
 /-- Waits for a child to exit. Returns its pid and how it ended (0 = normally, with success), or pid 0 if there are no children. -/
 def waitChild : IO (UInt64 × UInt64) := do
   let st := scratch 8

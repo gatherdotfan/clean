@@ -363,6 +363,45 @@ def find (s : Shard) (pending : ByteArray) (key : ByteArray) : IO (UInt64 × UIn
     return (before, at_, r2)
   return (entry, none_, ByteArray.empty)
 
+/-- Where the index (`table`, of `2 ^ bits` entries) has a record for the eight bytes of `key` it keeps, or `none_`:
+the log is not read to tell whether it is that address (another with the same eight bytes would give its record).
+For a hint alone (`adviseRecord`), never for a read. -/
+def guessIn (s : Shard) (table : UInt64) (bits : Nat) (key : ByteArray) : IO UInt64 := do
+  if table == 0 then
+    return none_
+  let k := keyOf key 0
+  let mask := ((1 : UInt64) <<< bits.toUInt64) - 1
+  let mut i := home s.seed k bits
+  repeat
+    let entry := table + 16 * i
+    let e ← Mem.load64 entry
+    if e == 0 then
+      return none_
+    if e == k then
+      return (← Mem.load64 (entry + 8))
+    i := (i + 1) &&& mask
+  return none_
+
+/-- `guessIn` the table, and the old one while the table grows a part at a time. -/
+def guess (s : Shard) (key : ByteArray) : IO UInt64 := do
+  let loc ← s.guessIn s.table s.bits key
+  if loc != none_ || s.old == 0 then
+    return loc
+  s.guessIn s.old s.oldBits key
+
+/-- Asks for the page of the index where the search for `key` starts to be read from its file, without waiting
+(`Sys.adviseMapped`): for an index mapped from a file (`openReadFrom`). A hint alone. -/
+def adviseIndex (s : Shard) (key : ByteArray) : IO Unit := do
+  if s.table != 0 then
+    let entry := s.table + 16 * home s.seed (keyOf key 0) s.bits
+    Sys.adviseMapped (entry &&& ~~~(4095 : UInt64)) 4096
+
+/-- Asks for the first `firstRead` bytes of the record at `loc` (`find` reads those first) to be read from the log,
+without waiting (`Sys.adviseRead`); nothing not on disk yet (past `flushed`). A hint alone. -/
+def adviseRecord (s : Shard) (loc : UInt64) : IO Unit := do
+  if loc < s.flushed then
+    Sys.adviseRead s.fd loc firstRead.toUInt64
+
 /-- Why the record at `loc`, where the index points, cannot be read (`locate` gave an entry of 0, or `recordAt`
 an empty record), for a message: the log's file, and where reading the record stops and how. Only for that:
 it reads the record again. -/
