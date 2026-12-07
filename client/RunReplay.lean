@@ -2178,6 +2178,23 @@ def World.withLog (w : World) (log : Accounts.Shard) : World :=
   let ⟨shards, overlays, held, below, top, keys, cache, saving⟩ := w
   ⟨shards, if h : 0 < overlays.size then overlays.set 0 log h else overlays, held, below, top, keys, cache, saving⟩
 
+/-- Whether the index of the log of changes is doubling a part at a time (`Accounts.Shard.grow`, `gradual`). -/
+def World.indexGrowing (w : World) : Bool :=
+  if h : 0 < w.overlays.size then (w.overlays[0]'h).old != 0 else false
+
+/-- The doubling of the log's index taken further (`Accounts.Shard.moveSome`), until it is done or the clock
+(`Sys.nowUs`) passes `stopAt`, looked at after each part of 16,384 entries (of 16 `most` + 1 for a small `most`, as a
+save in slices of a few positions has). -/
+def World.growIndex (w : World) (stopAt : UInt64) (most : Nat) : IO World := do
+  let part : UInt64 := if most >= 1024 then 16384 else most.toUInt64 * 16 + 1
+  let mut out := w
+  while out.indexGrowing do
+    if h : 0 < out.overlays.size then
+      out := out.withLog (← (out.overlays[0]'h).moveSome part)
+    if (← Sys.nowUs) >= stopAt then
+      break
+  return out
+
 /-- Does the save's work until it is done or the clock (`Sys.nowUs`) passes `stopAt`, in its order (`Saving.step`);
 each step that writes a file is one slice's work at most. Returns the save and the world after; a part of the save
 that fails stops the run, as in `checkpoint`. -/
@@ -2190,6 +2207,11 @@ def Saving.work (s0 : Saving) (w0 : World) (stopAt : UInt64) (most : Nat) : IO (
     s := s2
     w := w2
     if s.copying || (← Sys.nowUs) >= stopAt then
+      return (s, w)
+  -- (then the doubling of the log's index, if one is going on: so that a slice stays short when it doubles)
+  if w.indexGrowing then
+    w ← w.growIndex stopAt most
+    if w.indexGrowing || (← Sys.nowUs) >= stopAt then
       return (s, w)
   repeat
     if s.step == 0 then
@@ -2297,13 +2319,18 @@ def Saving.done (s : Saving) : Bool := s.step == 7 && !s.copying
 def Saving.line (s : Saving) (w : World) (now : UInt64) : String :=
   s!"state        {if s.files then "saved" else "held accounts written to the log"} at slot {s.slot}: {s.held.accounts.size} accounts were held, the log is {Fmt.thousands w.logged} bytes · in {s.slices} slices over {(now - s.begun) / 1000} ms: the longest {s.longest / 1000} ms, {s.total / 1000} ms in all"
 
-/-- A slice of the save going on, if there is one (`budget` 0: all that is left of it), said when it is done: the
+/-- A slice of the save going on, if there is one (`budget` 0: all that is left of it), said when it is done (with
+none, a slice of the doubling of the log's index, if one is going on: `World.growIndex`): the
 save still going on, the world, and the slot whose state is saved (`savedSlot`, or the save's once its files are
 written). -/
 def Saving.sliceOf (saving : Option Saving) (w : World) (budget : UInt64) (savedSlot : UInt64) :
     IO (Option Saving × World × UInt64) := do
   match saving with
-  | none => return (none, w, savedSlot)
+  | none =>
+    -- (with no save going on, the doubling of the log's index, if one is, for as long: 2 ms with no slices)
+    if !w.indexGrowing then
+      return (none, w, savedSlot)
+    return (none, ← w.growIndex ((← Sys.nowUs) + (if budget == 0 then 2000 else budget)) 0xFFFFFFFF, savedSlot)
   | some sv =>
     let (sv2, w2) ← sv.slice w budget
     if sv2.done then
@@ -5314,9 +5341,11 @@ def run (opts : ReplayOptions) : IO Unit := do
   let current := resumed && saved.extract 0 8 == Resume.bankMagic
   -- (the log of changes: the one --live keeps, or a new one, over that one if resuming; with --live and nothing
   -- saved, a new one only where there is none, or an empty one)
-  let written ← if live && resumed then Accounts.Shard.reopen livePath 0 seed (Wire.u64 saved 16) live
+  let opened ← if live && resumed then Accounts.Shard.reopen livePath 0 seed (Wire.u64 saved 16) live
     else if live then Accounts.Shard.createEmpty dir 0 seed
     else Accounts.Shard.create dir 0 seed
+  -- (its index, never written, doubles a part at a time: a save that doubles it does not wait for all of it)
+  let written := { opened with gradual := true }
   let mut logs : Array Accounts.Shard := #[written]
   if resumed && !live then
     logs := logs.push (← Accounts.Shard.reopen livePath 0 seed (Wire.u64 saved 16) live)
@@ -6139,8 +6168,8 @@ def run (opts : ReplayOptions) : IO Unit := do
         sinceN := n
       phases ← Phase.lap phases Phase.loop
     -- (or until the answer about a certificate comes, if one was asked for)
-    -- (a save going on in slices takes the time there is: a slice, and no sleep)
-    if saving.isSome then
+    -- (a save going on in slices takes the time there is: a slice, and no sleep; so does the log's index doubling)
+    if saving.isSome || world.indexGrowing then
       let (sv1, w1, saved1) ← Saving.sliceOf saving world opts.saveSlices savedSlot
       saving := sv1
       world := w1

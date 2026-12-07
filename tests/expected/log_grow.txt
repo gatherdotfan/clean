@@ -1,0 +1,4 @@
+6794 addresses in 12,000 records; the index doubled 2 times, by parts as by once: true
+lookups compared 124 times, 83 of them while the old table was still asked: every one the same
+all moved: the old table gone; every lookup the same
+both reopened: read; every lookup the same, as before
