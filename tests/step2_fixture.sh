@@ -8,6 +8,7 @@ export DATA="$tmp/data with spaces"
 mkdir -p "$tree/deploy/ec2" "$tree/build" "$DATA/step2" "$tmp/bin"
 step2="$tree/deploy/ec2/step2-follow.sh"
 cp "$repo/deploy/ec2/step2-follow.sh" "$step2"
+cp "$repo/deploy/ec2/blocks-check.py" "$tree/deploy/ec2/blocks-check.py"
 for cmd in leansol setsid curl aws perf; do
   printf '%s\n' '#!/bin/sh' 'echo "unexpected fixture command: $0 $*" >&2; exit 99' > "$tmp/bin/$cmd"
 done

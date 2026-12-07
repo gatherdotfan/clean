@@ -689,11 +689,14 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
   command -v aws >/dev/null || { echo "step2: the AWS CLI is not installed (sudo snap install aws-cli --classic)"; exit 1; }
   # (the blocks still in the spool kept too; then whether every block the executor executed is kept: the
   # upload goes on either way, and fails at the end if one is missing)
+  # (exit 2, a log with no blocks executed, is said and is no failure)
   local blocks_rc=0
-  if [ "$ARCHIVE" = 1 ]; then
+  if [ "$ARCHIVE" = 1 ] && [ -f "$RUN/replay.log" ]; then
     keep_blocks
-    python3 -I "$REPO/deploy/ec2/blocks-check.py" --log "$RUN/replay.log" --dir "$BLOCKS_KEPT" > "$RUN/blocks-check.txt" 2>&1 || blocks_rc=1
+    mkdir -p "$BLOCKS_KEPT"
+    python3 -I "$REPO/deploy/ec2/blocks-check.py" --log "$RUN/replay.log" --dir "$BLOCKS_KEPT" > "$RUN/blocks-check.txt" 2>&1 || blocks_rc=$?
     say "upload: $(tail -n 1 "$RUN/blocks-check.txt")"
+    [ "$blocks_rc" = 1 ] || blocks_rc=0
   fi
   say "upload: $RUN (logs, samples, profiles, blocks) to $dest/step2"
   upload_path "$RUN" "$dest/step2" --recursive --exclude upload.log || rc=1

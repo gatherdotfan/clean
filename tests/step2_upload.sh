@@ -98,4 +98,21 @@ for FAIL_ONE in failed '' bank.bin upload.log; do
   grep -F "$bytes bytes sent" "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
 done
 (cd "$DATA" && sha256sum -c "$tmp/before" > /dev/null)
+
+# A run's replay.log: the upload checks that every block it executed is kept (deploy/ec2/blocks-check.py),
+# uploads either way, and fails at the end if one is missing
+export FAIL_ONE=''
+printf '%s\n' 'state        slot 100, bank hash 1' 'slot 103: 3 blocks executed, every bank hash matching' \
+  'state        saved at slot 103, bank hash 2' > "$DATA/step2/replay.log"
+for s in 101 102 103; do printf b > "$DATA/step2/blocks/$s.block"; done
+: > "$STUB_LOG"; rm -f "$DATA/step2/upload.log"
+rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -F 'upload: blocks-check: every one of the 3 blocks executed in slots 101-103 is kept' "$tmp/out" >/dev/null &&
+  grep -F "$DEST/step2/blocks-check.txt" "$STUB_LOG" >/dev/null || { echo 'every block kept: the upload did not pass'; cat "$tmp/out"; exit 1; }
+rm "$DATA/step2/blocks/102.block"
+: > "$STUB_LOG"; rm -f "$DATA/step2/upload.log"
+rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -F 'upload: blocks-check: MISSING 1 of the 3 blocks' "$tmp/out" >/dev/null &&
+  grep -F 'blocks executed are MISSING' "$tmp/out" >/dev/null && grep -F "$DEST/step2/upload.log" "$STUB_LOG" >/dev/null ||
+  { echo 'a block missing: the upload did not fail after uploading'; cat "$tmp/out"; exit 1; }
 echo 'shell checks passed'
