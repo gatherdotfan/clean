@@ -1405,10 +1405,11 @@ def namedKeys (txs : Array Tx.Transaction) : Array ByteArray := Id.run do
       keys := keys.push l.table
   return keys
 
-/-- Bytes process `pid` had read from the disk (`read_bytes` of /proc/PID/io; 0 if that cannot be read). -/
-def diskReadOf (pid : UInt64) : IO UInt64 := do
+/-- A count of process `pid`'s reads (`field` of /proc/PID/io, with its colon: `read_bytes:`, the bytes read from
+the disk; `rchar:`, all bytes read, from memory too); 0 if that cannot be read. -/
+def ioOf (pid : UInt64) (field : String) : IO UInt64 := do
   let b ← Sys.readFile s!"/proc/{pid}/io" 4096
-  let name := "\nread_bytes: ".toUTF8
+  let name := s!"{field} ".toUTF8
   let mut i := 0
   while i + name.size <= b.size do
     if b.extract i (i + name.size) == name then
@@ -6531,10 +6532,13 @@ def run (opts : ReplayOptions) : IO Unit := do
         let _ ← Sys.writeFileDurable (hotKeysFile dir) dir hot
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"
   if readerPids.size != 0 then
-    let mut readBytes : UInt64 := 0
+    let mut disk : UInt64 := 0
+    let mut all : UInt64 := 0
     for pid in readerPids do
-      readBytes := readBytes + (← diskReadOf pid)
-    IO.println s!"readers      read {readBytes / 1048576} MB from the disk; this process {(← diskReadOf (← Sys.getpid)) / 1048576} MB"
+      disk := disk + (← ioOf pid "read_bytes:")
+      all := all + (← ioOf pid "rchar:")
+    let me ← Sys.getpid
+    IO.println s!"readers      read {disk / 1024} KB from the disk, of {all / 1024} KB read; this process {(← ioOf me "read_bytes:") / 1024} KB, of {(← ioOf me "rchar:") / 1024} KB"
     for fd in readerFds do
       Sys.close fd
     stopReading readerPids
