@@ -165,7 +165,8 @@ def main : IO Unit := do
     for i in [0:3000] do
       h := h.keep (accountOf (randomKey (filler + 3000 * l + i)) i) true ByteArray.empty
     below := below.push h.seal
-  let base : RunReplay.World := ⟨Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, held, below, RunReplay.Held.empty 16, ByteArray.empty, AccountCache.off⟩
+  let base : RunReplay.World :=
+    { RunReplay.World.over (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) held with below := below, top := RunReplay.Held.empty 16 }
   IO.println s!"{txs.size} transactions, {lookups} lookups a round, {distinct.size} addresses ({busyKeys.size} busy); held {base.held.accounts.size} accounts in {base.held.slots.size} slots, {layers} layers below"
   let evict := Fast.zeroed (256 * 1024 * 1024) 0
   let mut times : Array UInt64 := Array.emptyWithCapacity rounds

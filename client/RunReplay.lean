@@ -275,6 +275,12 @@ structure World where
   before the cache and the store, which may not have those accounts yet (`World.stored`; empty otherwise) -/
   saving : Held
 
+/-- A world over the store `shards` and the logs `overlays`, holding `held`: no blocks below, nothing changed yet,
+no account cache, no save going on. What a world is made from elsewhere (the benchmarks in deploy/ec2/bench too), so
+that a field added to `World` is added here and nowhere else. -/
+def World.over (shards overlays : Array Accounts.Shard) (held : Held) : World :=
+  ⟨shards, overlays, held, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩
+
 def absent (key : ByteArray) : Sbpf.Account := ⟨key, Sbpf.systemProgram, 0, ByteArray.empty, false⟩
 
 def ofRecord (r : ByteArray) : Sbpf.Account :=
@@ -588,7 +594,7 @@ def World.save (w : World) (slot : UInt64) : IO World := do
     -- (the cache, which holds what the store holds, takes what the store now has of the accounts held; and is
     -- turned off, were the save not to stop above, rather than hold what the store may not)
     let cache ← if overlay.failed then pure AccountCache.off else if !cache0.on then pure cache0 else
-      remember ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩ cache0 held
+      remember (World.over shards overlays (Held.empty 1024)) cache0 held
     -- (what was held stays held, now as the log has it, while there is room)
     return ⟨shards, overlays, held.afterSave, below, top, keys, cache, saving⟩
 
@@ -675,7 +681,7 @@ def warm (w : World) (keys : ByteArray) (helpers : UInt64) : IO (World × UInt64
     waitFor pid
   let read ← Sys.monoMs
   let ⟨shards, overlays, held, below, top, stakes, cache0, saving⟩ := w
-  let store : World := ⟨shards, overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, AccountCache.off, Held.empty 1⟩
+  let store := World.over shards overlays (Held.empty 1024)
   let mut got : Array Sbpf.Account := Array.emptyWithCapacity 65536
   let mut bytes := cache0.bytes
   let mut unread : UInt64 := 0
@@ -2328,8 +2334,7 @@ def Saving.work (s0 : Saving) (w0 : World) (stopAt : UInt64) (most : Nat) : IO (
       if !w.cache.on then
         s := { s with step := 6 }
       else if s.at_ < s.held.accounts.size then
-        let store : World := ⟨w.shards, w.overlays, Held.empty 1024, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty,
-          AccountCache.off, Held.empty 1⟩
+        let store := World.over w.shards w.overlays (Held.empty 1024)
         let ⟨shards, overlays, held, below, top, keys, cache0, saving⟩ := w
         let (cache, put, k) ← rememberPart store cache0 s.held s.at_ most stopAt
         let puts := s.puts + put
@@ -2460,6 +2465,13 @@ structure Options where
   /-- where BLAKE3's own code was put to be run (`--blake3 native`: `Blake3.nativeEntry`), for the lattice hash;
   0: the Lean code -/
   blake3 : UInt64
+
+/-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
+time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
+deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
+def Options.plain : Options :=
+  ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
+    0, false, 0⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
