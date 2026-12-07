@@ -68,6 +68,10 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
   --account-cache-check  read every account the cache gives from the store too, and stop if they differ
   --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),
                  and a start reads them back into the account cache, many at once, before following (0: not)
+  --save-slices US  save the state a slice at a time, each about US microseconds at most, between blocks, rather
+                 than all at once (default 0: at once). The same is saved, at the same slots
+  --save-every N save the state every N blocks made final (with --live, as well as when it is due; without, to
+                 STATE/replay, deleting no block files). For benchmarks and tests of saving
   --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted
                  before a slot-time feature shortened them (default 400 ms, mainnet's, as any genesis
                  made with the defaults); give it on every run for a cluster whose genesis differs

@@ -141,7 +141,7 @@ def world (snap log : String) (cache : AccountCache.Cache) : IO World := do
   let shard ← Accounts.Shard.openRead snap 0 7
   Sys.mkdir log
   let written ← Accounts.Shard.create log 0 7
-  return ⟨#[shard], #[written], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, cache⟩
+  return ⟨#[shard], #[written], Held.empty 1024, #[], Held.empty 1024, ByteArray.empty, cache, Held.empty 1⟩
 
 /-- The account at `key` as a block reads it, kept with the block if read from the store (`RunReplay.gather`). -/
 def read (w : World) (key : ByteArray) : IO (World × Sbpf.Account) := do
