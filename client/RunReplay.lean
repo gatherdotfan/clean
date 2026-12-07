@@ -4197,13 +4197,15 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             -- workers will want it too)
             let (lacking, codes) := pool[wi].lacks machine accounts2
             let mut sending := accounts2
-            let fetching ← Sys.nowUs
-            for h in codes do
-              if Bank.find sending h == Sbpf.notFound then
-                let (remembering, code) ← world.fetch h
-                world := remembering
-                sending := sending.push code
-            reads := { reads with lookups := reads.lookups + ((← Sys.nowUs) - fetching) }
+            -- (timed only when there is code to fetch)
+            if codes.size != 0 then
+              let fetching ← Sys.nowUs
+              for h in codes do
+                if Bank.find sending h == Sbpf.notFound then
+                  let (remembering, code) ← world.fetch h
+                  world := remembering
+                  sending := sending.push code
+              reads := { reads with lookups := reads.lookups + ((← Sys.nowUs) - fetching) }
             -- which of its accounts the worker holds as the last sent that may change them leaves them (each
             -- account as planned, and alone at its place)
             let mine := if hp : u < places.size then places[u] else Array.emptyWithCapacity 0
