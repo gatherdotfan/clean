@@ -4283,19 +4283,26 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             for x in pool do
               if x.queue.size != 0 && !(← x.hear.isEmpty) then
                 heard := true
+            -- (the clock is read only around such work; a look that finds none pauses instead, `Mem.pause`:
+            -- about 140 cycles on recent Intel cores, near what a reading of the clock took (`Sys.vdsoClock`)
+            -- when every look made one, so the 20,000 looks last about as long)
             if !heard then
-              let working ← Sys.nowUs
               if footing && footerSpec.pending then
+                let working ← Sys.nowUs
                 footerSpec ← footerSpec.work world earlyCerts manifest leaderVotes slot epoch block.producedAt 4
                 reads := { reads with footerUs := reads.footerUs + ((← Sys.nowUs) - working) }
               else if footing && hashing && footerSpec.sent < footerSpec.written.size && aside.sentIdx.size - aside.next < 2 then
+                let working ← Sys.nowUs
                 let (f, a) ← footerSpec.toAside aside pool
                 footerSpec := f
                 aside := a
                 reads := { reads with footerUs := reads.footerUs + ((← Sys.nowUs) - working) }
               else if ahead.pending o.snapshot then
+                let working ← Sys.nowUs
                 ahead ← ahead.work world o.snapshot
                 reads := { reads with aheadUs := reads.aheadUs + ((← Sys.nowUs) - working) }
+              else
+                Mem.pause
         if !heard && tooLarge.size == 0 then
           -- (every answer ring wakes the same waiter)
           if hp : 0 < pool.size then
