@@ -42,6 +42,11 @@ def matrix(definitions, args):
     add(workers, "--worker-spin-us", 0)
     add(workers, "--dispatch", *range(8))
     add(workers, "--program-cache", 0)
+    # The readers warm the store's pages ahead of the executor; with and without workers, and with the
+    # account cache checked against the store as they run (accuracy first).
+    add(workers, "--readers", 8, 32)
+    add([], "--readers", 32)
+    add([*workers, "--account-cache", "1", "--account-cache-check"], "--readers", 32)
     add(workers, "--lattice-deltas")
     deltas = [*workers, "--lattice-deltas"]
     add(deltas, "--send-most", 4096)

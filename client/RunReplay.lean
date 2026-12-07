@@ -112,6 +112,9 @@ def usage : String :=
   "                 default: a third of the memory available at the start less 8, at most 64; at most half\n" ++
   "                 the machine's; smaller for a while at any save where little memory is left)\n" ++
   "  --account-cache-check  read every account the cache gives from the store too, and stop if they differ\n" ++
+  "  --readers N    read the accounts the next transactions use from the store in N processes, many at once,\n" ++
+  "                 ahead of this one, which then finds them in memory (default 0: none; at most 64). The\n" ++
+  "                 same is read and executed either way\n" ++
   "  --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),\n" ++
   "                 and a start reads them back into the account cache, many at once, before following (0: not)\n" ++
   "  --save-slices US  save the state a slice at a time, each about US microseconds at most, between blocks, rather\n" ++
@@ -1303,6 +1306,132 @@ def stopReading (pids : Array UInt64) : IO Unit := do
     while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
       pure ()
 
+/-! ## Readers (`--readers N`)
+
+On a store that is not in memory each account the executor reads is a read of the disk, and it makes them one at a
+time: at --workers 7 on the test bed (1,000 mainnet blocks, cold), 357,094 such reads, about 85 µs each, were
+31.5 s of the 41.2 s the executor spent sending transactions to the workers. The readers are processes that read
+the same accounts ahead of it, many at once: each is sent addresses (`feedReaders`), reads each as `World.peek`
+does, and keeps nothing. What they leave is the store's pages in memory, so that the executor's own read of each
+account, which is unchanged, finds it there. Nothing they do can change what is executed. -/
+
+/-- A reader: reads the account at each address that comes down `fd` (32 bytes each), as `World.peek` does, until
+the pipe is closed. It reads the world as it was when it was started: an account changed since is in the
+executor's memory, or in pages it has just written. -/
+def reader (world : World) (fd : UInt64) : IO Unit := do
+  repeat
+    let b ← Sys.read fd 4096
+    if b.size < 32 then
+      break
+    for k in [0:b.size / 32] do
+      let _ ← world.peek (b.extract (32 * k) (32 * k + 32))
+
+/-- Starts `n` readers on `world` (at most 64), each at the lowest priority, as `readAhead`'s are: the ends of
+their pipes the executor writes to, which never wait (`feedReaders`), and their pids. Each closes `others` and `more`, the
+executor's ends of other processes' pipes, so that those processes still see them closed when it closes them. -/
+def startReaders (world : World) (n : Nat) (others more : Array UInt64) : IO (Array UInt64 × Array UInt64) := do
+  let mut fds : Array UInt64 := Array.emptyWithCapacity n
+  let mut pids : Array UInt64 := Array.emptyWithCapacity n
+  let me ← Sys.getpid
+  for _ in [0:min n 64] do
+    let (reading, writing) ← Sys.pipe
+    -- (room for 32,768 addresses before one is left out)
+    Sys.setPipeSize writing 1048576
+    let pid ← Sys.fork
+    if pid == 0 then
+      Sys.dieWithParent
+      if !(← parentIs me) then
+        Sys.exit 0
+      -- (setpriority(PRIO_PROCESS, 0, 19))
+      let _ ← Sys.syscall 141 0 0 19 0 0 0
+      Sys.close writing
+      for fd in fds do
+        Sys.close fd
+      for fd in others do
+        Sys.close fd
+      for fd in more do
+        Sys.close fd
+      reader world reading
+      Sys.exit 0
+    Sys.close reading
+    if Sys.isErr pid then
+      Sys.close writing
+      break
+    Sys.setNonBlocking writing
+    fds := fds.push writing
+    pids := pids.push pid
+  return (fds, pids)
+
+/-- Sends the readers (`fds`) the addresses of `keys` from `first` to before `upTo` that `world` neither holds nor
+has in its account cache, each once, one to each reader in turn, so that as many reads are in flight as there
+are readers.
+A reader whose pipe is full is left out: what it would have read the executor reads itself, as without readers.
+Returns how many were sent. -/
+def feedReaders (fds : Array UInt64) (world : World) (keys : Array ByteArray) (first upTo : Nat) : IO UInt64 := do
+  let last := min upTo keys.size
+  if fds.size == 0 || last <= first then
+    return 0
+  -- (each address once: an open-addressed table of their first eight bytes)
+  let mut size := 64
+  while size < 2 * (last - first) do
+    size := 2 * size
+  let mut seen : Array UInt64 := Array.replicate size 0
+  let mut out := ByteArray.emptyWithCapacity 4096
+  for hk : k in [first:last] do
+    let key := if h : k < keys.size then keys[k] else ByteArray.empty
+    if key.size == 32 && (world.recent key).isNone && world.cache.find key == AccountCache.notFound then
+      let word := Wire.u64 key 0 ||| 1
+      let at_ := Parallel.slotOf seen word
+      if hs : at_ < seen.size then
+        if seen[at_] != word then
+          seen := seen.set at_ word hs
+          out := out ++ key
+  -- (reader i is sent the ith of them, then every `fds.size`th after it)
+  let count := out.size / 32
+  for hi : i in [0:fds.size] do
+    let fd := fds[i]'hi.upper
+    let mut b := ByteArray.emptyWithCapacity 4096
+    let mut j := i
+    while j < count do
+      b := b ++ out.extract (32 * j) (32 * j + 32)
+      j := j + fds.size
+    -- (4,096 bytes at a time: a write of no more than that to a pipe is all or nothing)
+    let mut off := 0
+    while off < b.size do
+      let _ ← Sys.write fd (b.extract off (off + 4096))
+      off := off + 4096
+  return count.toUInt64
+
+/-- The keys every transaction of `txs` names itself, and the address tables it reads: what is known of a block's
+accounts before its address tables are read. -/
+def namedKeys (txs : Array Tx.Transaction) : Array ByteArray := Id.run do
+  let mut keys : Array ByteArray := Array.emptyWithCapacity (8 * txs.size)
+  for tx in txs do
+    for key in tx.message.keys do
+      keys := keys.push key
+    for l in tx.message.lookups do
+      keys := keys.push l.table
+  return keys
+
+/-- A count of process `pid`'s reads (`field` of /proc/PID/io, with its colon): `rchar:`, the bytes its reads asked
+for and got, from memory or not; `read_bytes:`, the bytes the disk read for it, which with the kernel's read-ahead
+around each read that misses memory can be many times more. Neither is a part of the other. 0 if it cannot be
+read. -/
+def ioOf (pid : UInt64) (field : String) : IO UInt64 := do
+  let b ← Sys.readFile s!"/proc/{pid}/io" 4096
+  let name := s!"{field} ".toUTF8
+  let mut i := 0
+  while i + name.size <= b.size do
+    if b.extract i (i + name.size) == name then
+      let mut j := i + name.size
+      let mut n : UInt64 := 0
+      while j < b.size && Wire.u8 b j >= 48 && Wire.u8 b j <= 57 do
+        n := n * 10 + (Wire.u8 b j - 48)
+        j := j + 1
+      return n
+    i := i + 1
+  return 0
+
 /-- What a validator admitted to the next epoch pays for it, which is burned: 0.8 SOL. -/
 def admissionLamports : UInt64 := 800000000
 
@@ -2465,13 +2594,15 @@ structure Options where
   /-- where BLAKE3's own code was put to be run (`--blake3 native`: `Blake3.nativeEntry`), for the lattice hash;
   0: the Lean code -/
   blake3 : UInt64
+  /-- the pipes to the readers (`--readers`, `feedReaders`; none: the store is read here alone) -/
+  readers : Array UInt64
 
 /-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
 time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
   ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
-    0, false, 0⟩
+    0, false, 0, Array.emptyWithCapacity 0⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -4191,6 +4322,16 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let thePlan ← if parallel then planAhead world block.transactions (if fits then ahead0 else Ahead.none)
     else pure (Plan.of (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) block.transactions)
   let ⟨planned, planUses, deps, places, firsts, writers, writesTable, waits, unlocks, free⟩ := thePlan
+  -- (with readers: the accounts this block uses that are not held, unless they were sent as the next block's
+  -- while the one before was executed (below); without workers, the keys the transactions name)
+  let mut fed : UInt64 := 0
+  if o.readers.size != 0 then
+    if !parallel then
+      fed ← feedReaders o.readers world (namedKeys block.transactions) 0 Sbpf.notFound
+    else if !(fits && ahead0.done) then
+      fed ← feedReaders o.readers world firsts 0 firsts.size
+  -- (and those of the next block, as soon as it is planned: how many of its sent so far)
+  let mut fedNext := 0
   -- (with workers, the last of them runs no transactions: it hashes, as the block goes, each account that
   -- no later transaction may change (`lastWriter`, one more than the last that may write at each place);
   -- what it sent back is used at the end if the account is then still as it was hashed)
@@ -4459,6 +4600,12 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 footerSpec := f
                 aside := a
                 reads := { reads with footerUs := reads.footerUs + ((← Sys.nowUs) - working) }
+              else if o.readers.size != 0 && ahead.done && fedNext < ahead.plan.firsts.size then
+                let working ← Sys.nowUs
+                let upTo := min ahead.plan.firsts.size (fedNext.toUInt64 + 1024).toNat
+                fed := fed + (← feedReaders o.readers world ahead.plan.firsts fedNext upTo)
+                fedNext := upTo
+                reads := { reads with aheadUs := reads.aheadUs + ((← Sys.nowUs) - working) }
               else if ahead.pending o.snapshot then
                 let working ← Sys.nowUs
                 ahead ← ahead.work world o.snapshot
@@ -4875,6 +5022,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     IO.println s!"timing: slot {slot}: new bank {Phase.at_ us Phase.bank / 1000} ms, accounts read {(Phase.at_ us Phase.bank + Phase.at_ us Phase.plan + Phase.at_ us Phase.send + Phase.at_ us Phase.wait + Phase.at_ us Phase.load) / 1000} ms, transactions run {(Phase.at_ us Phase.run + Phase.at_ us Phase.take) / 1000} ms, changes kept {Phase.at_ us Phase.keep / 1000} ms, footer and closing {(Phase.at_ us Phase.drain + Phase.at_ us Phase.footer) / 1000} ms, lattice hash {Phase.at_ us Phase.lattice / 1000} ms"
   if o.timing && parallel then
     IO.println (reads.line slot us)
+  if o.timing && o.readers.size != 0 then
+    IO.println s!"timing: slot {slot}: readers sent {fed} addresses ({fedNext} of the next block's {ahead.plan.firsts.size} accounts)"
   let inner := Sha256.hash (c.bankHash ++ u64 signatures ++ block.blockhash)
   let bankHash := Sha256.hash (inner ++ LtHash.bytes sum)
   -- what the signature checkers found
@@ -5152,6 +5301,8 @@ structure ReplayOptions where
   saveEvery : UInt64
   /-- `--keep-blocks`: where a block's file goes once a save has passed it, rather than deleted ("": deleted) -/
   keepBlocks : String
+  /-- `--readers`: how many processes read the next transactions' accounts ahead (`startReaders`; 0: none) -/
+  readerCount : Nat
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -5199,6 +5350,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut saveSlices : UInt64 := 0
   let mut saveEvery : UInt64 := 0
   let mut keepBlocks := ""
+  let mut readerCount := 0
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -5331,6 +5483,16 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
           return none
       else if a == "--keep-blocks" then
         keepBlocks := v
+      else if a == "--readers" then
+        match RunProgram.number v with
+        | some n =>
+          if n > 64 then
+            fail s!"--readers takes 0 to 64, not {v}\n{usage}"
+            return none
+          readerCount := n.toNat
+        | none =>
+          fail s!"--readers needs a number of processes (0: none), not \"{v}\"\n{usage}"
+          return none
       else if a == "--warm" then
         warmMost := if RunBlock.number v > 100000000 then 100000000 else RunBlock.number v
       else if a == "--account-cache" then
@@ -5359,7 +5521,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
     dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers, checkCodes := checkCodes,
-    blake3 := blake3 }
+    blake3 := blake3, readers := Array.emptyWithCapacity 0 }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
@@ -5367,7 +5529,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
-    keepBlocks := keepBlocks }
+    keepBlocks := keepBlocks,
+    readerCount := readerCount }
   return some replay
 
 -- (the loop is long: official Lean's compiler needs more than the default heartbeats for it)
@@ -5596,6 +5759,10 @@ def run (opts : ReplayOptions) : IO Unit := do
   let cache ← AccountCache.create most opts.cacheCheck
   IO.println s!"account cache {cache.most / 1048576} MB at most{if opts.cacheCheck then ", every account found there checked against the store" else ""}"
   let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty, cache, Held.empty 1⟩
+  -- ---- the readers (`--readers`), started while this process holds little more than the store's tables
+  let (readerFds, readerPids) ← startReaders world opts.readerCount askChecker hearChecker
+  if opts.readerCount != 0 then
+    IO.println s!"readers      {readerPids.size} processes read the next transactions' accounts ahead (--readers)"
   -- (a snapshot taken while an epoch's stake rewards are being paid: what is still owed is not known here)
   if !resumed then
     let payout := Resume.payoutAtStart (← world.get Sbpf.epochRewardsSysvar).data
@@ -5768,7 +5935,7 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o := { opts.block with snapshot := snapshotCache, genesis := genesis }
+  let o := { opts.block with snapshot := snapshotCache, genesis := genesis, readers := readerFds }
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)
@@ -6400,6 +6567,18 @@ def run (opts : ReplayOptions) : IO Unit := do
       if hot.size > 16 then
         let _ ← Sys.writeFileDurable (hotKeysFile dir) dir hot
     IO.println s!"state        saved at slot {final.slot}, bank hash {Base58.encode final.bankHash}"
+  if readerPids.size != 0 then
+    let mut disk : UInt64 := 0
+    let mut all : UInt64 := 0
+    for pid in readerPids do
+      disk := disk + (← ioOf pid "read_bytes:")
+      all := all + (← ioOf pid "rchar:")
+    let me ← Sys.getpid
+    -- (what was asked for and what the disk read are counted apart: see `ioOf`)
+    IO.println s!"readers      asked for {all / 1024} KB, for which the disk read {disk / 1024} KB (with the kernel's read-ahead); this process asked for {(← ioOf me "rchar:") / 1024} KB, the disk read {(← ioOf me "read_bytes:") / 1024} KB"
+    for fd in readerFds do
+      Sys.close fd
+    stopReading readerPids
   for fd in askChecker do
     Sys.close fd
   if checkSignatures then
