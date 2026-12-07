@@ -445,15 +445,16 @@ def tight (a : Sbpf.Account) : IO Sbpf.Account := do
   return a
 
 /-- What `remember` does for at most `most` positions of `held` from `first` on, while the clock (`Sys.nowUs`) is not past
-`stopAt` (looked at every 64 positions): the cache, how many accounts were put in, and the next position. `remember`
-is this for all of them; a save in slices (`Saving`) does it a part at a time. -/
+`stopAt` (looked at every 8 positions: a put takes microseconds, with the cache's check on a read of the store too):
+the cache, how many accounts were put in, and the next position. `remember` is this for all of them; a save in slices
+(`Saving`) does it a part at a time. -/
 def rememberPart (store : World) (c0 : AccountCache.Cache) (held : Held) (first most : Nat) (stopAt : UInt64)
     : IO (AccountCache.Cache × UInt64 × Nat) := do
   let mut c := c0
   let mut put : UInt64 := 0
   let mut k := first
   while h : k < held.accounts.size do
-    if k - first >= most || ((k - first) % 64 == 63 && (← Sys.nowUs) >= stopAt) then
+    if k - first >= most || ((k - first) % 8 == 7 && (← Sys.nowUs) >= stopAt) then
       break
     let changed := if h2 : k < held.unsaved.size then held.unsaved[k]'h2 != 0 else false
     if !(k >= held.kept || changed) && c.find (held.accounts[k]'h).key != AccountCache.notFound then
@@ -2110,11 +2111,12 @@ def Saving.work (s0 : Saving) (w0 : World) (stopAt : UInt64) (most : Nat) : IO (
     else if s.step == 2 then
       if !(← Sys.writeFileDurable s!"{s.dir}/stake-keys.bin" s.dir s.stakeKeys) then
         fail s!"cannot save the state in {s.dir}"
-      -- (processed-SLOT.bin is made next, a few blocks at a time: as `StatusCache.save` makes it)
+      -- (processed-SLOT.bin is made next, a block at a time: as `StatusCache.save` makes it)
       s := { s with step := 3, at_ := 0, file := Wire.putU64 (ByteArray.emptyWithCapacity 1024) s.processed.size.toUInt64 }
     else if s.step == 3 then
       if s.at_ < s.processed.size then
-        let stop := min (s.at_ + 8) s.processed.size
+        -- (a block at a time: a block of the status cache can hold thousands of signatures)
+        let stop := min (s.at_ + 1) s.processed.size
         -- (taken out first, so that it grows in place)
         let made := s.file
         s := { s with file := ByteArray.empty }
