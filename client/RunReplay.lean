@@ -550,6 +550,23 @@ def Held.copyPart (src dst : Held) (slotsAt at_ most : Nat) : Held × Nat × Nat
       k := k + 1
   return (⟨slots, accounts, bytes, hashes, unsaved, stakes, kept, present⟩, s, k)
 
+/-- `held` with at most `most` of its accounts and their hashes let go of, from the last, while the clock
+(`Sys.nowUs`) is not past `stopAt` (looked at every 256), and its table let go of: what a save in slices does with
+what was held once it is the store's (`Saving.work`), so that no slice lets go of a million at once. -/
+def Held.letGoPart (held : Held) (most : UInt64) (stopAt : UInt64) : IO Held := do
+  -- (every field named, so that a `held` held nowhere else is taken apart, its arrays then let go of in place)
+  let ⟨_slots, accounts0, bytes, hashes0, _unsaved, _stakes, kept, _present⟩ := held
+  let mut accounts := accounts0
+  let mut hashes := hashes0
+  let mut n : UInt64 := 0
+  while accounts.size != 0 || hashes.size != 0 do
+    if n >= most || (n % 256 == 255 && (← Sys.nowUs) >= stopAt) then
+      break
+    accounts := accounts.pop
+    hashes := hashes.pop
+    n := n + 1
+  return ⟨Array.emptyWithCapacity 0, accounts, bytes, hashes, Array.emptyWithCapacity 0, ByteArray.empty, kept, none⟩
+
 /-- Writes every account that has changed since the last time to the first log, and holds nothing any more. -/
 def World.save (w : World) (slot : UInt64) : IO World := do
   -- (taken apart, so that the cache, changed below, is in `cache0` alone)
@@ -2179,9 +2196,29 @@ def Saving.work (s0 : Saving) (w0 : World) (stopAt : UInt64) (most : Nat) : IO (
         slot := slot + 1
         if slot - s.next >= most.toUInt64 || (slot % 32 == 0 && (← Sys.nowUs) >= stopAt) then
           break
-      s := { s with next := slot, step := if s.files && s.blocksDir != "" && slot <= s.slot then 6 else 7 }
+      s := { s with next := slot }
+      if !(s.files && s.blocksDir != "" && slot <= s.slot) then
+        -- what was held is the store's now, and in the cache: let go of, a part at a time (each account it holds
+        -- a reference let go, in memory seldom in the processor's cache: tens of milliseconds for a million)
+        if s.held.accounts.size != 0 || s.held.hashes.size != 0 then
+          -- (first the save lets go of it: the world's `saving` then holds it alone, once the caller has let go of
+          -- the save as it was, from the next slice on; let go of while another holds it, it would be copied)
+          s := { s with held := Held.empty 1 }
+          if stopAt == 0xFFFFFFFFFFFFFFFF then
+            -- (at once: let go of all of it with the save)
+            w := { w with saving := Held.empty 1 }
+            s := { s with step := 7 }
+          else
+            break
+        else
+          -- (taken apart, so that what was held is in `saving0` alone, and let go of in place)
+          let ⟨shards, overlays, held, below, top, keys, cache, saving0⟩ := w
+          let rest ← saving0.letGoPart most.toUInt64 stopAt
+          let left := rest.accounts.size != 0 || rest.hashes.size != 0
+          w := ⟨shards, overlays, held, below, top, keys, cache, if left then rest else Held.empty 1⟩
+          s := { s with step := if left then 6 else 7 }
     if s.step == 7 then
-      -- done: what was held is the store's now, and in the cache
+      -- done
       w := { w with saving := Held.empty 1 }
       break
     if (← Sys.nowUs) >= stopAt then

@@ -20,7 +20,7 @@ is saved (slot 20); block 3 changes some just after the save of slot 20 began.
    `World.saving`: and without that layer, reads would be wrong, which shows the reads go through it.
 3. A stop at any moment (kill -9 of the process saving, at each point: before the first slice, after one of the
    log, after the log, after its fsync, after each file, after bank.bin, in the middle of the cache taking what was
-   held, in the middle of the block files going, and done): bank.bin is that of slot 10 or of slot 20, the log is
+   held, in the middle of the block files going, in the middle of what was held being let go, and done): bank.bin is that of slot 10 or of slot 20, the log is
    cut back to the length it says (`Accounts.Shard.reopen`), and every account reads as that save left it.
 4. A log that cannot be written stops the save, with no new bank.bin; and a damaged log is still refused.
 5. A save during which the log's index doubles (its log already holding 2,400 other accounts: the save of slot 20
@@ -310,7 +310,14 @@ structure Point where
 def points : Array Point := #[
   ⟨"before any slice", 0, 0⟩, ⟨"after a slice of the log", 0, 1⟩, ⟨"after the log, before its fsync", 1, 0⟩,
   ⟨"after the fsync", 2, 0⟩, ⟨"after stake-keys.bin", 3, 0⟩, ⟨"after processed-20.bin", 4, 0⟩, ⟨"after bank.bin", 5, 0⟩,
-  ⟨"while the cache takes what was held", 5, 1⟩, ⟨"while the block files go", 6, 0⟩, ⟨"done", 7, 0⟩]
+  ⟨"while the cache takes what was held", 5, 1⟩, ⟨"while the block files go", 6, 0⟩,
+  ⟨"while what was held is let go", 6, 1⟩, ⟨"done", 7, 0⟩]
+
+/-- Whether save `s` has come to point `p` (at step 6, `past` 0 is once a block file is gone, 1 once some of what was
+held is let go). -/
+def reached (s : Saving) (p : Point) : Bool :=
+  s.step > p.step || (s.step == p.step &&
+    (if p.step == 6 then (if p.past == 0 then s.next > 11 else s.held.accounts.size < s.count) else s.at_ >= p.past))
 
 /-- Each account as the store in `dir` has it once reopened as bank.bin says (the log cut back to its length). -/
 def reopened (dir : String) : IO (UInt64 × UInt64 × Bool × Array Sbpf.Account) := do
@@ -344,7 +351,7 @@ def stops : IO Unit := do
         let mut s := s0
         let mut w := w0
         repeat
-          if (s.step == p.step && s.at_ >= p.past && (p.step != 6 || s.next > 11)) || s.step > p.step then
+          if reached s p then
             Sys.kill (← Sys.getpid) 9
           let (s2, w2) ← s.work w 0 7
           s := s2
