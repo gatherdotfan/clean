@@ -36,7 +36,11 @@ case "$2" in
   *) exit 99 ;;
 esac
 STUB
-chmod +x "$tmp/bin/sleep" "$tmp/bin/setsid" "$tree/build/leansol"
+# (the egress counter reads the interface of the default route; a test may run where there is none)
+printf '%s\n' '#!/bin/sh' 'echo "default via 127.0.0.1 dev lo"' > "$tmp/bin/ip"
+# (the node's metrics: none, rather than the fixture's complaint)
+printf '%s\n' '#!/bin/sh' 'exit 7' > "$tmp/bin/curl"
+chmod +x "$tmp/bin/sleep" "$tmp/bin/setsid" "$tmp/bin/ip" "$tmp/bin/curl" "$tree/build/leansol"
 export ARCHIVE=0 EVERY=1
 
 # ---- snapshot: the flags end each load's line (the full one and the three incremental ones), or nothing does
