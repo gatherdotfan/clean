@@ -1413,8 +1413,10 @@ def namedKeys (txs : Array Tx.Transaction) : Array ByteArray := Id.run do
       keys := keys.push l.table
   return keys
 
-/-- A count of process `pid`'s reads (`field` of /proc/PID/io, with its colon: `read_bytes:`, the bytes read from
-the disk; `rchar:`, all bytes read, from memory too); 0 if that cannot be read. -/
+/-- A count of process `pid`'s reads (`field` of /proc/PID/io, with its colon): `rchar:`, the bytes its reads asked
+for and got, from memory or not; `read_bytes:`, the bytes the disk read for it, which with the kernel's read-ahead
+around each read that misses memory can be many times more. Neither is a part of the other. 0 if it cannot be
+read. -/
 def ioOf (pid : UInt64) (field : String) : IO UInt64 := do
   let b ← Sys.readFile s!"/proc/{pid}/io" 4096
   let name := s!"{field} ".toUTF8
@@ -6572,7 +6574,8 @@ def run (opts : ReplayOptions) : IO Unit := do
       disk := disk + (← ioOf pid "read_bytes:")
       all := all + (← ioOf pid "rchar:")
     let me ← Sys.getpid
-    IO.println s!"readers      read {disk / 1024} KB from the disk, of {all / 1024} KB read; this process {(← ioOf me "read_bytes:") / 1024} KB, of {(← ioOf me "rchar:") / 1024} KB"
+    -- (what was asked for and what the disk read are counted apart: see `ioOf`)
+    IO.println s!"readers      asked for {all / 1024} KB, for which the disk read {disk / 1024} KB (with the kernel's read-ahead); this process asked for {(← ioOf me "rchar:") / 1024} KB, the disk read {(← ioOf me "read_bytes:") / 1024} KB"
     for fd in readerFds do
       Sys.close fd
     stopReading readerPids
