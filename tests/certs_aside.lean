@@ -1,13 +1,15 @@
 import Prover
 
 /-! `leansol replay --live --certs-aside` checks the certificates that make blocks final in a process of its
-own (`Prover`): its answer must be `Alpenglow.finalProven` of the same certificate, version and validators,
-whatever they are. Here a prover process is asked about good and bad certificates over 24 validators (BLS keys
+own (`Prover`), and `leansol replay` without `--live` too, asked ahead: its answer must be
+`Alpenglow.finalProven` of the same certificate, version and validators, whatever they are, and says which version
+and validators (their epoch and `Prover.digest`) it was checked with. Here a prover process is asked about good and bad certificates over 24 validators (BLS keys
 from secrets of their own, as tests/bls_certs.lean makes them; two with no BLS key, and one with no fee
 collector, which `Prover.votersBytes` must carry as they are), with the validators sent once for an epoch and
-then not again, then another epoch's; each answer is set beside the check made here. Also: one request at a
-time (a second is not sent while one is out), an answer taken only for its own block, and those of blocks made
-final dropped; an answer used for the block it is about after the executor moved on to another
+then not again, then another epoch's; each answer is set beside the check made here. Also: up to four requests
+out at a time (a fifth is not sent, nor a second about the same block), an answer taken only for its own block,
+and only if it was checked with the version and validators it would be checked with here, and those of blocks
+made final dropped; an answer used for the block it is about after the executor moved on to another
 (`State.answersFor`); and the certificate checked here instead (`State.settle`) when the request is too large for
 the ring, when the process died, and when it is stuck (stopped with SIGSTOP: it is then killed, and gone). -/
 
@@ -74,18 +76,19 @@ def has (s part : String) : Bool := Id.run do
         return true
   return false
 
-def saidOf (v : Option Bool) : String :=
+def saidOf (v : Option Prover.Answer) : String :=
   match v with
-  | some x => if x then "true" else "false"
+  | some x => if x.holds then "true" else "false"
   | none => "none"
 
 /-- Asks `p` about block (`slot`, `id`) and waits for its answer. -/
 def answer (p0 : Prover.State) (slot : UInt64) (id : ByteArray) (version epoch : UInt64) (voters : Array Snapshot.Voter)
     (c : ByteArray) : IO (Prover.State × Option Bool) := do
-  let mut p ← p0.check slot id version epoch voters c
+  let (p1, _) ← p0.check slot id version epoch (Prover.digest voters) voters c
+  let mut p := p1
   for _ in [0:600] do
     p ← p.wait 100
-    let (taken, found) := p.verdict slot id
+    let (taken, found) := p.verdict slot id version epoch (Prover.digest voters)
     if found.isSome then
       return (taken, found)
   return (p, none)
@@ -144,30 +147,44 @@ def main : IO Unit := do
   for x in sent do
     sentSaid := sentSaid ++ (if x then " yes" else " no")
   IO.println s!"validators sent with the requests:{sentSaid}"
-  -- one at a time
-  let p1 ← p.check 5 (Sha256.hash "x".toUTF8) version 900 voters good
-  let p2 ← p1.check 6 (Sha256.hash "y".toUTF8) version 900 voters good
-  IO.println s!"a request out: {p1.out}, the second sent too: {p2.outSlot != p1.outSlot}"
-  let mut q := p2
+  -- up to four at a time
+  let dg := Prover.digest voters
+  let mut sentAll : Array Bool := Array.emptyWithCapacity 6
+  let mut q := p
+  for k in [0:5] do
+    let (q2, sent) ← q.check (5 + k.toUInt64) (Sha256.hash (ByteArray.empty.push (40 + k).toUInt8)) version 900 dg voters good
+    q := q2
+    sentAll := sentAll.push sent
+  let (q3, again) ← q.check 5 (Sha256.hash (ByteArray.empty.push 40)) version 900 dg voters good
+  q := q3
+  let mut sentSaid2 := ""
+  for x in sentAll do
+    sentSaid2 := sentSaid2 ++ (if x then " yes" else " no")
+  IO.println s!"five requests, sent:{sentSaid2}; out: {q.outSlots.size}; the first again: {again}"
   for _ in [0:600] do
     if !q.out then
       break
     q ← q.wait 100
-  let (_, other) := q.verdict 5 (Sha256.hash "not x".toUTF8)
-  let (_, its) := q.verdict 5 (Sha256.hash "x".toUTF8)
-  IO.println s!"its answer taken for another block: {other.isSome}, for its own: {its.isSome}; answers left: {q.slots.size}, once slot 5 is final: {(q.prune 5).slots.size}"
+  let x5 := Sha256.hash (ByteArray.empty.push 40)
+  let (_, other) := q.verdict 5 (Sha256.hash "not x".toUTF8) version 900 dg
+  let (_, stale) := q.verdict 5 x5 version 900 (Prover.digest others)
+  let (_, otherVersion) := q.verdict 5 x5 (version + 1) 900 dg
+  let (_, otherEpoch) := q.verdict 5 x5 version 901 dg
+  let (_, its) := q.verdict 5 x5 version 900 dg
+  IO.println s!"its answer taken for another block: {other.isSome}; with other validators: {stale.isSome}, another version: {otherVersion.isSome}, another epoch: {otherEpoch.isSome}; for its own: {its.isSome}; answers left: {q.answers.size}, once slots to 7 are final: {(q.prune 7).answers.size}"
   -- an answer about a block that is no longer the one checked: still used for it
   -- (asked about block 7, the answer waited for but not taken; then blocks 8, 7 and another of slot 7 wait; slot 5's
   -- answer, still there, is about none of them)
-  let mut late ← q.check 7 (Sha256.hash "a".toUTF8) version 900 voters good
+  let (late0, _) ← (q.prune 100).check 107 (Sha256.hash "a".toUTF8) version 900 dg voters good
+  let mut late := late0
   for _ in [0:600] do
     if !late.out then
       break
     late ← late.wait 100
-  let waitingSlots : Array UInt64 := #[8, 7, 7]
+  let waitingSlots : Array UInt64 := #[108, 107, 107]
   let waitingIds : Array ByteArray := #[Sha256.hash "b".toUTF8, Sha256.hash "a".toUTF8, Sha256.hash "not a".toUTF8]
   let (cleared, verdicts) := late.answersFor waitingSlots waitingIds
-  IO.println s!"answers for the blocks waiting (another, it, one of its slot held no more): {saidOf verdicts[0]!} {saidOf verdicts[1]!} {saidOf verdicts[2]!}; answers left: {cleared.slots.size}"
+  IO.println s!"answers for the blocks waiting (another, it, one of its slot held no more): {saidOf verdicts[0]!} {saidOf verdicts[1]!} {saidOf verdicts[2]!}; answers left: {cleared.answers.size}"
   -- a request too large for the ring
   -- (its slots 5 KB; the validators of this epoch four times over, some 17 KB)
   let small ← Prover.start 1024
@@ -175,11 +192,11 @@ def main : IO Unit := do
   for _ in [0:4] do
     for v in voters do
       many := many.push v
-  let (small2, whySmall) ← small.settle 9 (Sha256.hash "c".toUTF8) version 902 many good 10000
+  let (small2, whySmall) ← small.settle 9 (Sha256.hash "c".toUTF8) version 902 (Prover.digest many) many good 10000
   IO.println s!"a request too large: checked here: {whySmall != ""}, the process still on: {small2.on}"
   -- a process that died
   let dying ← Prover.start 16777216
-  let (dying2, _) ← dying.settle 10 (Sha256.hash "d".toUTF8) version 900 voters good 10000
+  let (dying2, _) ← dying.settle 10 (Sha256.hash "d".toUTF8) version 900 dg voters good 10000
   Sys.kill dying2.pid 9
   let mut d := dying2
   let mut whyDied := ""
@@ -187,21 +204,21 @@ def main : IO Unit := do
     if whyDied != "" then
       break
     IO.sleep 5
-    let (d2, why) ← d.settle 10 (Sha256.hash "d".toUTF8) version 900 voters good 10000
+    let (d2, why) ← d.settle 10 (Sha256.hash "d".toUTF8) version 900 (Prover.digest voters) voters good 10000
     d := d2
     whyDied := why
   IO.println s!"a process that died: checked here: {whyDied != ""}, saying it was killed by signal 9: {has whyDied "killed by signal 9"}, off: {!d.on}"
   -- a process stuck
   let stuck ← Prover.start 16777216
   Sys.kill stuck.pid 19
-  let (stuck2, whyFirst) ← stuck.settle 11 (Sha256.hash "e".toUTF8) version 900 voters good 300
+  let (stuck2, whyFirst) ← stuck.settle 11 (Sha256.hash "e".toUTF8) version 900 dg voters good 300
   let mut st := stuck2
   let mut whyStuck := ""
   for _ in [0:400] do
     if whyStuck != "" then
       break
     IO.sleep 5
-    let (st2, why) ← st.settle 11 (Sha256.hash "e".toUTF8) version 900 voters good 300
+    let (st2, why) ← st.settle 11 (Sha256.hash "e".toUTF8) version 900 dg voters good 300
     st := st2
     whyStuck := why
   let gone ← Parallel.ended stuck.pid

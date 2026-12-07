@@ -53,7 +53,9 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
   --timing       say where each block's time went
   --interpret    run every program with the interpreter, none as machine code
   --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and
-                 go on executing blocks meanwhile (by default the loop checks each before it goes on)
+                 go on executing blocks meanwhile (by default the loop checks each before it goes on).
+                 Without --live they are always checked so, ahead of the blocks being executed
+  --check-certs  check here too each certificate that process checks, and stop at the first difference
   --signatures N check every transaction's signatures, in N other processes, and every footer's
                  certificate (default 3; 0 = not at all). With --live, whose blocks were verified by
                  whoever saved them and whose certificates are checked as they are relied on, the N
