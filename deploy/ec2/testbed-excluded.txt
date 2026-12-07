@@ -12,6 +12,7 @@
 --block-watch live replay watches the live block spool
 --tvu-port live node receives network shreds
 --until live replay stops a live follower
+--keep-blocks live replay moves the blocks a live run's saves pass, rather than deleting them
 --from live snapshot contacts a snapshot RPC
 --url live snapshot downloads from a snapshot server
 --incremental-url live snapshot downloads from a snapshot server
