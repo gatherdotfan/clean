@@ -99,6 +99,15 @@ def chunkSize : UInt64 := 0x400000
 def bigThreshold : UInt64 := 0x100000
 def hugeThreshold : UInt64 := 0x4000000
 def errorFloor : UInt64 := 0xFFFFFFFFFFFFF000
+/-- What the allocator has, for its `mem` lines (`Alloc.line`), counted only where it asks the system or carves a
+chunk (never in the few instructions that take a block from a free list or put one back, which leanc emits in place
+for the small classes): bytes it has mapped, less those it unmapped; from `carved`, for each class (as its free
+list's place: `freeLists + 8 * class`, plus `carved - freeLists`), the bytes of blocks it ever made of that class,
+which are its own for good (a block given back goes to its class's list); from `largeFree`, for each of the larger
+classes (from 2 KiB), how many of its blocks are on its list now. -/
+def mappedBytes : UInt64 := 0x20000F40
+def carved : UInt64 := 0x20000400
+def largeFree : UInt64 := 0x20000700
 
 def exit (code : UInt64) : IO Unit := do
   let _ ← Sys.syscall 231 code 0 0 0 0 0
@@ -186,6 +195,7 @@ def mmapAnon (len : UInt64) : IO UInt64 := do
   let p ← Sys.syscall 9 0 len 3 0x22 0xFFFFFFFFFFFFFFFF 0
   if p > errorFloor then
     panic 7 0
+  Mem.store64 mappedBytes ((← Mem.load64 mappedBytes) + len)
   return p
 
 /-- Which of the larger classes a request of `sz` bytes (rounded up to 16, more than 1 KiB) is in: `i` for
@@ -221,6 +231,8 @@ def allocSlow (size : UInt64) : IO UInt64 := do
   let sz := (size + 15) &&& 0xFFFFFFFFFFFFFFF0
   if sz <= 1024 then
     let p ← bump sz
+    let c := carved + (sz >>> 1)
+    Mem.store64 c ((← Mem.load64 c) + sz)
     return p
   -- From here on, objects are placed so that the bytes of an array (which start 24 bytes in) begin on a
   -- 64-byte boundary: a vector instruction then never straddles two cache lines.
@@ -235,7 +247,10 @@ def allocSlow (size : UInt64) : IO UInt64 := do
   if head != 0 then
     let next ← Mem.load64 head
     Mem.store64 slot next
+    Mem.store64 (largeFree + 8 * i) ((← Mem.load64 (largeFree + 8 * i)) - 1)
     return head
+  let c := carved + (65 + i) * 8
+  Mem.store64 c ((← Mem.load64 c) + cls)
   if sz >= bigThreshold && !arena then
     let p ← mmapAnon (cls + 4096)
     return p + 40
@@ -262,11 +277,14 @@ def freeLarge (p size : UInt64) : IO Unit := do
   let start ← Mem.load64 arenaStart
   if sz > hugeThreshold && ((← Mem.load64 arenaMode) == 0 || p < start || p >= (← Mem.load64 heapEnd)) then
     let _ ← Sys.syscall 11 (p - 40) (((sz + 4095) &&& errorFloor) + 4096) 0 0 0 0
+    Mem.store64 mappedBytes ((← Mem.load64 mappedBytes) - (((sz + 4095) &&& errorFloor) + 4096))
     return
-  let slot := largeSlot (largeIndex sz)
+  let i := largeIndex sz
+  let slot := largeSlot i
   let head ← Mem.load64 slot
   Mem.store64 p head
   Mem.store64 slot p
+  Mem.store64 (largeFree + 8 * i) ((← Mem.load64 (largeFree + 8 * i)) + 1)
 
 /-- Gives back the block at `p`, which was asked for with `size`: to the head of its class's list. -/
 def free (p size : UInt64) : IO Unit := do
@@ -286,6 +304,7 @@ def arena (size : UInt64) : IO Bool := do
     return false
   Mem.store64 heapCur p
   Mem.store64 heapEnd (p + size)
+  Mem.store64 mappedBytes ((← Mem.load64 mappedBytes) + size)
   Mem.store64 arenaStart p
   Mem.store64 arenaMode 1
   return true

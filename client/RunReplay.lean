@@ -24,6 +24,7 @@ import Prover
 import RunBlock
 import Asking
 import AccountCache
+import Alloc
 
 /-!
 # `leansol replay`
@@ -2136,6 +2137,43 @@ def leaderEpochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
   if slot < m.firstNormalSlot then epochOf m slot + 1
   else if m.slotsPerEpoch == 0 then m.firstNormalEpoch
   else m.firstNormalEpoch + (slot - m.firstNormalSlot + m.leaderScheduleOffset) / m.slotsPerEpoch
+
+/-- How many blocks of the small classes' free lists a `mem` line walks at most (`Alloc.line`): a few milliseconds. -/
+def memWalk : UInt64 := 65536
+
+/-- How often the `mem` lines come: about every minute. -/
+def memEvery : UInt64 := 60000
+
+/-- The `mem` lines: what this process's allocator holds (`Alloc.line`), and how big each thing kept from block to
+block is: the accounts held (those with a lattice hash counted in one of every 64), the blocks not yet final below and
+the accounts they changed, the account cache (as it counts itself, and its bound), the log's index (its entries, and the
+memory of its table, and of the one before while it doubles), the stake accounts changed since the snapshot, the
+blocks waiting, the chains executed ahead, the layers of the last final block, and the status cache. Each about every
+minute (`memEvery`), with what working them out took. -/
+def memLines (world : World) (final : Chain) (waiting : Array Waiting) (tree : Array Chain) : IO Unit := do
+  let started ← Sys.nowUs
+  let alloc ← Alloc.line memWalk
+  let held := world.held
+  let mut sampled : UInt64 := 0
+  let mut hashed : UInt64 := 0
+  for hk : k in [0:held.hashes.size] do
+    if k % 64 == 0 then
+      sampled := sampled + 1
+      if (held.hashes[k]'hk.upper).size != 0 then
+        hashed := hashed + 1
+  let mut belowAccounts : UInt64 := 0
+  for l in world.below do
+    belowAccounts := belowAccounts + l.accounts.size.toUInt64
+  let mut processed : UInt64 := 0
+  for x in final.processed do
+    processed := processed + x.size.toUInt64
+  let (logEntries, logBytes) := if h : 0 < world.overlays.size then
+      let o := world.overlays[0]
+      (o.used.toUInt64, ((16 : UInt64) <<< o.bits.toUInt64) + (if o.old != 0 then (16 : UInt64) <<< o.oldBits.toUInt64 else 0))
+    else (0, 0)
+  let took := (← Sys.nowUs) - started
+  IO.println s!"mem          main: {alloc} · {took} us"
+  IO.println s!"mem          held {Fmt.thousands held.accounts.size.toUInt64} accounts ({if sampled == 0 then 0 else 100 * hashed / sampled}% with a lattice hash, by 1 in 64), {held.bytes / 1048576} MB of data; below {world.below.size} blocks, {Fmt.thousands belowAccounts} accounts; cache {Fmt.thousands world.cache.count} accounts, {world.cache.bytes / 1048576} MB counted of {world.cache.most / 1048576}; log index {Fmt.thousands logEntries} entries in {logBytes / 1048576} MB; stake keys {Fmt.thousands (world.stakeKeys.size / 32).toUInt64}; waiting {waiting.size}, tree {tree.size}, layers {final.layers.size}; status cache {final.processed.size} blocks, {Fmt.thousands processed} words"
 
 /-- What becomes of the file of the block of `slot` once a save has passed it (`--keep-blocks`): moved into `keep` if
 that is not "" (where it stays for what keeps the run's blocks: a move, so that nothing is lost between the save and
@@ -5870,6 +5908,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- (a save going on in slices, with --save-slices: `Saving`)
   let mut saving : Option Saving := none
   let mut savedAt ← Sys.monoMs
+  -- (the last `mem` lines, `memLines`: the first about a minute in)
+  let mut memAt ← Sys.monoMs
   let mut reported ← Sys.monoMs
   let mut reportedAt : UInt64 := 0
   let mut waiting : Array Waiting := Array.emptyWithCapacity 256
@@ -6395,6 +6435,9 @@ def run (opts : ReplayOptions) : IO Unit := do
         IO.println (fetch.line fetchNow)
         if workers.size != 0 then
           IO.println (Phase.workersLine phases)
+        if now - memAt >= memEvery then
+          memAt := now
+          memLines world final waiting tree
         fetch := {}
         reported := now
         reportedAt := n
@@ -6406,6 +6449,9 @@ def run (opts : ReplayOptions) : IO Unit := do
         IO.println (Phase.line phases (Phase.at_ phases Phase.mark - since) (n - sinceN) (if wf >= workerFaultsAt then wf - workerFaultsAt else 0))
         if workers.size != 0 then
           IO.println (Phase.workersLine phases)
+        if now - memAt >= memEvery then
+          memAt := now
+          memLines world final waiting tree
         workerFaultsAt := wf
         since := Phase.at_ phases Phase.mark
         phases := Phase.restart phases
@@ -6476,6 +6522,9 @@ def run (opts : ReplayOptions) : IO Unit := do
         IO.println (fetch.line fetchNow)
         if workers.size != 0 then
           IO.println (Phase.workersLine phases)
+        if now - memAt >= memEvery then
+          memAt := now
+          memLines world final waiting tree
         fetch := {}
         reported := now
         reportedAt := n
@@ -6507,6 +6556,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       IO.println (fetch.line (Fetch.sample askSlot askFirst final.slot (← Sys.monoMs) askFetcher.size.toUInt64 asking.busy waiting).1)
     if workers.size != 0 then
       IO.println (Phase.workersLine phases)
+    memLines world final waiting tree
   if live then
     let saved ← checkpoint world dir blocksDir opts.keepBlocks savedSlot final
     -- (and the accounts in use, for the next start: `warm`)
