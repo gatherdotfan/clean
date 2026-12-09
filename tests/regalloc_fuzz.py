@@ -171,9 +171,16 @@ class Gen:
                           f"(if {x} == {y} then (11 : UInt64) else (12 : UInt64))",
                           f"(let q := {x}; if q == q then (13 : UInt64) else (14 : UInt64))",
                           f"(if key32 {u} {n} {v} == key32 {u2} {n2} {v2} then (15 : UInt64) else (16 : UInt64))",
-                          f"(let q := key32 {u} {n} {v}; if q == key32 {u2} {n2} {v2} then (17 : UInt64) else digB q)"])
+                          f"(let q := key32 {u} {n} {v}; if q == key32 {u2} {n2} {v2} then (17 : UInt64) else digB q)",
+                          f"(let q := #[{x}, key32 {u} {n} {v}]; let j := {n} % 2; if q[j]! == key32 {u2} {n2} {v2} then (18 : UInt64) else (q[j]!).size.toUInt64)",
+                          f"(let q := #[{x}, {y}]; let j := {n} % 2; digB q[j]! + (q[1 - j]!).size.toUInt64)"])
         elif p == "S":
-            e = r.choice([f"({x}).a", f"(digS {x})", f"({x}).c.toUInt64"])
+            # (with chains of reads from a variable: --regalloc-borrow reads them without references of their own)
+            y = self.ptr_expr(env, p, d - 1)
+            j = self.expr(env, "Nat", d - 1)
+            e = r.choice([f"({x}).a", f"(digS {x})", f"({x}).c.toUInt64",
+                          f"(let q := #[{x}, {y}]; let j := {j} % 2; digA (q[j]!).b + (q[j]!).a)",
+                          f"(let q := #[{x}, {y}]; let j := {j} % 2; (q[j]!).b.size.toUInt64 + digS q[1]!)"])
         elif p == "Option UInt64":
             e = r.choice([f"(digO {x})", f"(match {x} with | some y => y * 2 | none => 9)"])
         else:

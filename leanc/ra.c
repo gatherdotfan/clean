@@ -776,6 +776,38 @@ static int lower_deferred(Expr *a, char mode) {
 // An operand that only reads: what comes after it cannot change a variable through it.
 static bool reads_only(Expr *a) { return (a->kind == E_LOCAL && !a->move) || a->kind == E_INT || a->kind == E_STR; }
 
+// (--regalloc-borrow) A chain of field reads and array reads from a variable (not moved here) or a constant,
+// whose indices are numbers or variables: while the variable holds its root, every value along it is held, so
+// it can be read without references of its own, and reading it changes nothing but may panic (bounds), in the
+// order the usual lowering would.
+static bool borrow_chain(Expr *e) {
+  if (e->kind == E_LOCAL) return !e->move;
+  if (e->kind == E_GLOBAL) return true;
+  if (e->kind == E_PROJ) return borrow_chain(e->a);
+  if (e->kind == E_OP && (int)e->num == OP_ARR_GET && ty_is_ptr(e->type)) {
+    Expr *i = e->args[1];
+    return (i->kind == E_INT || (i->kind == E_LOCAL && !i->move)) && borrow_chain(e->args[0]);
+  }
+  return false;
+}
+static int lower_borrowed(Expr *e) {
+  if (e->kind == E_LOCAL || e->kind == E_GLOBAL) return lower_path(e);
+  if (e->kind == E_PROJ) return e_load(lower_borrowed(e->a), 16 + 8 * (i64)e->num, 64);
+  int o = lower_borrowed(e->args[0]);
+  int vi = lower(e->args[1]);
+  if (emits_check(e)) e_cmprm(vi, o, 8);
+  check(e, CC_AE, PANIC_BOUNDS);
+  return e_loadx(o, vi, 3, 64);
+}
+// Whether operand i of an operator may be read borrowed though it is not a path: a chain, and every other
+// operand only reads, so that nothing can let go of the chain's root before the operator has run.
+static bool borrow_operand(Expr **args, int n, const char *modes, int i) {
+  if (!opt_ra_borrow || modes[i] != 'b' || !ty_is_ptr(args[i]->type) || !borrow_chain(args[i])) return false;
+  for (int j = 0; j < n; j++)
+    if (j != i && !reads_only(args[j]) && !borrow_chain(args[j])) return false;
+  return true;
+}
+
 static void lower_operands(Expr **args, int n, const char *modes, int *vs, bool *temps) {
   // in live.c's order: the compound operands, then the deferred ones
   int order[66], k = 0; // (a structure update has up to 65)
@@ -787,7 +819,11 @@ static void lower_operands(Expr **args, int n, const char *modes, int *vs, bool 
     int i = order[q];
     bool deferred = operand_deferred(args[i], modes[i]);
     temps[i] = !deferred && modes[i] == 'b' && ty_is_ptr(args[i]->type);
-    vs[i] = deferred ? lower_deferred(args[i], modes[i]) : lower(args[i]);
+    if (!deferred && borrow_operand(args, n, modes, i)) {
+      temps[i] = false;
+      vs[i] = lower_borrowed(args[i]);
+    } else
+      vs[i] = deferred ? lower_deferred(args[i], modes[i]) : lower(args[i]);
     // A variable's own register is the value only until the variable changes: a later operand may move it
     // (#[x, x] leaves 0 in x before the stores) or assign it. Then the value goes into a register of its own.
     if (is_varv(vs[i]))
@@ -895,7 +931,12 @@ static int lower_call_to(int label, Expr **args, int n, const char *modes, const
         vs[i] = 0;
         continue;
       }
-      int v = deferred ? lower_deferred(a, modes[i]) : lower(a);
+      int v;
+      if (!deferred && borrow_operand(args, n, modes, i)) {
+        temps[i] = false;
+        v = lower_borrowed(a);
+      } else
+        v = deferred ? lower_deferred(a, modes[i]) : lower(a);
       vs[i] = v;
       if (!v && !ty_is_ptr(a->type)) continue; // a Unit: nothing to pass
       Ins *s = emit(I_STARG);
@@ -922,6 +963,12 @@ static int lower_call_to(int label, Expr **args, int n, const char *modes, const
 // Borrowed read of an indexable object: a pointer to it, and the index's value (if any). *temp: the pointer
 // is a new reference, to release after the read.
 static int lower_borrow(Expr *obj, Expr *idx, int *vi, bool *temp) {
+  if (opt_ra_borrow && !expr_is_path(obj) && borrow_chain(obj)) {
+    int o = lower_borrowed(obj);
+    if (idx) *vi = lower(idx);
+    *temp = false;
+    return o;
+  }
   if (expr_is_path(obj)) {
     if (idx) *vi = lower(idx);
     *temp = false;
@@ -1549,6 +1596,11 @@ static int lower(Expr *e) {
     i64 off = 16 + 8 * (i64)e->num;
     if (expr_is_path(e->a)) {
       int d = e_load(lower_path(e->a), off, 64);
+      if (ty_is_ptr(e->type)) e_incm(d);
+      return d;
+    }
+    if (opt_ra_borrow && borrow_chain(e->a)) {
+      int d = e_load(lower_borrowed(e->a), off, 64);
       if (ty_is_ptr(e->type)) e_incm(d);
       return d;
     }
