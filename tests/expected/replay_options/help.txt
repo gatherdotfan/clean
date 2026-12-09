@@ -72,6 +72,10 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  the block names that are not held (index pages, then records), all at once, so that the
                  reads that follow, one at a time, find them in memory (the same is read either way); after
                  4 blocks in a row with fewer than 16 to ask for, every 16th block only, until one has more
+  --stakes-cache  keep in memory what an epoch's turn reads of every stake account and of the validators they
+                 are delegated to, read once at the start and changed as each block is made final, so that the
+                 turn reads none of them from the store (the same turn either way; about 150 bytes a stake
+                 account). Default: off, the turn reads them, with 32 processes reading ahead of it
   --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),
                  and a start reads them back into the account cache, many at once, before following (0: not)
   --save-slices US  save the state a slice at a time, each about US microseconds at most, between blocks, rather
