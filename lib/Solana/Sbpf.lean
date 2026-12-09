@@ -1,4 +1,5 @@
 import Solana.Native
+import Solana.TokenNative
 import Solana.BlsCalls
 import Solana.Features
 import Crypto.BigModExp
@@ -276,7 +277,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
   -- Agave makes it the program's address and no bytes before the program runs
   -- (`process_executable_chain`, program-runtime/src/invoke_context.rs:644-645 in 4.4.1). What a called
   -- program leaves stays for its caller to read.
-  let st0 := { st0 with trace := st0.trace.push ⟨depth, programId, metas, data, 0⟩, returnData := programId }
+  let st0 := { st0 with trace := st0.trace.push ⟨depth, programId, metas, data, 0, 0⟩, returnData := programId }
   if m.isBuiltin programId then
     -- built into the runtime. The compute budget program's work is done before the transaction runs, and the
     -- two older loaders no longer accept instructions.
@@ -315,6 +316,32 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
     return refused st0 "InvalidInstructionData"
   let p : Program := { loaded with heap := m.heap }
   let ⟨accounts0, units0, logs0, returnData0, _, _, _, trace0, _⟩ := st0
+  if m.tokenNative != 0 && loaded.handler == 1 then
+    -- p-token's commonest instructions as Lean (`Solana.TokenNative`): what the sBPF run would give, or the sBPF
+    -- run where the native path declines. (The frame of this instruction is the last: `execute` just added it.)
+    let heapUnits := units0 + ((p.heap + 32767) / 32768 - 1).toUInt64 * 8
+    let frameAt := trace0.size - 1
+    let plan := if m.keepImage && depth == 1 then TokenRun.no declinedOther 0 else tokenPlan m accounts0 metas data programId
+    let cost := if plan.declined == 0 then tokenUnits plan.path else none
+    let (known, own) := match cost with
+      | some c => (true, c)
+      | none => (false, 0)
+    let units := heapUnits + own
+    let why : UInt64 := if plan.declined != 0 then plan.declined else if !known || units >= m.budget then declinedUnits else 0
+    let what : UInt64 := ((plan.path &&& 0xFF) <<< 16) ||| (((plan.path >>> 8) &&& 0xFF) <<< 24)
+    let sbpf := { m with tokenNative := 0 }
+    if why != 0 then
+      return runProgram sbpf { st0 with trace := tagFrame trace0 frameAt ((3 : UInt64) ||| (why <<< 8) ||| what) } loaded programId metas data depth
+    let returnData := if plan.sets then programId ++ plan.returned else returnData0
+    if m.tokenNative == 1 then
+      return ⟨plan.accounts, units, logs0, returnData, finished, 0, "", tagFrame trace0 frameAt (1 ||| what), ByteArray.empty⟩
+    -- both ways: the sBPF run is the one kept, and any difference stops the instruction
+    let ref := runProgram sbpf st0 loaded programId metas data depth
+    let diff := tokenDiff ref plan.accounts units logs0 returnData
+    if diff == "" then
+      return { ref with trace := tagFrame ref.trace frameAt (2 ||| what) }
+    let detail := s!"TokenNativeShadowMismatch: path {hex64 plan.path}: {diff}"
+    return { ref with status := runtimeError, detail := detail, trace := tagFrame ref.trace frameAt (4 ||| what) }
   let mut accounts := accounts0
   -- a heap beyond the first 32 KiB costs 8 units per further 32 KiB
   let mut units := Fast.hot (units0 + ((p.heap + 32767) / 32768 - 1).toUInt64 * 8)

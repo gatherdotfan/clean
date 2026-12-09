@@ -97,6 +97,11 @@ def usage : String :=
   "                 block's own hash. Not with --live, which never builds on a block whose hash differs\n" ++
   "  --timing       say where each block's time went\n" ++
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
+  "  --token-native MODE  the Token program's commonest instructions as Lean code instead of sBPF, for the one\n" ++
+  "                 p-token build mainnet runs (known by its hash), where the outcome is a success and all is as\n" ++
+  "                 usual (else the sBPF runs): off (default), on, or shadow: run both ways, keep the sBPF run,\n" ++
+  "                 and stop at the first difference in units, logs, return data, accounts or outcome. With it on,\n" ++
+  "                 and no workers, each block says how many of its p-token instructions ran natively\n" ++
   "  --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and\n" ++
   "                 go on executing blocks meanwhile (by default the loop checks each before it goes on).\n" ++
   "                 Without --live they are always checked so, ahead of the blocks being executed\n" ++
@@ -4482,6 +4487,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- of the fees: what was paid per signature (half of it is burned), the rest being priority fees
   let mut signatureFees : UInt64 := 0
   let mut failedCount : UInt64 := 0
+  -- (`--token-native`: p-token's instructions, by how they ran: `Sbpf.tokenCount`)
+  let mut tokenCount : Array UInt64 := Array.emptyWithCapacity 0
   let mut units : UInt64 := 0
   -- the transactions charged (as a leader: chosen), and those of them the status cache keeps; as a leader,
   -- what the chain has processed already, the block's costs, and its entries' bytes
@@ -4808,6 +4815,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     units := units + receipt.units
     if receipt.error != "" then
       failedCount := failedCount + 1
+      -- (`--token-native shadow`: the native run of p-token and the sBPF one differed)
+      if RunBlock.findAt receipt.error.toUTF8 "TokenNativeShadowMismatch".toUTF8 0 == 0 then
+        fail s!"slot {slot}: transaction {t}: p-token run natively and as sBPF differ: {receipt.error}"
+    if machine.tokenNative != 0 then
+      tokenCount := Sbpf.tokenCount tokenCount receipt.frames
     if receipt.charged then
       fees := fees + receipt.fee
       let mut paidFor := tx.signatures.size.toUInt64
@@ -5139,6 +5151,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   if o.timing && hearChecker.size != 0 then
     IO.println s!"timing: slot {slot}: waited {Phase.at_ us Phase.checks / 1000} ms for the signature checks"
   let took := (← Sys.monoMs) - started
+  if tokenCount.size != 0 then
+    IO.println (Sbpf.tokenLine slot tokenCount)
   -- (following the chain, with --timing: what each block held, beside where its time went)
   if o.live && o.timing && !(block.bankHash.size == 32 && bankHash != block.bankHash) then
     IO.println s!"timing: slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
@@ -5384,6 +5398,8 @@ structure ReplayOptions where
   fetchers : Nat
   votes : UInt16
   interpret : Bool
+  /-- p-token natively (`--token-native`: `Sbpf.Machine.tokenNative`, 0 off, 1 on, 2 both ways) -/
+  tokenNative : UInt64
   checkers : Nat
   certsAside : Bool
   checkCerts : Bool
@@ -5422,6 +5438,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   -- say where each block's time went
   let mut timing := false
   let mut interpret := false
+  let mut tokenNative : UInt64 := 0
   let mut checkCodes := false
   let mut checkers := 3
   -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
@@ -5532,6 +5549,16 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
         else
           fail s!"--blake3 takes native or lean, not \"{v}\"\n{usage}"
           return none
+      else if a == "--token-native" then
+        if v == "off" then
+          tokenNative := 0
+        else if v == "on" then
+          tokenNative := 1
+        else if v == "shadow" then
+          tokenNative := 2
+        else
+          fail s!"--token-native takes off, on or shadow, not \"{v}\"\n{usage}"
+          return none
       else if a == "--program-cache" then
         -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
         match RunProgram.number v with
@@ -5617,7 +5644,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
-    interpret := interpret, checkers := checkers, certsAside := certsAside, checkCerts := checkCerts,
+    interpret := interpret, tokenNative := tokenNative, checkers := checkers, certsAside := certsAside, checkCerts := checkCerts,
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
@@ -5955,7 +5982,7 @@ def run (opts : ReplayOptions) : IO Unit := do
   manifest := { manifest with inflationFrom := ← inflationFromIn world manifest }
   IO.println s!"inflation    counted from slot {manifest.inflationFrom}"
   manifest := { manifest with inflation := inflationAfter manifest featureSlots manifest.slot }
-  let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := opts.interpret, features := features }
+  let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := opts.interpret, tokenNative := opts.tokenNative, features := features }
   -- the last block known to be final, and the blocks executed since that are not yet known to be
   let mut final : Chain := ⟨slot, ByteArray.empty, 0, ByteArray.empty, bankHash, sum, latest, recent, supply, height, machine, manifest,
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, owing, owingFrom, Array.emptyWithCapacity 0,

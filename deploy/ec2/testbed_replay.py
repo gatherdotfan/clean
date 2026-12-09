@@ -61,6 +61,9 @@ def matrix(definitions, args):
     # The certificates too are checked ahead, in the Prover process, with --signatures.
     add(signatures, "--check-certs")
     add([], "--blake3", "native")
+    # p-token natively: on, without workers and with them, and both ways (which stops at a difference)
+    add([], "--token-native", "on", "shadow")
+    add(workers, "--token-native", "on")
     add([], "--reward-workers", args.reward_workers)
 
     save_name, _, value = (args.save_flag or "").partition("=")
