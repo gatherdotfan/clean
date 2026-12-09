@@ -5070,7 +5070,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     if (closing[k]'hk.upper).key == incinerator then
       ashes := closing[k]'hk.upper
       ashesAt := k
-  let mut sent := ashesAt < closing.size
+  let mut sent := ashesAt != closing.size
   for was in touched do
     if was.key == incinerator then
       sent := true
