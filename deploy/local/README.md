@@ -47,6 +47,18 @@ deploy/local/cluster.sh status
 deploy/local/cluster.sh stop
 ```
 
+### Where a slot's time goes
+
+Started with `NODE_ARGS=--trace-blocks REPLAY_ARGS=--timing VOTE_ARGS=--timing`, the node says when each
+block was whole, verified and saved, the executor when it found each block, executed it and told the vote
+service (and, leading, when each piece of its block was cut into shreds and sent, and where the slot's time
+went), and the vote service when each vote was decided, recorded, signed and sent, all in the same monotonic
+microseconds. `deploy/local/latency.py $DATA/run` puts them together: the vote path from a block's last shred
+to the vote sent, stage by stage, with Agave's own on this client's blocks; the leader path of each slot led;
+and Agave's leader slots, from its log. `cluster.sh load` (`leansol load`) sends transfers at `RATE` a second
+for `LOAD_SECONDS` to the node's TPU over QUIC and to Agave's RPC (`LOAD_ARGS=--rpc-send 0`: the TPU only),
+from payers it funds from the faucet; it talks to 127.x.x.x only.
+
 To restart only the node, send SIGTERM to its process group (`run/node.pid`). The `stop` command does
 the same for every process it started. Logs go to `$DATA/run/`. Agave's own log, with a `bank frozen`
 line for each slot, is `$DATA/run/agave-validator.log`.

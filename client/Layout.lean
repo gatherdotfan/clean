@@ -217,6 +217,8 @@ structure Config where
   spool : String
   /-- The bytes kept free on the spool's disk: below that, blocks are not saved (`Spool`). -/
   spoolMinFree : UInt64
+  /-- Whether to say when each block was whole, verified and saved (`--trace-blocks`). -/
+  traceBlocks : Bool := false
   /-- The UDP port transactions are taken on over QUIC (advertised in gossip), or 0 for none; and the file of
   the ring they are passed on in (`Ipc.Ring.openFile`, `leansol replay --live --transactions`), or "" for none. -/
   tpuPort : UInt16

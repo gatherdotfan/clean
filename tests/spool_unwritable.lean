@@ -24,7 +24,7 @@ def main : IO Unit := do
   Sys.mkdir s!"{spool}/{slot}.block"
   let s : Follow.Slot := ⟨slot, leader, shreds, shreds.size.toUInt64, shreds.size - 1, Array.emptyWithCapacity 0,
     false, false, true, true, true, 0, 0, Block.Progress.none, 0, 0⟩
-  let after ← Follow.finish m seen spool 0 s ByteArray.empty
+  let after ← Follow.finish m seen spool 0 s ByteArray.empty false
   let saved := (← Sys.readFile s!"{spool}/{slot}.block" 8).size != 0
   IO.println s!"the block verified: {after.done && (← m.get M.blocksOk) == 1}"
   IO.println s!"the block saved: {saved}"

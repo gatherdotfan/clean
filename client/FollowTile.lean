@@ -236,7 +236,8 @@ def settle (s : Slot) : Slot × UInt64 × UInt64 := Id.run do
 reports it. The block is checked on its own at once; its link to its parent is
 checked through the shared table, now if the parent has been verified
 already, or when the parent is (by whichever tile verifies it). -/
-def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (minFree : UInt64) (s : Slot) (candidates : ByteArray) : IO Slot := do
+def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (minFree : UInt64) (s : Slot) (candidates : ByteArray)
+    (trace : Bool) : IO Slot := do
   if s.done then
     return s
   if !s.unchecked && s.pre.error != "" then
@@ -295,6 +296,10 @@ def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (minFree : UIn
         if said == 0 || now - said >= 60000 then
           if (← m.cas M.spoolFailedSaid said now) == said then
             IO.eprintln s!"leansol: cannot write slot {s.slot}'s block to {path} (blocks the spool could not take so far: {← m.get M.spoolFailed}; said at most once a minute)"
+      -- (with --trace-blocks: when its first shred came, when it was whole, verified and saved, in µs of
+      -- `Sys.nowUs`, the clock the executor and the vote service say their times by)
+      if trace then
+        IO.eprintln s!"trace: slot {s.slot}: first shred {if s.began >= 0x100000000 then (s.began - 0x100000000) * 1000 else 0}, whole {t0}, verified {t1}, saved {← Sys.nowUs}, {s.last + 1} data shreds{if s.unchecked then ", some by repair" else ""}"
     else
       m.add M.spoolSkipped 1
   m.add M.blocksOk 1
@@ -477,7 +482,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           let settled := { settled0 with bytes := settled0.bytes + shreds * Shred.dataPayload.toUInt64 }
           m.add M.shredsRecovered shreds
           m.add M.setsRecovered sets
-          next ← finish m sh.seenBase cfg.spool cfg.spoolMinFree settled (leaders ++ known)
+          next ← finish m sh.seenBase cfg.spool cfg.spoolMinFree settled (leaders ++ known) cfg.traceBlocks
           if next.done then
             m.add M.slotsRepaired 1
             next := { next with asked := true }
@@ -638,7 +643,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
               s := { ahead with checkUs := ahead.checkUs + (t1 - t0) }
             else
               s := ahead
-            s ← finish m sh.seenBase cfg.spool cfg.spoolMinFree s (leaders ++ known)
+            s ← finish m sh.seenBase cfg.spool cfg.spoolMinFree s (leaders ++ known) cfg.traceBlocks
             -- (counted only if the schedule names its signer, when there is a schedule: `Tip.Leaders.take`)
             seenLeaders := seenLeaders.take s.leader h.slot s.scheduled (schedule.size != 0)
             newest := seenLeaders.newest
