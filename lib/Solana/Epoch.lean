@@ -66,44 +66,44 @@ def allowance (percent portion clusterPortion clusterEffective : UInt64) : UInt6
 
 /-- A delegation's stake in `epoch`: effective, activating and deactivating. Each epoch's step of warming up
 or cooling down is at the `rate` of the epoch it steps into, by `rateFrom`, the first epoch at 9%. -/
-def status (d : Delegation) (epoch : UInt64) (history : ByteArray) (rateFrom : UInt64) : UInt64 × UInt64 × UInt64 := Id.run do
-  let mut effective := d.stake
+def statusOf (dStake dActivation dDeactivation : UInt64) (epoch : UInt64) (history : ByteArray) (rateFrom : UInt64) : UInt64 × UInt64 × UInt64 := Id.run do
+  let mut effective := dStake
   let mut activating : UInt64 := 0
   -- (an activation epoch of all ones marks the stake the chain began with: effective from the start)
-  if d.activation == 0xFFFFFFFFFFFFFFFF then
-    effective := d.stake
-  else if d.activation == d.deactivation || epoch < d.activation then
+  if dActivation == 0xFFFFFFFFFFFFFFFF then
+    effective := dStake
+  else if dActivation == dDeactivation || epoch < dActivation then
     effective := 0
-  else if epoch == d.activation then
+  else if epoch == dActivation then
     effective := 0
-    activating := d.stake
-  else if past history d.activation != 0 then
+    activating := dStake
+  else if past history dActivation != 0 then
     -- warming up, epoch by epoch, as fast as the cluster's history allows
-    let mut at_ := past history d.activation
-    let mut before := d.activation
+    let mut at_ := past history dActivation
+    let mut before := dActivation
     effective := 0
     for _ in [0:513] do
       if at_ == 0 || Wire.u64 history (at_ + 16).toNat == 0 then
         break
-      let newly := allowance (rate (before + 1) rateFrom) (d.stake - effective) (Wire.u64 history (at_ + 16).toNat) (Wire.u64 history (at_ + 8).toNat)
+      let newly := allowance (rate (before + 1) rateFrom) (dStake - effective) (Wire.u64 history (at_ + 16).toNat) (Wire.u64 history (at_ + 8).toNat)
       effective := effective + (if newly == 0 then 1 else newly)
-      if effective >= d.stake then
-        effective := d.stake
+      if effective >= dStake then
+        effective := dStake
         break
       before := before + 1
-      if before >= epoch || before >= d.deactivation then
+      if before >= epoch || before >= dDeactivation then
         break
       at_ := past history before
-    activating := d.stake - effective
-  if epoch < d.deactivation then
+    activating := dStake - effective
+  if epoch < dDeactivation then
     return (effective, activating, 0)
-  if epoch == d.deactivation then
+  if epoch == dDeactivation then
     return (effective, 0, effective)
   -- cooling down the same way
-  let mut at_ := past history d.deactivation
+  let mut at_ := past history dDeactivation
   if at_ == 0 then
     return (0, 0, 0)
-  let mut before := d.deactivation
+  let mut before := dDeactivation
   for _ in [0:513] do
     if at_ == 0 || Wire.u64 history (at_ + 24).toNat == 0 then
       break
@@ -116,6 +116,10 @@ def status (d : Delegation) (epoch : UInt64) (history : ByteArray) (rateFrom : U
   return (effective, 0, effective)
 
 -- ------------------------------------------------------------------ rewards
+
+/-- `statusOf` of a delegation. -/
+def status (d : Delegation) (epoch : UInt64) (history : ByteArray) (rateFrom : UInt64) : UInt64 × UInt64 × UInt64 :=
+  statusOf d.stake d.activation d.deactivation epoch history rateFrom
 
 /-- What the end of an epoch means for one stake account, if anything (`due`): its reward, its
 validator's commission on it, and the stake and credits it is left with. -/
@@ -139,34 +143,39 @@ if so the validator's last entry of credits (its epoch, the credits, the credits
 has none), `total` the stake delegated to the validator in the epoch, and `bps` its commission. Once the
 chain leaves out inert stake (`inert`: SIMD-0599), a delegation with none of it effective or activating in
 the epoch has no reward at all, not even one of nothing that notes its credits. -/
-def reward (d : Delegation) (epoch effective : UInt64) (active : Bool) (lamports minimum : UInt64) (admitted : Bool)
+def rewardOf (dStake dActivation dCredits : UInt64) (epoch effective : UInt64) (active : Bool) (lamports minimum : UInt64) (admitted : Bool)
     (creditsEpoch earnedTo creditsBefore total bps : UInt64) (inert : Bool) : Reward := Id.run do
   if inert && !active then
-    return ⟨false, 0, 0, d.stake, d.credits⟩
+    return ⟨false, 0, 0, dStake, dCredits⟩
   if !admitted then
-    return ⟨active && !(backed d.stake d.stake lamports minimum), 0, 0, d.stake, d.credits⟩
+    return ⟨active && !(backed dStake dStake lamports minimum), 0, 0, dStake, dCredits⟩
   let mut points : UInt64 := 0
-  let mut seen := d.credits
+  let mut seen := dCredits
   -- credits gone backwards, an epoch that paid nothing, or a stake made in this very epoch: no reward, but the credits are noted
-  let mut forced := earnedTo < d.credits || d.activation == epoch
-  if earnedTo < d.credits then
+  let mut forced := earnedTo < dCredits || dActivation == epoch
+  if earnedTo < dCredits then
     seen := earnedTo
-  else if earnedTo > d.credits && creditsEpoch == epoch then
-    let earned := earnedTo - (if d.credits < creditsBefore then creditsBefore else d.credits)
+  else if earnedTo > dCredits && creditsEpoch == epoch then
+    let earned := earnedTo - (if dCredits < creditsBefore then creditsBefore else dCredits)
     seen := earnedTo
     if earned != 0 && effective != 0 then
       if total == 0 then
         forced := true
       else
         points := Alpenglow.ratio earned effective total 1
-  let paid := forced || points != 0 || (active && seen != d.credits)
+  let paid := forced || points != 0 || (active && seen != dCredits)
   if forced then
     points := 0
   let staker := if bps >= 10000 then 0 else Alpenglow.ratio points (10000 - bps) 10000 1
-  let stake := if d.stake + staker < staker then 0xFFFFFFFFFFFFFFFF else d.stake + staker
-  if !paid && !(active && !(backed d.stake stake (lamports + staker) minimum)) then
-    return ⟨false, 0, 0, d.stake, d.credits⟩
-  return ⟨true, staker, points - staker, stake, if paid then seen else d.credits⟩
+  let stake := if dStake + staker < staker then 0xFFFFFFFFFFFFFFFF else dStake + staker
+  if !paid && !(active && !(backed dStake stake (lamports + staker) minimum)) then
+    return ⟨false, 0, 0, dStake, dCredits⟩
+  return ⟨true, staker, points - staker, stake, if paid then seen else dCredits⟩
+
+/-- `rewardOf` of a delegation. -/
+def reward (d : Delegation) (epoch effective : UInt64) (active : Bool) (lamports minimum : UInt64) (admitted : Bool)
+    (creditsEpoch earnedTo creditsBefore total bps : UInt64) (inert : Bool) : Reward :=
+  rewardOf d.stake d.activation d.credits epoch effective active lamports minimum admitted creditsEpoch earnedTo creditsBefore total bps inert
 
 /-- The 32-byte keys of `keys`, each of them once. -/
 def distinct (keys : ByteArray) : ByteArray := Id.run do
@@ -197,6 +206,13 @@ bytes each are hashed where they lie, `SipHash.hash13Of64`.) -/
 def partitionHash (seed key : ByteArray) : UInt64 :=
   if seed.size == 32 && key.size == 32 then SipHash.hash13Of64 0 0 seed 0 key 0
   else SipHash.hash13 0 0 (seed ++ key)
+
+/-- `partitionHash seed (rows.extract at_ (at_ + 32))` for an address that lies whole in `rows`, read in place;
+otherwise of what of it there is. -/
+def partitionHashAt (seed rows : ByteArray) (at_ : Nat) : UInt64 :=
+  if seed.size == 32 && 32 <= rows.size && at_ <= rows.size - 32 then SipHash.hash13Of64 0 0 seed 0 rows at_
+  else if 32 <= rows.size && at_ <= rows.size - 32 then partitionHash seed (rows.extract at_ (rows.size - (rows.size - 32 - at_)))
+  else partitionHash seed (rows.extract at_ rows.size)
 
 /-- Which of `partitions` blocks pays the reward of the stake account `key`: the blocks are numbered from
 the one after the epoch's first, whose parent's blockhash is `seed`. -/

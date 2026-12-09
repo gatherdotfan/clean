@@ -3,6 +3,7 @@ import RunReplay
 /-! An epoch's turn (`RunReplay.turn`) on its own, timed, and what it works out written down, to compare builds.
 
     epoch_turn STATE OUT turn [BALLAST_MB [WORKERS]]
+    epoch_turn STATE OUT cached [BALLAST_MB [WORKERS]]
     epoch_turn STATE OUT reads
 
 STATE is a store `ledger stakes` made (deploy/ec2/bench/ledger.lean), only read; OUT a new directory. `turn` lists
@@ -13,8 +14,13 @@ where each block's begin, and the stakes of the epoch after. Two builds that wor
 file, byte for byte. With BALLAST_MB, the process first holds that much memory of its own, written to, as a node
 that has run for a while does (mainnet's held 3.5 GB at epoch 1107): a fork copies its page tables, and its
 pages written after a fork are copied once. With WORKERS, that many processes work the turn out
-(`RunReplay.turnWith`, as `replay --reward-workers` does), which must write the same file; it then also says where
+(`RunReplay.turnWith`, as `replay --reward-workers` does), which must write the same file. Either way it says where
 the time went (the `timing:` line, as replay's).
+
+`cached` makes a stakes cache first (`RunReplay.buildStakes`, as `replay --stakes-cache` does at its start: the
+line it says, with how long it took), then works out the turn from it (`RunReplay.turnCached`), timed the same and
+to the same turn.bin. Both say the process's memory as the turn began (VmRSS) and the most it held during it
+(VmHWM, set back to VmRSS just before: /proc/self/clear_refs).
 
 `reads` reads only what `turn` reads first, as main's `turn` does: every stake account in turn, and the validator
 each is delegated to as it is first met; for where the time goes.
@@ -24,10 +30,35 @@ the same file for both builds compared (deploy/ec2/bench/epoch-reads.sh does). -
 
 open RunReplay
 
+/-- A line of /proc/self/status (`VmRSS:`, `VmHWM:`), in MB: the number after it, in kB. -/
+def statusMb (field : String) : IO UInt64 := do
+  let b ← Sys.readFile "/proc/self/status" 65536
+  let f := field.toUTF8
+  let mut i := 0
+  while i + f.size <= b.size do
+    if Wire.eqAt b i f 0 f.size then
+      let mut n : UInt64 := 0
+      let mut j := i + f.size
+      while j < b.size && (b.get! j == 32 || b.get! j == 9) do
+        j := j + 1
+      while j < b.size && b.get! j >= 48 && b.get! j <= 57 do
+        n := 10 * n + (b.get! j - 48).toUInt64
+        j := j + 1
+      return n / 1024
+    i := i + 1
+  return 0
+
+/-- Sets the most memory this process has held (VmHWM) back to what it holds now. -/
+def clearPeak : IO Unit := do
+  let fd ← Sys.openFile "/proc/self/clear_refs" 1
+  if !Sys.isErr fd then
+    let _ ← Sys.write fd "5".toUTF8
+    Sys.close fd
+
 def main : IO Unit := do
   let args ← RunProgram.args
   if args.size < 4 then
-    IO.println "epoch_turn STATE OUT turn [BALLAST_MB [WORKERS]]  or  epoch_turn STATE OUT reads"
+    IO.println "epoch_turn STATE OUT turn|cached [BALLAST_MB [WORKERS]]  or  epoch_turn STATE OUT reads"
     return
   let stateDir := RunProgram.part args 1
   let out := RunProgram.part args 2
@@ -87,11 +118,20 @@ def main : IO Unit := do
     let done ← Sys.monoMs
     IO.println s!"reads: {keys.size / 32} stake accounts listed in {listed - start} ms; {delegated} delegated, to {validators.size} validators, read in {done - listed} ms"
     return
+  let sc ← if mode == "cached" then
+      (do
+        let (h, line) ← buildStakes world manifest
+        IO.println line
+        pure h)
+    else pure 0
+  let begun ← Sys.monoMs
   let keys := Epoch.distinct (world.allStakeKeys manifest)
   let listed ← Sys.monoMs
-  let (writes, supplyNow, rows, starts, nextStakes) ← turnWith workers (workers != 0) slot world machine manifest keys epoch manifest.capitalization manifest.blockHeight manifest.blockhash perBlock fee
+  let rss ← statusMb "VmRSS:"
+  clearPeak
+  let (writes, supplyNow, rows, starts, nextStakes) ← turnCached sc workers true slot world machine manifest keys epoch manifest.capitalization manifest.blockHeight manifest.blockhash perBlock fee
   let done ← Sys.monoMs
-  IO.println s!"turn: epoch {epoch}: {keys.size / 32} stake accounts listed in {listed - start} ms, the turn worked out in {done - listed} ms: {rows.size / 56} rewards over {starts.size - 1} blocks, {writes.size} accounts written ({workers} processes; ballast {ballast.size / 1048576} MB, {if ballast.size == 0 then 0 else ballast.get! (ballast.size / 2)})"
+  IO.println s!"turn: epoch {epoch}: {keys.size / 32} stake accounts listed in {listed - begun} ms, the turn worked out in {done - listed} ms: {rows.size / 56} rewards over {starts.size - 1} blocks, {writes.size} accounts written ({workers} processes; ballast {ballast.size / 1048576} MB, {if ballast.size == 0 then 0 else ballast.get! (ballast.size / 2)}){if sc != 0 then "; from the stakes cache" else ""}; memory {rss} MB as it began, {← statusMb "VmHWM:"} MB at most"
   let mut b := Wire.putU64 (ByteArray.emptyWithCapacity (rows.size + 65536)) supplyNow
   b := Wire.putU64 b writes.size.toUInt64
   for a in writes do

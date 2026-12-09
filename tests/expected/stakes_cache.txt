@@ -1,0 +1,33 @@
+made: 3003 stake accounts, 12 validators' accounts
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,548,690 lamports of commission and 2,174,413 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+1, as made: 3003 addresses, 2250 rewards, 16 accounts written, 11 validators next
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,548,690 lamports of commission and 2,174,413 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+1, as made: with the cache: the same; stake accounts 3003 from the cache, 0 from blocks not final, 0 read; validators 12, 0, 0
+epoch 5: 3000 stake accounts, 11 validators admitted; 1,548,690 lamports of commission and 2,174,413 of stake rewards, the latter to 2250 accounts over 1 blocks; the epoch's budget is 0
+1, as made: with the cache, in 3 processes: the same
+2: block made final taken in: true; 3004 stake accounts, 14 validators' accounts
+epoch 5: 3000 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+2, a block made final: 3004 addresses, 2086 rewards, 17 accounts written, 12 validators next
+epoch 5: 3000 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+2, a block made final: with the cache: the same; stake accounts 3004 from the cache, 0 from blocks not final, 0 read; validators 14, 0, 0
+epoch 5: 3000 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+2, a block made final: with the cache, in 3 processes: the same
+epoch 5: 3001 stake accounts, 12 validators admitted; 1,321,682 lamports of commission and 2,423,445 of stake rewards, the latter to 1921 accounts over 1 blocks; the epoch's budget is 0
+3, blocks not yet final above it: 3005 addresses, 1921 rewards, 17 accounts written, 12 validators next
+epoch 5: 3001 stake accounts, 12 validators admitted; 1,321,682 lamports of commission and 2,423,445 of stake rewards, the latter to 1921 accounts over 1 blocks; the epoch's budget is 0
+3, blocks not yet final above it: with the cache: the same; stake accounts 3001 from the cache, 4 from blocks not final, 0 read; validators 13, 2, 0
+epoch 5: 3001 stake accounts, 12 validators admitted; 1,321,682 lamports of commission and 2,423,445 of stake rewards, the latter to 1921 accounts over 1 blocks; the epoch's budget is 0
+3, blocks not yet final above it: with the cache, in 3 processes: the same
+epoch 5: 3001 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+4, an address the cache never saw: 3005 addresses, 2086 rewards, 17 accounts written, 12 validators next
+epoch 5: 3001 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+4, an address the cache never saw: with the cache: the same; stake accounts 3004 from the cache, 0 from blocks not final, 1 read; validators 14, 0, 0
+epoch 5: 3001 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+4, an address the cache never saw: with the cache, in 3 processes: the same
+5, made anew: 3004 stake accounts, 0 differing from the cache kept up to date
+epoch 5: 3000 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+5, made anew: 3004 addresses, 2086 rewards, 17 accounts written, 12 validators next
+epoch 5: 3000 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+5, made anew: with the cache: the same; stake accounts 3004 from the cache, 0 from blocks not final, 0 read; validators 14, 0, 0
+epoch 5: 3000 stake accounts, 12 validators admitted; 1,718,662 lamports of commission and 2,016,537 of stake rewards, the latter to 2086 accounts over 1 blocks; the epoch's budget is 0
+5, made anew: with the cache, in 3 processes: the same

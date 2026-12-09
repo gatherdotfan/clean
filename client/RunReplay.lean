@@ -24,6 +24,7 @@ import Prover
 import RunBlock
 import Asking
 import AccountCache
+import StakesCache
 import Alloc
 
 /-!
@@ -117,6 +118,10 @@ def usage : String :=
   "                 the block names that are not held (index pages, then records), all at once, so that the\n" ++
   "                 reads that follow, one at a time, find them in memory (the same is read either way); after\n" ++
   "                 4 blocks in a row with fewer than 16 to ask for, every 16th block only, until one has more\n" ++
+  "  --stakes-cache  keep in memory what an epoch's turn reads of every stake account and of the validators they\n" ++
+  "                 are delegated to, read once at the start and changed as each block is made final, so that the\n" ++
+  "                 turn reads none of them from the store (the same turn either way; about 150 bytes a stake\n" ++
+  "                 account). Default: off, the turn reads them, with 32 processes reading ahead of it\n" ++
   "  --warm N       with --live: a stop writes down the addresses of at most N accounts in use (default 2,000,000),\n" ++
   "                 and a start reads them back into the account cache, many at once, before following (0: not)\n" ++
   "  --save-slices US  save the state a slice at a time, each about US microseconds at most, between blocks, rather\n" ++
@@ -312,6 +317,23 @@ def World.recent (w : World) (key : ByteArray) : Option Sbpf.Account := Id.run d
   let at_ := w.held.find key
   if h : at_ < w.held.accounts.size then
     return some w.held.accounts[at_]
+  return none
+
+/-- The account at `key` as a block not yet final changed or read it (`top`, then `below`, the newest first), if
+one did: `recent` without what is held of the final world. -/
+def World.above (w : World) (key : ByteArray) : Option Sbpf.Account := Id.run do
+  let at_ := w.top.find key
+  if h : at_ < w.top.accounts.size then
+    return some w.top.accounts[at_]
+  if w.below.size != 0 then
+    let word := layerWord key
+    for hk : k in [0:w.below.size] do
+      have : k < w.below.size := hk.upper
+      let l := w.below[w.below.size - 1 - k]'(by omega)
+      if l.mayHave word then
+        let at_ := l.find key
+        if h : at_ < l.accounts.size then
+          return some l.accounts[at_]
   return none
 
 /-- Stops: the store cannot be read where its index says a record is. That is neither an account that is not
@@ -1296,18 +1318,6 @@ def commissionIn (m : Snapshot.Manifest) (epoch : UInt64) (vote : ByteArray) : U
       return v.commission
   return 0xFFFFFFFFFFFFFFFF
 
-/-- A stake account delegated in the epoch that ended, as `turn` finds it: its address, its delegation,
-its balance and the least it must hold, what it was worth in that epoch and whether it was active or
-activating, and the place of its validator among those met. -/
-structure Staked where
-  key : ByteArray
-  delegation : Epoch.Delegation
-  balance : UInt64
-  minimum : UInt64
-  effective : UInt64
-  active : Bool
-  validator : Nat
-
 /-- The account at `key` as `get` finds it, read only to have the store's pages it lies in in memory: one that
 cannot be read is taken for absent (whoever reads it for what it holds, with `get`, stops there). -/
 def World.peek (w : World) (key : ByteArray) : IO Sbpf.Account := do
@@ -1324,6 +1334,100 @@ def World.peek (w : World) (key : ByteArray) : IO Sbpf.Account := do
       if loc != Accounts.none_ then
         return ofRecord r
     return absent key
+
+/-- `a`'s delegation, lamports and the size of its data, as the turn takes them, if it is delegated stake. -/
+def delegatedOf (a : Sbpf.Account) : Option (Epoch.Delegation × UInt64 × Nat) :=
+  if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then some (Epoch.delegation a.data, a.lamports, a.data.size)
+  else none
+
+/-- The stake account at `key` as the turn takes it (`delegatedOf`), as `world` has it. With a stakes cache (`sc`
+not 0, `--stakes-cache`): as a block not yet final left it, if one did, else as the cache has it, else (not there,
+counted) read from the world; the same either way. -/
+def stakeAt (sc : UInt64) (world : World) (key : ByteArray) : IO (Option (Epoch.Delegation × UInt64 × Nat)) := do
+  if sc != 0 then
+    match world.above key with
+    | some a =>
+      StakesCache.bump sc StakesCache.cAbove
+      return delegatedOf a
+    | none =>
+      match ← StakesCache.stakeOf sc key with
+      | some s =>
+        StakesCache.bump sc StakesCache.cHits
+        return s
+      | none => StakesCache.bump sc StakesCache.cFallback
+  return delegatedOf (← world.get key)
+
+/-- The account at `key` (a validator's, which a delegation names) as `world` has it; with a stakes cache (`sc` not 0),
+as `stakeAt` finds a stake account. -/
+def voterAt (sc : UInt64) (world : World) (key : ByteArray) : IO Sbpf.Account := do
+  if sc != 0 then
+    match world.above key with
+    | some a =>
+      StakesCache.bump sc StakesCache.cVAbove
+      return a
+    | none =>
+      match ← StakesCache.voteOf sc key with
+      | some a =>
+        StakesCache.bump sc StakesCache.cVHits
+        return a
+      | none => StakesCache.bump sc StakesCache.cVFallback
+  world.get key
+
+/-- Sets bit `p` of the bits at `m`. -/
+def markBit (m p : UInt64) : IO Unit := do
+  let at_ := m + p / 8
+  Mem.store8 at_ ((← Mem.load8 at_) ||| ((1 : UInt64) <<< (p &&& 7)))
+
+/-- Bit `p` of the bits at `m`. -/
+def markedBit (m p : UInt64) : IO Bool := do
+  return ((← Mem.load8 (m + p / 8)) >>> (p &&& 7)) &&& 1 != 0
+
+/-- What a turn with a stakes cache (`sc`, not 0) needs to take a stake account from the cache's record in place, with
+nothing of it copied out (`turnCached`, `splitWork`): memory with a bit for each of the cache's stake records and then
+for each of its vote records, set where a block of `world` not yet final has that account (such an account is taken as
+`stakeAt` and `voterAt` take it, from the block); then a word for each vote record, where the turn's validator with that
+address is among its validators, plus one (0 while there is none). Returns its address, where the vote records' bits
+start, where their words do, and its length; all 0 with no cache, or no memory for it (then the turn takes each stake
+account by `stakeAt`). -/
+def turnMarks (sc : UInt64) (world : World) : IO (UInt64 × UInt64 × UInt64 × UInt64) := do
+  if sc == 0 then
+    return (0, 0, 0, 0)
+  let stakes ← StakesCache.count sc
+  let votes ← StakesCache.voteCount sc
+  let voteBits := (stakes / 64 + 1) * 8
+  let words := voteBits + (votes / 64 + 1) * 8
+  let len := (words + 8 * votes + 4095) &&& 0xFFFFFFFFFFFFF000
+  let m ← StakesCache.mapped len
+  if m == 0 then
+    return (0, 0, 0, 0)
+  for l in world.below.push world.top do
+    for a in l.accounts do
+      let p ← StakesCache.findStake sc a.key
+      if p != StakesCache.notFound then
+        markBit m p
+      let q ← StakesCache.findVote sc a.key
+      if q != StakesCache.notFound then
+        markBit (m + voteBits) q
+  return (m, voteBits, words, len)
+
+/-- How many words the turn keeps of each delegated stake account (`turnCached`, `splitWork`), in an array of numbers
+and no object of its own: where its address is among the turn's (`keys`), its delegation's stake, activation,
+deactivation and credits, its lamports, what its size must hold, its stake effective in the epoch that ended, and
+where its validator is among the turn's, with 2^32 more if any of its stake was effective or activating. -/
+def turnFlat : UInt64 := 9
+
+/-- A block made final (at `slot`, what it changed in `l`) changes the stakes cache `sc` as it changes the world
+(`World.settle`); one with no memory for it is dropped, and said so. -/
+def settleStakes (sc slot : UInt64) (l : Held) : IO Unit := do
+  if !(← StakesCache.settle sc l.accounts l.unsaved) then
+    IO.println s!"slot {slot}: stakes cache: no memory for what the block changed: dropped, an epoch's turn reads the stake accounts from the store"
+
+/-- What a stakes cache (`sc`) says of the turn's asking: how many stake and vote accounts it gave, how many blocks not
+yet final did, and how many were read from the world. -/
+def stakesLine (sc : UInt64) : IO String := do
+  if sc == 0 then
+    return ""
+  return s!"; stakes cache: {← StakesCache.counter sc StakesCache.cHits} stake accounts from it, {← StakesCache.counter sc StakesCache.cAbove} from blocks not yet final, {← StakesCache.counter sc StakesCache.cFallback} read; validators {← StakesCache.counter sc StakesCache.cVHits}, {← StakesCache.counter sc StakesCache.cVAbove}, {← StakesCache.counter sc StakesCache.cVFallback} read"
 
 /-- How many processes read ahead of `turn` (`readAhead`). Each has one read of the store in flight at a time. -/
 def readers : Nat := 32
@@ -1394,6 +1498,47 @@ def stopReading (pids : Array UInt64) : IO Unit := do
     -- wait4(pid, NULL, 0, NULL), again if a signal cut it short
     while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
       pure ()
+
+/-- A stakes cache (`StakesCache`, `--stakes-cache`) of `world` as it is now, with no block above the final ones: every
+stake account the run lists (`World.allStakeKeys`), the account of each validator they are delegated to, and those of
+the validators of the epochs whose stakes `manifest` records; read with `readers` processes reading ahead, as the
+turn reads them (`readAhead`). Returns its address, or 0 if there was no memory for it (the turn then reads the
+accounts from the world), and a line saying what it holds and how long it took to make. -/
+def buildStakes (world : World) (manifest : Snapshot.Manifest) : IO (UInt64 × String) := do
+  let started ← Sys.monoMs
+  let keys := Epoch.distinct (world.allStakeKeys manifest)
+  let count := keys.size / 32
+  let h ← StakesCache.create count 4096
+  if h == 0 then
+    return (0, "stakes cache: no memory for it: an epoch's turn reads the stake accounts from the store")
+  let reading ← readAhead world keys
+  let mut delegated : Nat := 0
+  let mut ok := true
+  for k in [0:count] do
+    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
+    ok := (← StakesCache.putStake h a) && ok
+    if StakesCache.isDelegated a then
+      delegated := delegated + 1
+      let voter := (Epoch.delegation a.data).voter
+      if (← StakesCache.findVote h voter) == StakesCache.notFound then
+        ok := (← StakesCache.putVote h (← world.get voter)) && ok
+  stopReading reading
+  for stakes in manifest.epochStakes do
+    for v in stakes.voters do
+      if (← StakesCache.findVote h v.vote) == StakesCache.notFound then
+        ok := (← StakesCache.putVote h (← world.get v.vote)) && ok
+  if !ok then
+    StakesCache.drop h
+    return (0, "stakes cache: no memory for all of it: an epoch's turn reads the stake accounts from the store")
+  return (h, s!"stakes cache {Fmt.thousands count.toUInt64} stake accounts ({Fmt.thousands delegated.toUInt64} delegated), {Fmt.thousands (← StakesCache.voteCount h)} validators' accounts: {(← StakesCache.used h) / 1048576} MB, read in {(← Sys.monoMs) - started} ms")
+
+/-- With `on` (`--stakes-cache`), `buildStakes`, saying what it made; else no stakes cache (0). -/
+def stakesFor (on : Bool) (world : World) (manifest : Snapshot.Manifest) : IO UInt64 := do
+  if !on then
+    return 0
+  let (h, line) ← buildStakes world manifest
+  IO.println line
+  return h
 
 /-- What a validator admitted to the next epoch pays for it, burned, in mainnet's slots of 200 ms (since slot
 454,896,000): 0.8 SOL. A turn charges what the slot params of the epoch's first block say (`Epoch.admissionFee`);
@@ -1649,7 +1794,9 @@ def Split.lo (s : Split) (i : UInt64) : UInt64 := if s.workers == 0 then 0 else 
 
 /-- Process `i`'s sums: [0] the cluster's effective, [8] activating, [16] deactivating stake in the epoch that
 ended as far as its share goes; [24] how many validators it met, [32] the sum of its stake rewards, [40] how many
-rows, [48] how many of its stake accounts are delegated. -/
+rows, [48] how many of its stake accounts are delegated; [56] with a stakes cache, how many of them a block not
+yet final gave (high 32 bits) and how many were read from the world (low 32: `stakeAt`'s counts, which it keeps
+in its own copy of the cache's memory). -/
 def Split.ctl (s : Split) (i : UInt64) : UInt64 := s.base + 64 * i
 
 /-- What this process sends: [0], [8], [16] the three sums; from [64], 48 bytes a validator. -/
@@ -1720,13 +1867,17 @@ def warmupFrom (w : World) (m : Snapshot.Manifest) : IO UInt64 := do
 pipe it is told to go on by, `done` the one it says it is through a phase by. It ends when told to stop, or when
 this process is gone. -/
 def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (machine : Sbpf.Machine) (keys : ByteArray)
-    (epoch : UInt64) (oldHistory blockhash : ByteArray) (rateFrom : UInt64) : IO Unit := do
+    (epoch : UInt64) (oldHistory blockhash : ByteArray) (rateFrom : UInt64) (sc : UInt64) : IO Unit := do
   let ended := epoch - 1
   -- (no further than the stake accounts go: the `min` changes nothing, and tells the prover so)
   let lo := min (s.lo me).toNat (keys.size / 32)
   let hi := min (s.lo (me + 1)).toNat (keys.size / 32)
-  -- ---- A: the stake accounts, their delegations and their stake in the epoch that ended (as `turn`)
-  let mut stakes : Array Staked := Array.emptyWithCapacity (hi - lo)
+  -- ---- A: the stake accounts, their delegations and their stake in the epoch that ended (as `turnCached`, each
+  -- as numbers in `flat`)
+  let (marks, voteBits, voteWords, marksLen) ← turnMarks sc world
+  let mut flat := ByteArray.emptyWithCapacity (8 * turnFlat * (hi - lo).toUInt64).toNat
+  let mut entries : UInt64 := 0
+  let mut hits : UInt64 := 0
   let mut voters : Array Sbpf.Account := Array.emptyWithCapacity 1024
   let mut voterSlots : Array UInt64 := Array.replicate 65536 0
   let mut before : Array UInt64 := Array.emptyWithCapacity 1024
@@ -1734,28 +1885,94 @@ def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (mach
   let mut activating : UInt64 := 0
   let mut deactivating : UInt64 := 0
   for k in [lo:hi] do
-    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
-    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
-      let d := Epoch.delegation a.data
-      let (e, warming, cooling) := Epoch.status d ended oldHistory rateFrom
+    let mut found := false
+    let mut stake : UInt64 := 0
+    let mut activation : UInt64 := 0
+    let mut deactivation : UInt64 := 0
+    let mut credits : UInt64 := 0
+    let mut lamports : UInt64 := 0
+    let mut size : UInt64 := 0
+    let mut voterAt_ : UInt64 := 0
+    let mut voterKey := ByteArray.empty
+    -- (with no cache, nothing here touches memory by address: official Lean's interpreter runs this path too)
+    let p ← if marks != 0 then StakesCache.findStakeAt sc (Unsafe.addr keys + 24 + 32 * k.toUInt64) else pure StakesCache.notFound
+    let mut inPlace := false
+    if p != StakesCache.notFound then
+      inPlace := !(← markedBit marks p)
+    if inPlace then
+      hits := hits + 1
+      let r ← StakesCache.stakeRecordAt sc p
+      let w ← Mem.load64 (r + 104)
+      if w >>> 32 == 2 then
+        found := true
+        stake ← Mem.load64 (r + 64)
+        activation ← Mem.load64 (r + 72)
+        deactivation ← Mem.load64 (r + 80)
+        credits ← Mem.load64 (r + 88)
+        lamports ← Mem.load64 (r + 96)
+        size := w &&& 0xFFFFFFFF
+        voterAt_ := r + 32
+    else
+      let got ← stakeAt sc world (keys.extract (32 * k) (32 * k + 32))
+      match got with
+      | none => pure ()
+      | some found_ =>
+        let (d, l, sz) := found_
+        found := true
+        stake := d.stake
+        activation := d.activation
+        deactivation := d.deactivation
+        credits := d.credits
+        lamports := l
+        size := sz.toUInt64
+        voterKey := d.voter
+    if found then
+      let (e, warming, cooling) := Epoch.statusOf stake activation deactivation ended oldHistory rateFrom
       effective := Alpenglow.saturating effective e
       activating := Alpenglow.saturating activating warming
       deactivating := Alpenglow.saturating deactivating cooling
-      let mut v := Sbpf.accountAt voterSlots voters d.voter
+      let q ← if marks == 0 then pure StakesCache.notFound
+        else if voterAt_ != 0 then StakesCache.findVoteAt sc voterAt_ else StakesCache.findVote sc voterKey
+      let mut byRecord := false
+      if q != StakesCache.notFound then
+        byRecord := !(← markedBit (marks + voteBits) q)
+      let mut v := Sbpf.notFound
+      if byRecord then
+        let w ← Mem.load64 (marks + voteWords + 8 * q)
+        if w != 0 then
+          v := (w - 1).toNat
+      else
+        if voterAt_ != 0 then
+          voterKey ← bytesOf voterAt_ 32
+        v := Sbpf.accountAt voterSlots voters voterKey
       if v == Sbpf.notFound then
+        if voterAt_ != 0 && voterKey.size == 0 then
+          voterKey ← bytesOf voterAt_ 32
         v := voters.size
-        voterSlots := Sbpf.accountLinkGrowing voterSlots voters d.voter
-        voters := voters.push (absent d.voter)
+        if byRecord then
+          Mem.store64 (marks + voteWords + 8 * q) (v.toUInt64 + 1)
+        else
+          voterSlots := Sbpf.accountLinkGrowing voterSlots voters voterKey
+        voters := voters.push (absent voterKey)
         before := before.push 0
       if h : v < before.size then
         before := before.set v (before[v] + e)
-      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+      let active : UInt64 := if e != 0 || warming != 0 then 1 else 0
+      flat := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64
+        (Wire.putU64 flat k.toUInt64) stake) activation) deactivation) credits) lamports)
+        (machine.rentMinimum (size &&& 0xFFFFFFFF).toNat)) e) (v.toUInt64 ||| (active <<< 32))
+      entries := entries + 1
+  if marks != 0 then
+    Sys.unmap marks marksLen
+    StakesCache.add sc StakesCache.cHits hits
   let ctl := s.ctl me
   Mem.store64 ctl effective
   Mem.store64 (ctl + 8) activating
   Mem.store64 (ctl + 16) deactivating
   Mem.store64 (ctl + 24) voters.size.toUInt64
-  Mem.store64 (ctl + 48) stakes.size.toUInt64
+  Mem.store64 (ctl + 48) entries
+  if sc != 0 then
+    Mem.store64 (ctl + 56) (((← StakesCache.counter sc StakesCache.cAbove) <<< 32) ||| ((← StakesCache.counter sc StakesCache.cFallback) &&& 0xFFFFFFFF))
   for h : j in [0:voters.size] do
     bytesTo (s.voter me j.toUInt64) (voters[j]'h.upper).key
     Mem.store64 (s.voter me j.toUInt64 + 32) (if h2 : j < before.size then before[j] else 0)
@@ -1764,10 +1981,13 @@ def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (mach
   -- ---- B: the stake of each in the new epoch, by the history with the epoch that ended
   let history := Epoch.historyWith oldHistory ended (← Mem.load64 s.glob) (← Mem.load64 (s.glob + 8)) (← Mem.load64 (s.glob + 16))
   let mut after : Array UInt64 := Array.replicate voters.size 0
-  for st in stakes do
-    let v := st.validator
+  let mut n : UInt64 := 0
+  while n < entries do
+    let o := 8 * turnFlat * n
+    n := n + 1
+    let v := (Wire.u64 flat (o + 64).toNat &&& 0xFFFFFFFF).toNat
     if h : v < after.size then
-      let (e, _, _) := Epoch.status st.delegation epoch history rateFrom
+      let (e, _, _) := Epoch.statusOf (Wire.u64 flat (o + 8).toNat) (Wire.u64 flat (o + 16).toNat) (Wire.u64 flat (o + 24).toNat) epoch history rateFrom
       after := after.set v (after[v] + e)
   for h : j in [0:after.size] do
     Mem.store64 (s.voter me j.toUInt64 + 40) (after[j]'h.upper)
@@ -1780,19 +2000,25 @@ def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (mach
     for i in [0:6] do
       terms := terms.push (← Mem.load64 (at_ + 8 * i.toUInt64))
   let inert := Features.has machine.features Features.inertStakes
-  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
-  let mut hashes := ByteArray.emptyWithCapacity (8 * stakes.size)
+  let mut rows := ByteArray.emptyWithCapacity (56 * entries).toNat
+  let mut hashes := ByteArray.emptyWithCapacity (8 * entries).toNat
   let mut stakeRewards : UInt64 := 0
   let mut kept : Array UInt64 := Array.replicate voters.size 0
-  for st in stakes do
-    let v := st.validator
+  let mut m : UInt64 := 0
+  while m < entries do
+    let o := 8 * turnFlat * m
+    m := m + 1
+    let last := Wire.u64 flat (o + 64).toNat
+    let v := (last &&& 0xFFFFFFFF).toNat
     if h : 6 * v + 5 < terms.size ∧ v < kept.size then
-      let r := Epoch.reward st.delegation ended st.effective st.active st.balance st.minimum (terms[6 * v]'(by omega) != 0)
+      let r := Epoch.rewardOf (Wire.u64 flat (o + 8).toNat) (Wire.u64 flat (o + 16).toNat) (Wire.u64 flat (o + 32).toNat) ended
+        (Wire.u64 flat (o + 56).toNat) (last >>> 32 != 0) (Wire.u64 flat (o + 40).toNat) (Wire.u64 flat (o + 48).toNat) (terms[6 * v]'(by omega) != 0)
         (terms[6 * v + 2]'(by omega)) (terms[6 * v + 3]'(by omega)) (terms[6 * v + 4]'(by omega)) (terms[6 * v + 5]'(by omega))
         (terms[6 * v + 1]'(by omega)) inert
       if r.due then
-        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (st.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
-        hashes := Wire.putU64 hashes (Epoch.partitionHash blockhash st.key)
+        let k := Wire.u64 flat o.toNat
+        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (keys.copySlice (32 * k).toNat rows rows.size 32) r.staker) r.stake) r.credits
+        hashes := Wire.putU64 hashes (Epoch.partitionHashAt blockhash keys (32 * k).toNat)
         stakeRewards := stakeRewards + r.staker
         kept := kept.set v (kept[v]'h.2 + r.commission) h.2
   bytesTo (s.rowAt me) rows
@@ -1847,7 +2073,7 @@ def splitGiveUp (pid : UInt64) (mine : Array UInt64) (base size : UInt64) (why :
 /-- `turn`, worked out by `workers` processes (see above). Returns "" and what `turn` returns; or why it could not
 (nothing is left of it then: `turn` works it out instead). -/
 def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
-    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock fee : UInt64)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock fee : UInt64) (sc : UInt64)
     : IO (String × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
   let started ← Sys.monoMs
   let ended := epoch - 1
@@ -1900,7 +2126,7 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
       if j != me then
         Sys.close (fdOf fds (4 * j))
         Sys.close (fdOf fds (4 * j + 3))
-    splitWork s i (fdOf fds (4 * me)) (fdOf fds (4 * me + 3)) world machine keys epoch oldHistory.data blockhash rateFrom
+    splitWork s i (fdOf fds (4 * me)) (fdOf fds (4 * me + 3)) world machine keys epoch oldHistory.data blockhash rateFrom sc
     Sys.exit 0
   -- (this process keeps the write ends of go, and their read ends too: then a write to one whose process has
   -- ended is no error; and the read ends of done)
@@ -1930,6 +2156,10 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
     activating := Alpenglow.saturating activating (← Mem.load64 (ctl + 8))
     deactivating := Alpenglow.saturating deactivating (← Mem.load64 (ctl + 16))
     staked := staked + (← Mem.load64 (ctl + 48))
+    if sc != 0 then
+      let w ← Mem.load64 (ctl + 56)
+      StakesCache.add sc StakesCache.cAbove (w >>> 32)
+      StakesCache.add sc StakesCache.cFallback (w &&& 0xFFFFFFFF)
     -- (how many validators a process met: no more than the stake accounts, the `min` tells the prover)
     let met := min (← Mem.load64 (ctl + 24)).toNat count
     for j in [0:met] do
@@ -1938,8 +2168,12 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
       if g == Sbpf.notFound then
         g := validators.size
         validatorSlots := Sbpf.accountLinkGrowing validatorSlots validators key
-        validators := validators.push (← world.get key)
+        validators := validators.push (← voterAt sc world key)
       Mem.store64 (s.voter i.toUInt64 j.toUInt64 + 56) g.toUInt64
+  -- (the stake accounts the cache gave the processes: those neither a block not yet final gave nor read)
+  if sc != 0 then
+    let other := (← StakesCache.counter sc StakesCache.cAbove) + (← StakesCache.counter sc StakesCache.cFallback)
+    StakesCache.add sc StakesCache.cHits (count.toUInt64 - other)
   let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
   let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
   for i in [0:k] do
@@ -2011,7 +2245,7 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
   let out ← turnClose world machine manifest epoch supply height blockhash perBlock fee oldHistory history validators before after kept
     admitted rows hashes stakeRewards staked.toNat
   if timing then
-    IO.println s!"timing: slot {slot}: epoch turn in {k} processes: started in {forked - started} ms; stake accounts read, their delegations and stake {doneA - forked} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; rows back, processes ended {back - doneC} ms; grouped by block and the rest {(← Sys.monoMs) - back} ms"
+    IO.println s!"timing: slot {slot}: epoch turn in {k} processes: started in {forked - started} ms; stake accounts read, their delegations and stake {doneA - forked} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; rows back, processes ended {back - doneC} ms; grouped by block and the rest {(← Sys.monoMs) - back} ms{← stakesLine sc}"
   return ("", out)
 
 /-- What the first block of `epoch` does before its transactions (`Solana.Epoch` has the arithmetic).
@@ -2022,12 +2256,16 @@ the stake account, its reward, and the stake and credits it then has), grouped b
 block's begin; and the stakes of the epoch after this one.
 
 With `workers` (`--reward-workers`), that many processes work it out (`turnSplit`), to the same result; else, or
-if they cannot, this one does, one stake account after another. With `timing`, it says where the time went. -/
-def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
+if they cannot, this one does, one stake account after another. With `timing`, it says where the time went.
+With a stakes cache (`sc` not 0, `--stakes-cache`), the stake accounts and their validators' come from it
+(`stakeAt`, `voterAt`), and none is read ahead; else from the world, with `readers` processes reading ahead. -/
+def turnCached (sc : UInt64) (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
     (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock fee : UInt64)
     : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
+  if sc != 0 then
+    StakesCache.restart sc
   if workers != 0 then
-    let (why, out) ← turnSplit workers timing slot world machine manifest keys epoch supply height blockhash perBlock fee
+    let (why, out) ← turnSplit workers timing slot world machine manifest keys epoch supply height blockhash perBlock fee sc
     if why == "" then
       return out
     IO.println s!"slot {slot}: epoch {epoch}: its stake rewards could not be worked out in {workers} processes ({why}): worked out here instead"
@@ -2036,65 +2274,152 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
   let ended := epoch - 1
   let oldHistory ← world.get Sbpf.stakeHistorySysvar
   let rateFrom ← warmupFrom world manifest
-  -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
+  -- ---- every delegated stake account, and the validators they are delegated to, as each is first met: each
+  -- stake account as numbers, `turnFlat` of them in `flat` (`turnEntry`), with no object of its own
   let count := keys.size / 32
-  let mut stakes : Array Staked := Array.emptyWithCapacity count
+  let (marks, voteBits, voteWords, marksLen) ← turnMarks sc world
+  let mut flat := ByteArray.emptyWithCapacity (8 * turnFlat * count.toUInt64).toNat
+  let mut entries : UInt64 := 0
+  let mut hits : UInt64 := 0
   let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
   let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
   let mut effective : UInt64 := 0
   let mut activating : UInt64 := 0
   let mut deactivating : UInt64 := 0
-  let reading ← readAhead world keys
+  -- (with a stakes cache, nothing to read ahead: the stake accounts are in memory)
+  let reading ← if sc != 0 then pure (Array.emptyWithCapacity 0 : Array UInt64) else readAhead world keys
   for k in [0:count] do
-    let a ← world.get (keys.extract (32 * k) (32 * k + 32))
-    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
-      let d := Epoch.delegation a.data
-      let (e, warming, cooling) := Epoch.status d ended oldHistory.data rateFrom
+    -- its numbers from the cache's record, where it has one that no block not yet final changes; else `stakeAt`
+    let mut found := false
+    let mut stake : UInt64 := 0
+    let mut activation : UInt64 := 0
+    let mut deactivation : UInt64 := 0
+    let mut credits : UInt64 := 0
+    let mut lamports : UInt64 := 0
+    let mut size : UInt64 := 0
+    let mut voterAt_ : UInt64 := 0
+    let mut voterKey := ByteArray.empty
+    -- (with no cache, nothing here touches memory by address: official Lean's interpreter runs this path too)
+    let p ← if marks != 0 then StakesCache.findStakeAt sc (Unsafe.addr keys + 24 + 32 * k.toUInt64) else pure StakesCache.notFound
+    let mut inPlace := false
+    if p != StakesCache.notFound then
+      inPlace := !(← markedBit marks p)
+    if inPlace then
+      hits := hits + 1
+      let r ← StakesCache.stakeRecordAt sc p
+      let w ← Mem.load64 (r + 104)
+      if w >>> 32 == 2 then
+        found := true
+        stake ← Mem.load64 (r + 64)
+        activation ← Mem.load64 (r + 72)
+        deactivation ← Mem.load64 (r + 80)
+        credits ← Mem.load64 (r + 88)
+        lamports ← Mem.load64 (r + 96)
+        size := w &&& 0xFFFFFFFF
+        voterAt_ := r + 32
+    else
+      let got ← stakeAt sc world (keys.extract (32 * k) (32 * k + 32))
+      match got with
+      | none => pure ()
+      | some found_ =>
+        let (d, l, sz) := found_
+        found := true
+        stake := d.stake
+        activation := d.activation
+        deactivation := d.deactivation
+        credits := d.credits
+        lamports := l
+        size := sz.toUInt64
+        voterKey := d.voter
+    if found then
+      let (e, warming, cooling) := Epoch.statusOf stake activation deactivation ended oldHistory.data rateFrom
       effective := Alpenglow.saturating effective e
       activating := Alpenglow.saturating activating warming
       deactivating := Alpenglow.saturating deactivating cooling
-      let mut v := Sbpf.accountAt validatorSlots validators d.voter
+      -- its validator: by the cache's vote record where it has one no block not yet final changes; else by address
+      let q ← if marks == 0 then pure StakesCache.notFound
+        else if voterAt_ != 0 then StakesCache.findVoteAt sc voterAt_ else StakesCache.findVote sc voterKey
+      let mut byRecord := false
+      if q != StakesCache.notFound then
+        byRecord := !(← markedBit (marks + voteBits) q)
+      let mut v := Sbpf.notFound
+      if byRecord then
+        let w ← Mem.load64 (marks + voteWords + 8 * q)
+        if w != 0 then
+          v := (w - 1).toNat
+      else
+        if voterAt_ != 0 then
+          voterKey ← bytesOf voterAt_ 32
+        v := Sbpf.accountAt validatorSlots validators voterKey
       if v == Sbpf.notFound then
+        if voterAt_ != 0 && voterKey.size == 0 then
+          voterKey ← bytesOf voterAt_ 32
         v := validators.size
-        validatorSlots := Sbpf.accountLink validatorSlots validators d.voter v
-        validators := validators.push (← world.get d.voter)
-      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+        if byRecord then
+          Mem.store64 (marks + voteWords + 8 * q) (v.toUInt64 + 1)
+        else
+          validatorSlots := Sbpf.accountLink validatorSlots validators voterKey v
+        validators := validators.push (← voterAt sc world voterKey)
+      let active : UInt64 := if e != 0 || warming != 0 then 1 else 0
+      flat := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64
+        (Wire.putU64 flat k.toUInt64) stake) activation) deactivation) credits) lamports)
+        (machine.rentMinimum (size &&& 0xFFFFFFFF).toNat)) e) (v.toUInt64 ||| (active <<< 32))
+      entries := entries + 1
   stopReading reading
+  if marks != 0 then
+    Sys.unmap marks marksLen
+    StakesCache.add sc StakesCache.cHits hits
   let doneA ← if timing then Sys.monoMs else pure 0
   -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
   -- the stake delegated to each validator in the epoch that ended, and in the new one
   let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
   let mut before : Vector UInt64 validators.size := Vector.replicate validators.size 0
   let mut after : Vector UInt64 validators.size := Vector.replicate validators.size 0
-  for s in stakes do
-    let v := s.validator
+  let mut i : UInt64 := 0
+  while i < entries do
+    let o := 8 * turnFlat * i
+    i := i + 1
+    let v := (Wire.u64 flat (o + 64).toNat &&& 0xFFFFFFFF).toNat
     if h : v < validators.size then
-      let (e, _, _) := Epoch.status s.delegation epoch history rateFrom
-      before := before.set v (before[v] + s.effective)
+      let (e, _, _) := Epoch.statusOf (Wire.u64 flat (o + 8).toNat) (Wire.u64 flat (o + 16).toNat) (Wire.u64 flat (o + 24).toNat) epoch history rateFrom
+      before := before.set v (before[v] + Wire.u64 flat (o + 56).toNat)
       after := after.set v (after[v] + e)
   let doneB ← if timing then Sys.monoMs else pure 0
   -- ---- the validators admitted to the epoch after this one, and every stake account's reward, and what its
   -- validator keeps of it
   let (admitted, isAdmitted, terms) := admission machine manifest ended epoch fee validators after
-  let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
+  let mut rows := ByteArray.emptyWithCapacity (56 * entries).toNat
   let mut stakeRewards : UInt64 := 0
   let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
-  for s in stakes do
-    let v := s.validator
+  let inert := Features.has machine.features Features.inertStakes
+  let mut m : UInt64 := 0
+  while m < entries do
+    let o := 8 * turnFlat * m
+    m := m + 1
+    let last := Wire.u64 flat (o + 64).toNat
+    let v := (last &&& 0xFFFFFFFF).toNat
     if h : v < validators.size then
-      let r := Epoch.reward s.delegation ended s.effective s.active s.balance s.minimum isAdmitted[v]
+      let r := Epoch.rewardOf (Wire.u64 flat (o + 8).toNat) (Wire.u64 flat (o + 16).toNat) (Wire.u64 flat (o + 32).toNat) ended
+        (Wire.u64 flat (o + 56).toNat) (last >>> 32 != 0) (Wire.u64 flat (o + 40).toNat) (Wire.u64 flat (o + 48).toNat) isAdmitted[v]
         (terms[4 * v + 1]'(by omega)) (terms[4 * v + 2]'(by omega)) (terms[4 * v + 3]'(by omega)) before[v] (terms[4 * v]'(by omega))
-        (Features.has machine.features Features.inertStakes)
+        inert
       if r.due then
-        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (s.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
+        let k := Wire.u64 flat o.toNat
+        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (keys.copySlice (32 * k).toNat rows rows.size 32) r.staker) r.stake) r.credits
         stakeRewards := stakeRewards + r.staker
         kept := kept.set v (kept[v] + r.commission)
   let doneC ← if timing then Sys.monoMs else pure 0
   let out ← turnClose world machine manifest epoch supply height blockhash perBlock fee oldHistory history validators before after kept
-    admitted rows ByteArray.empty stakeRewards stakes.size
+    admitted rows ByteArray.empty stakeRewards entries.toNat
   if timing then
-    IO.println s!"timing: slot {slot}: epoch turn here: stake accounts read, their delegations and stake {doneA - started} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; grouped by block and the rest {(← Sys.monoMs) - doneC} ms"
+    IO.println s!"timing: slot {slot}: epoch turn here: stake accounts read, their delegations and stake {doneA - started} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; grouped by block and the rest {(← Sys.monoMs) - doneC} ms{← stakesLine sc}"
   return out
+
+/-- `turnCached` with no stakes cache: the stake and vote accounts read from the world. -/
+def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock fee : UInt64)
+    : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) :=
+  turnCached 0 workers timing slot world machine manifest keys epoch supply height blockhash perBlock fee
 
 /-- `turnWith`, worked out here (no processes of its own but `readAhead`'s), saying nothing of its time. -/
 def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
@@ -2687,13 +3012,16 @@ structure Options where
   /-- before each block runs, ask the kernel to start reading where the store keeps the accounts it names that are
   not held, all at once (`World.hint`; `--store-hints`) -/
   storeHints : Bool := false
+  /-- the stake and vote accounts the epoch's turn reads, kept in memory as blocks are made final (`StakesCache`;
+  `--stakes-cache`): the address of its header, 0 for none (the turn reads them from the world) -/
+  stakesCache : UInt64 := 0
 
 /-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
 time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
   ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
-    0, false, 0, false⟩
+    0, false, 0, false, 0⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -4352,7 +4680,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let turnFrom ← Sys.monoMs
     let stakeKeys := Epoch.distinct (world.allStakeKeys manifest)
     let keysAt ← Sys.monoMs
-    let (writes, supplyNow, rows, starts, nextStakes) ← turnWith o.rewardWorkers o.timing slot world machine manifest stakeKeys epoch supply height latest perBlock fee
+    let sc ← if ← StakesCache.on o.stakesCache then pure o.stakesCache else pure 0
+    let (writes, supplyNow, rows, starts, nextStakes) ← turnCached sc o.rewardWorkers o.timing slot world machine manifest stakeKeys epoch supply height latest perBlock fee
     if o.timing then
       IO.println s!"slot {slot}: epoch {epoch} begins at block height {height}: its stake rewards worked out in {(← Sys.monoMs) - turnFrom} ms ({stakeKeys.size / 32} stake accounts listed in {keysAt - turnFrom} ms)"
     opening := writes
@@ -5420,6 +5749,8 @@ structure ReplayOptions where
   /-- `--give-back`: the bytes of free blocks each of the allocator's larger classes keeps when memory is given back
   after a save, an epoch's turn and the end of its payout (`Alloc.giveBack`; `giveBackOff`: none is) -/
   giveBack : UInt64
+  /-- `--stakes-cache`: the stake and vote accounts the epoch's turn reads kept in memory (`StakesCache`) -/
+  stakesCache : Bool := false
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -5462,6 +5793,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut cacheMost : UInt64 := 0xFFFFFFFFFFFFFFFF
   let mut cacheCheck := false
   let mut storeHints := false
+  let mut stakesCache := false
   -- with --live: how many addresses of accounts in use a clean stop writes down, for the next start to read back
   -- into the cache before it follows (`warm`; 0: neither)
   let mut warmMost : UInt64 := 2000000
@@ -5498,6 +5830,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--store-hints" then
       storeHints := true
+      i := i + 1
+    else if a == "--stakes-cache" then
+      stakesCache := true
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
@@ -5653,7 +5988,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
-    keepBlocks := keepBlocks, giveBack := giveBack }
+    keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6097,7 +6432,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut invalid : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
   let mut certified : UInt64 := 0
-  let o := { opts.block with snapshot := snapshotCache, genesis := genesis }
+  -- (with --stakes-cache: what an epoch's turn reads, read now, and kept as blocks are made final)
+  let o := { opts.block with snapshot := snapshotCache, genesis := genesis, stakesCache := ← stakesFor opts.stakesCache world manifest }
   -- ---- leading: the key, the schedule (who leads each slot), the epoch's nodes in turbine order and
   -- where they take shreds; the next block to make, on which chain, after which set of shreds, and when
   let leadSeed ← if identityFile != "" then Sys.readFile identityFile 64 else pure (Sha256.hash "a shadow leader".toUTF8)
@@ -6539,6 +6875,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       world := w1
       if h : 0 < c.layers.size then
         world := world.settle c.layers[0]
+        settleStakes o.stakesCache c.slot c.layers[0]
       let kept := descendants tree c
       for d in tree do
         if !(d.slot == c.slot && d.id == c.id) && chainAt kept d.slot d.id == Sbpf.notFound then
