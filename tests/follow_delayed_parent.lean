@@ -19,6 +19,6 @@ def main : IO Unit := do
   let parent := { Follow.newSlot ByteArray.empty slot 0 with
     leader := file.extract 8 40,
     data := shreds, count := shreds.size.toUInt64, last := shreds.size - 1, unchecked := true }
-  let _ ← Follow.finish metrics seen "" 0 parent ByteArray.empty
+  let _ ← Follow.finish metrics seen "" 0 parent ByteArray.empty false
   IO.println s!"verified parents: {← metrics.get M.blocksOk}, linked children: {← metrics.get M.blocksLinked}"
   IO.println s!"outstanding link: {← Follow.link seen child.slot}"

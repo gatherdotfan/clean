@@ -14,6 +14,8 @@
 #   deploy/local/cluster.sh replay     # execute the chain from it, block by block (`replay --live`)
 #   deploy/local/cluster.sh vote       # this client's vote service, sending (it has stake)
 #   deploy/local/cluster.sh transfer   # a few transfers through Agave's RPC, for blocks with transactions
+#   deploy/local/cluster.sh load       # transfers at RATE a second (1000) for LOAD_SECONDS (60), to this
+#                                      # node's TPU over QUIC and to Agave's RPC (`leansol load`)
 #   deploy/local/cluster.sh status     # one screen: slots, blocks, bank hashes, votes
 #   deploy/local/cluster.sh stop       # stop everything started here
 #
@@ -40,7 +42,10 @@
 # from genesis, which mainnet does not have yet; needs an Agave that knows it, 4.4 or later), PASS_OVER_THIRD
 # (set: `replay --pass-over-third`, so that Agave, leading after this client, has to switch parents), TICK_US
 # (microseconds a tick, 3125 by default: 12500 makes slots of 800 ms, which gives a slow machine's leader,
-# an emulated one for instance, time to make its blocks before Agave's timeouts skip them).
+# an emulated one for instance, time to make its blocks before Agave's timeouts skip them), WORKERS (the
+# executor's, default 2), and NODE_ARGS, REPLAY_ARGS, VOTE_ARGS, AGAVE_ARGS: more options for each (for
+# instance `NODE_ARGS=--trace-blocks REPLAY_ARGS=--timing VOTE_ARGS=--timing`, for where a slot's time goes:
+# deploy/local/latency.py reads those lines).
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -146,7 +151,7 @@ cmd_agave() {
     --ledger "$DATA/ledger" --bind-address 127.0.0.1 --gossip-port $GOSSIP --rpc-port $RPC \
     --dynamic-port-range 8100-8400 --allow-private-addr --no-port-check --no-os-network-limits-test \
     "${snapshots[@]}" --limit-ledger-size 50000000 \
-    --no-wait-for-vote-to-start-leader --no-xdp --full-rpc-api --log "$DATA/run/agave-validator.log"
+    --no-wait-for-vote-to-start-leader --no-xdp --full-rpc-api --log "$DATA/run/agave-validator.log" ${AGAVE_ARGS:-}
 }
 
 cmd_node() {  # (again after `snapshot`: it stops the node that runs and starts one with the store)
@@ -161,7 +166,7 @@ cmd_node() {  # (again after `snapshot`: it stops the node that runs and starts 
   [ -d "$DATA/state" ] && state=(--state "$DATA/state")
   started node "$BIN" --plain --entrypoint 127.0.0.1:$GOSSIP --identity "$DATA/keys/ours.key" \
     --port $NODE_PORT --tvu-port $NODE_PORT --metrics $METRICS --spool "$SPOOL" --spool-min-free "${SPOOL_MIN_FREE:-2}" \
-    --tpu-port $TPU_PORT --transactions "$RING" --vote-port $VOTE_PORT "${state[@]}"
+    --tpu-port $TPU_PORT --transactions "$RING" --vote-port $VOTE_PORT "${state[@]}" ${NODE_ARGS:-}
 }
 
 cmd_snapshot() {
@@ -174,13 +179,13 @@ cmd_snapshot() {
 
 cmd_replay() {
   started replay "$BIN" replay --state "$DATA/state" --blocks "$SPOOL" --live --node $METRICS \
-    --transactions "$RING" --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2 \
-    --genesis "$DATA/ledger/genesis.bin" ${PASS_OVER_THIRD:+--pass-over-third}
+    --transactions "$RING" --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers "${WORKERS:-2}" \
+    --genesis "$DATA/ledger/genesis.bin" ${PASS_OVER_THIRD:+--pass-over-third} ${REPLAY_ARGS:-}
 }
 
 cmd_vote() {
   started vote "$BIN" vote --identity "$DATA/keys/ours.key" --vote-account "$(pubkey ours-vote)" \
-    --state "$DATA/state" --node $METRICS --port $VOTE_PORT --events $EVENTS_PORT
+    --state "$DATA/state" --node $METRICS --port $VOTE_PORT --events $EVENTS_PORT ${VOTE_ARGS:-}
 }
 
 cmd_transfer() {
@@ -191,6 +196,14 @@ cmd_transfer() {
       --fee-payer "$(key_json faucet)" "$to" "0.0$i" --allow-unfunded-recipient 2>&1 | sed -nE '/Signature|rror/p' || status=1
   done
   return "$status"
+}
+
+cmd_load() {
+  [ -f "$DATA/keys/faucet.key" ] || python3 -c "import json,sys; open(sys.argv[2],'wb').write(bytes(json.load(open(sys.argv[1]))[:32]))" \
+    "$(key_json faucet)" "$DATA/keys/faucet.key" || exit 1
+  chmod 600 "$DATA/keys/faucet.key"
+  in_ns "$BIN" load --payer "$DATA/keys/faucet.key" --tpu 127.0.0.1:$TPU_PORT --rpc 127.0.0.1:$RPC \
+    --rate "${RATE:-1000}" --seconds "${LOAD_SECONDS:-60}" ${LOAD_ARGS:-}
 }
 
 cmd_status() {
@@ -229,6 +242,6 @@ cmd_stop() {  # TERM, to each one's process group: none handles INT, and a scrip
 AGAVE_SRC=${AGAVE_SRC:-$(cd "$AGAVE/../../agave-4.3.2" 2>/dev/null && pwd)}
 case "${1:-}" in
   _in_ns) shift; in_ns "$@" ;;
-  netns|genesis|agave|node|snapshot|replay|vote|transfer|status|stop) "cmd_$1" ;;
-  *) sed -n '7,19p' "$0"; exit 1 ;;
+  netns|genesis|agave|node|snapshot|replay|vote|transfer|load|status|stop) "cmd_$1" ;;
+  *) sed -n '7,21p' "$0"; exit 1 ;;
 esac

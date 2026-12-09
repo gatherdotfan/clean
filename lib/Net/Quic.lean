@@ -663,9 +663,14 @@ def Conn.frames (c0 : Conn) (level : Nat) (h : level < 3) (payload : ByteArray) 
       if o <= payload.size then
         c := { c with received := c.received.push (payload.extract a o) }
     else if kind == 0x10 || kind == 0x12 || kind == 0x13 || kind == 0x14 || kind == 0x16 || kind == 0x17 || kind == 0x19 then
-      -- limits on data and streams, and ids retired: one number each
-      let (_, a) := varAt payload o
+      -- limits on data and streams, and ids retired: one number each (a client keeps the server's grants of
+      -- bytes and of streams it may open one way, which only grow, for `Conn.sendStreams`)
+      let (value, a) := varAt payload o
       o := a
+      if !c.server && kind == 0x13 && value > c.streamLimit then
+        c := { c with streamLimit := value }
+      if !c.server && kind == 0x10 && value > c.dataLimit then
+        c := { c with dataLimit := value }
     else if kind == 0x11 || kind == 0x15 || kind == 0x05 then
       let (_, a) := varAt payload o
       let (_, b) := varAt payload a
@@ -869,6 +874,34 @@ def Conn.datagram (c : Conn) (payload : ByteArray) : Conn × ByteArray :=
   let s := c.spaces[2]
   let d := { c with spaces := c.spaces.set 2 { s with owed := false }, waiting := 0, urgent := false }
   d.packet 2 (acknowledgement s.seen ++ putVar (ByteArray.empty.push 0x31) payload.size.toUInt64 ++ payload)
+
+/-- (a client) Transactions, each on a stream of its own that it opens and ends, as a TPU takes them, in as
+few packets as fit (each with an acknowledgement first): the connection after, the packets, and how many
+went (those past the streams or bytes the server has granted wait: `streamLimit`, `dataLimit`, which a
+client starts at what it assumes the server's parameters gave and raises as the server grants more;
+`ended` counts the streams opened, `dataTaken` their bytes). Nothing is sent again if lost. -/
+def Conn.sendStreams (c0 : Conn) (txs : Array ByteArray) : Conn × Array ByteArray × Nat := Id.run do
+  let mut c := c0
+  let mut out : Array ByteArray := Array.emptyWithCapacity 8
+  let mut frames := ByteArray.empty
+  let mut sent := 0
+  for tx in txs do
+    if c.ended >= c.streamLimit || c.dataTaken + tx.size.toUInt64 > c.dataLimit then
+      break
+    let frame := putVar (putVar (ByteArray.empty.push 0x0b) (4 * c.ended + 2)) tx.size.toUInt64 ++ tx
+    if frames.size != 0 && frames.size + frame.size > 1150 then
+      let (d, packet) := c.packet 2 (acknowledgement c.spaces[2].seen ++ frames)
+      c := d
+      out := out.push packet
+      frames := ByteArray.empty
+    frames := frames ++ frame
+    c := { c with ended := c.ended + 1, dataTaken := c.dataTaken + tx.size.toUInt64 }
+    sent := sent + 1
+  if frames.size != 0 then
+    let (d, packet) := c.packet 2 (acknowledgement c.spaces[2].seen ++ frames)
+    c := d
+    out := out.push packet
+  return ({ c with spaces := c.spaces.set 2 { c.spaces[2] with owed := false }, waiting := 0, urgent := false }, out, sent)
 
 /-- A packet that keeps the connection alive, or one that ends it. -/
 def Conn.ping (c : Conn) : Conn × ByteArray := c.packet 2 ((acknowledgement c.spaces[2].seen).push 1)

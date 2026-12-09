@@ -11,6 +11,7 @@ import RunSnapshot
 import RunReplay
 import RunQuic
 import RunVote
+import RunLoad
 import Solana.LeaderSchedule
 import BlockTile
 import TurbineTile
@@ -61,6 +62,8 @@ def usage : String :=
   "  --spool DIR         save every block verified that way in DIR, for `leansol replay --live` to execute\n" ++
   "  --spool-min-free GB keep this much free on the spool's disk: below it blocks are not saved (and the\n" ++
   "                      node says so), and replay fetches them from validators (default 40)\n" ++
+  "  --trace-blocks      say when each block received was whole, verified and saved (monotonic µs), to\n" ++
+  "                      measure what follows a block's last shred (off by default)\n" ++
   "  --block-interval S  fetch a recent block from validators and verify it every S seconds\n" ++
   "                      (default 5; 0 = never)\n" ++
   "  --duration SECONDS  exit after this long (default: run until interrupted)\n" ++
@@ -88,7 +91,9 @@ def usage : String :=
   "       leansol quic IP:PORT [PROTOCOL]    open the kind of connection validators vote over,\n" ++
   "                                          and say who answered\n" ++
   "       leansol vote [options]             vote on the blocks the executor reports, and exchange votes\n" ++
-  "                                          with the other validators (see `leansol vote --help`)\n"
+  "                                          with the other validators (see `leansol vote --help`)\n" ++
+  "       leansol load [options]             transactions at a steady rate to this node's TPU, on loopback\n" ++
+  "                                          only (the local cluster's load: `leansol load --help`)\n"
 
 def die (msg : String) : IO Unit := do
   IO.eprintln s!"leansol: {msg}"
@@ -210,6 +215,9 @@ def main : IO Unit := do
   if command == "vote" then
     RunVote.main
     return
+  if command == "load" then
+    RunLoad.main
+    return
   if command == "account" then
     RunSnapshot.account
     return
@@ -227,6 +235,7 @@ def main : IO Unit := do
   let mut net := "uring"
   let mut spool := ""
   let mut spoolMinFree := Spool.defaultMinFree
+  let mut traceBlocks := false
   let mut stateDir := ""
   let mut duration := 0
   let mut plain := !(← Sys.isTty 1)
@@ -243,6 +252,9 @@ def main : IO Unit := do
       return
     else if a == "--plain" then
       plain := true
+      i := i + 1
+    else if a == "--trace-blocks" then
+      traceBlocks := true
       i := i + 1
     else if a == "--json" then
       jsonOut := true
@@ -430,7 +442,7 @@ def main : IO Unit := do
   let cfg : Config :=
     { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule, epochSchedule := epochSchedule, staked := staked, stakedNext := stakedNext, epochStakes := epochStakes,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
-      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool, spoolMinFree := spoolMinFree,
+      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool, spoolMinFree := spoolMinFree, traceBlocks := traceBlocks,
       stateDir := stateDir, net := netMode, tpuPort := tpuPort, transactions := transactions }
   -- the HTTP endpoint is opened here, before forking, so that a port that
   -- is already taken is reported instead of silently missing

@@ -41,7 +41,9 @@ def usage : String :=
   "  --events N           the UDP port on 127.0.0.1 the executor reports to (default 8005)\n" ++
   "  --record FILE        the votes cast, on disk before any is sent (default DIR/vote-record.bin)\n" ++
   "  --shadow             everything but sending: says what it would vote (record: DIR/vote-record-shadow.bin)\n" ++
-  "  --seconds N          stop after N seconds\n"
+  "  --seconds N          stop after N seconds\n" ++
+  "  --timing             say when each block executed was heard, and each vote recorded, signed and sent\n" ++
+  "                       (monotonic µs, the clock the node and the executor say their times by)\n"
 
 def fail (why : String) : IO Unit := do
   IO.eprintln s!"leansol vote: {why}"
@@ -138,6 +140,8 @@ structure Config where
   shadow : Bool
   record : String
   recordDir : String
+  /-- (`--timing`) say when each vote was recorded, signed and sent -/
+  timing : Bool
   deriving Inhabited
 
 /-- The voting side of the service: the rules' state, the votes heard and certificates known, what
@@ -310,8 +314,10 @@ def Side.act (s0 : Side) (cfg : Config) (now : UInt64) : IO Side := do
           allowed := allowed.push a
         else
           IO.println s!"left out: a vote of kind {a.kind} in slot {a.slot} (a fourth fallback, or before the record)"
+      let recordFrom ← if cfg.timing then Sys.nowUs else pure 0
       if !(← Sys.writeFileDurable cfg.record cfg.recordDir (recordFile cfg.me s.st)) then
         fail s!"cannot write the record of votes to {cfg.record}: stopping rather than vote without it"
+      let recorded ← if cfg.timing then Sys.nowUs else pure 0
       for a in allowed do
         match s.signed cfg a with
         | none =>
@@ -320,6 +326,8 @@ def Side.act (s0 : Side) (cfg : Config) (now : UInt64) : IO Side := do
             IO.println s!"not among the validators of epoch {epoch} (vote account, identity and BLS key), or they are not known yet (the executor writes them down): votes are recorded, not sent"
             s := { s with outside := epoch + 1 }
         | some (e, rank, m) =>
+          if cfg.timing then
+            IO.println s!"timing: slot {a.slot}: vote {m.kind} decided {recordFrom}, recorded {recorded}, signed {← Sys.nowUs}"
           if s.sending then
             s := { s with outbox := s.outbox.add (m.bytes cfg.version), cast := s.cast + 1 }
             let (pool, made) := s.pool.vote e rank m cfg.version
@@ -425,6 +433,30 @@ def send (port : Udp.Port) (l : Link) (packets : Array ByteArray) : IO Unit := d
   for p in packets do
     port.send l.ip l.port p
 
+/-- What may go out now (`Outbox.due`), to every peer this side has a connection open to. -/
+def sendDue (side0 : Side) (links0 : Array Link) (udp : Udp.Port) (cfg : Config) (now : UInt64) : IO (Side × Array Link) := do
+  let mut links := links0
+  let (outbox, due) := side0.outbox.due now
+  let side := { side0 with outbox := outbox }
+  if due.size != 0 then
+    let ls := links
+    for h : k in [0:ls.size] do
+      let l := ls[k]
+      if l.out && l.conn.established && !l.conn.closed then
+        let mut c := l.conn
+        for m in due do
+          let (after, packet) := c.datagram m
+          c := after
+          udp.send l.ip l.port packet
+        links := put links k { l with conn := c, sent := now }
+    if cfg.timing then
+      let at_ ← Sys.nowUs
+      for m in due do
+        match Votes.parse m cfg.version with
+        | none => pure ()
+        | some v => IO.println s!"timing: slot {v.slot}: message {v.kind} sent {at_}"
+  return (side, links)
+
 /-- The vote address of each validator the node knows of with this shred version, from its `/nodes.json`. -/
 def listing (nodeIp : UInt32) (nodePort : UInt16) (version : UInt64) : IO (Array (ByteArray × UInt64)) := do
   let b ← RunBlock.httpGet nodeIp nodePort "/nodes.json"
@@ -471,6 +503,7 @@ def main : IO Unit := do
   let mut recordPath := ""
   let mut shadow := false
   let mut seconds : UInt64 := 0
+  let mut timing := false
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -478,6 +511,9 @@ def main : IO Unit := do
     i := i + 2
     if a == "--shadow" then
       shadow := true
+      i := i - 1
+    else if a == "--timing" then
+      timing := true
       i := i - 1
     else if a == "--identity" then
       identityFile := v
@@ -526,7 +562,7 @@ def main : IO Unit := do
     IO.eprintln s!"leansol vote: the node tells gossip no vote address: validators cannot send votes here until it runs with --vote-port {listen}"
   else if advertised != listen then
     IO.eprintln s!"leansol vote: the node tells gossip votes go to port {advertised}, but they are taken here on {listen}"
-  let cfg : Config := ⟨me, account, secret, (Bls12381.generator.scale secret).toBytes false, version, shadow, record, dirOf record⟩
+  let cfg : Config := ⟨me, account, secret, (Bls12381.generator.scale secret).toBytes false, version, shadow, record, dirOf record, timing⟩
   let sock ← Sys.udpSocket
   if Sys.isErr (← Sys.bind sock 0 listen.toUInt16) then
     fail s!"cannot take UDP port {listen}"
@@ -570,6 +606,8 @@ def main : IO Unit := do
         break
       let kind := Wire.u8 d 0
       let b : Voter.Block := ⟨Wire.u64 d 1, d.extract 9 41⟩
+      if kind == 1 && d.size == 82 && cfg.timing then
+        IO.println s!"timing: slot {b.slot}: heard executed {← Sys.nowUs}{if Wire.u8 d 81 == 1 then "" else ", not valid"}"
       if kind == 1 && d.size == 82 && Wire.u8 d 81 == 1 then
         -- a block executed and found valid
         let parent : Voter.Block := ⟨Wire.u64 d 41, d.extract 49 81⟩
@@ -772,19 +810,9 @@ def main : IO Unit := do
         lk := { lk with conn := { lk.conn with received := Array.emptyWithCapacity 0 } }
         links := put links k lk
     -- ------------------------------------------------ what goes out
-    let (outbox, due) := side.outbox.due now
-    side := { side with outbox := outbox }
-    if due.size != 0 then
-      let ls := links
-      for h : k in [0:ls.size] do
-        let l := ls[k]
-        if l.out && l.conn.established && !l.conn.closed then
-          let mut c := l.conn
-          for m in due do
-            let (after, packet) := c.datagram m
-            c := after
-            udp.send l.ip l.port packet
-          links := put links k { l with conn := c, sent := now }
+    let (s2, l2) ← sendDue side links udp cfg now
+    side := s2
+    links := l2
     -- ------------------------------------------------ upkeep, every 20 ms
     if now - lastUpkeep >= 20 then
       lastUpkeep := now
