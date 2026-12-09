@@ -1,0 +1,4 @@
+random: 20000 checks agreed, 0 differed; 16672 fitted
+same costs at the end of each of 19 blocks: true
+same costs at the end: true (49998398 units, 2004 accounts)
+one account: 20 of 30 fitted, both ways

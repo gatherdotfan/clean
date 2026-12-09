@@ -1,12 +1,12 @@
 state store, blocks spool, live false, status ''
 workers 0, spin 18446744073709551615, dispatch 0, program cache 1073741824, reward workers 0
 fetchers 24, node 127.0.0.1:9184, signatures 3, timing false
-certs aside false, check certs false
+certs aside false, check certs false, wake on spool false, leader index false, leader deadline false
 state store, blocks spool, live true, status 'spool/replay.json'
 workers 5, spin 9, dispatch 7, program cache 12582912, reward workers 6
 fetchers 21, node 127.0.0.1:1000, signatures 2, timing true
-certs aside false, check certs false
+certs aside false, check certs false, wake on spool false, leader index false, leader deadline false
 state store, blocks spool, live false, status ''
 workers 0, spin 18446744073709551615, dispatch 0, program cache 1073741824, reward workers 0
 fetchers 24, node 127.0.0.1:9184, signatures 3, timing false
-certs aside true, check certs true
+certs aside true, check certs true, wake on spool true, leader index true, leader deadline true

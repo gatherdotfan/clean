@@ -270,6 +270,65 @@ def Costs.add (c0 : Costs) (cost allocated : UInt64) (accounts : Array UInt64) :
       c := { c with accounts := c.accounts.push a, units := c.units.push cost }
   return c
 
+/-! The same costs with an index of their accounts (`--leader-index`): `fits` and `add` above look at every
+account the block has written so far for each account a transaction writes, so a block's checks grow with
+the square of its accounts (10,000 transfers to fresh accounts: some 200 million comparisons). `slots` is an
+open-addressing table over the accounts' eight bytes (0: empty, else the position in `accounts` plus one),
+at most half full, and the answers are the same. -/
+
+/-- Where `slots` (a power of two in size) begins to look for `a`. -/
+def slotFor (a : UInt64) (size : Nat) : UInt64 := ((a * 0x9E3779B97F4A7C15) >>> 32) % size.toUInt64
+
+/-- The position of `a` in `c.accounts`, by `slots`, or `c.accounts.size`. -/
+def Costs.at_ (c : Costs) (slots : Array UInt64) (a : UInt64) : Nat := Id.run do
+  let first := slotFor a slots.size
+  for hi : i in [0:slots.size] do
+    let s := (slots[(first + i.toUInt64).toNat % slots.size]'(Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper))).toNat
+    if s == 0 then
+      return c.accounts.size
+    if (if h : s - 1 < c.accounts.size then c.accounts[s - 1] == a else false) then
+      return s - 1
+  return c.accounts.size
+
+/-- `slots` with `a` naming `position` (in the first empty place from where `a` begins). -/
+def linkAt (slots : Array UInt64) (a : UInt64) (position : Nat) : Array UInt64 := Id.run do
+  let first := slotFor a slots.size
+  for hi : i in [0:slots.size] do
+    let at_ := (first + i.toUInt64).toNat % slots.size
+    have : at_ < slots.size := Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper)
+    if slots[at_] == 0 then
+      return slots.set at_ (position.toUInt64 + 1)
+  return slots
+
+/-- `Costs.fits`, by the index. -/
+def Costs.fitsIn (c : Costs) (slots : Array UInt64) (cost allocated : UInt64) (accounts : Array UInt64) : Bool := Id.run do
+  if c.total + cost > blockUnits || cost > accountUnits || c.allocated + allocated > allocatedMost then
+    return false
+  for a in accounts do
+    let k := c.at_ slots a
+    if k < c.accounts.size && (if h : k < c.units.size then c.units[k] else 0) + cost > accountUnits then
+      return false
+  return true
+
+/-- `Costs.add`, keeping the index (doubled, from 1,024 places, whenever it would be over half full). -/
+def Costs.addIn (c0 : Costs) (slots0 : Array UInt64) (cost allocated : UInt64) (accounts : Array UInt64) : Costs × Array UInt64 := Id.run do
+  let mut c := { c0 with total := c0.total + cost, allocated := c0.allocated + allocated }
+  let mut slots := slots0
+  for a in accounts do
+    let k := c.at_ slots a
+    if h : k < c.units.size then
+      if k < c.accounts.size then
+        c := { c with units := c.units.set k (c.units[k] + cost) h }
+        continue
+    if 2 * (c.accounts.size + 1) > slots.size then
+      let mut bigger : Array UInt64 := Array.replicate (max 1024 (2 * slots.size)) 0
+      for hk : j in [0:c.accounts.size] do
+        bigger := linkAt bigger c.accounts[j] j
+      slots := bigger
+    slots := linkAt slots a c.accounts.size
+    c := { c with accounts := c.accounts.push a, units := c.units.push cost }
+  return (c, slots)
+
 -- ------------------------------------------------------------------ a block received, before it is voted on
 
 /-! A block another leader made is dead to Agave if a single transaction in it was processed before, or if

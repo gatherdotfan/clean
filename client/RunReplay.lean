@@ -120,6 +120,12 @@ def usage : String :=
   "                 go on executing blocks meanwhile (by default the loop checks each before it goes on).\n" ++
   "                 Without --live they are always checked so, ahead of the blocks being executed\n" ++
   "  --check-certs  check here too each certificate that process checks, and stop at the first difference\n" ++
+  "  --leader-index as a leader, keep the block's costs with an index of the accounts written (the same\n" ++
+  "                 choices; without it each check looks at every account the block has written)\n" ++
+  "  --leader-deadline as a leader, leave out the transactions held that have not run when the slot's time\n" ++
+  "                 is up, and close the block (without it all held at the slot's start run first)\n" ++
+  "  --wake-on-spool with --live: when there is nothing to do, wait for a block to be saved in the blocks\n" ++
+  "                 directory (inotify) instead of sleeping 20 ms before looking again\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). With --live, whose blocks were verified by\n" ++
   "                 whoever saved them and whose certificates are checked as they are relied on, the N\n" ++
@@ -158,6 +164,28 @@ def usage : String :=
 def fail (message : String) : IO Unit := do
   IO.eprintln s!"leansol replay: {message}"
   Sys.exit 1
+
+/-- (`--wake-on-spool`) An inotify descriptor that a file written and closed in `dir`, or moved there, makes
+readable; 0 if there can be none. -/
+def spoolWatch (dir : String) : IO UInt64 := do
+  let fd ← Sys.syscall 294 0x800 0 0 0 0 0
+  if Sys.isErr fd then
+    return 0
+  let cpath := dir.toUTF8.push 0
+  let r ← Sys.syscall 254 fd (Unsafe.addr cpath + 24) 0x88 0 0 0
+  if Sys.isErr r then
+    Sys.close fd
+    return 0
+  return fd
+
+/-- Waits at most `ms` for `fd` (`spoolWatch`) to be readable, and takes what it says (the loop then looks at
+the directory as it always does). -/
+def spoolWait (fd ms : UInt64) : IO Unit := do
+  let pfd := ((((ByteArray.emptyWithCapacity 8).push fd.toUInt8).push (fd >>> 8).toUInt8).push (fd >>> 16).toUInt8).push (fd >>> 24).toUInt8
+  let pfd2 := (((pfd.push 1).push 0).push 0).push 0
+  let _ ← Sys.syscall 7 (Unsafe.addr pfd2 + 24) 1 ms 0 0 0
+  let buf := Sys.scratch 4096
+  let _ ← Sys.syscall 0 fd (Unsafe.addr buf + 24) 4096 0 0 0
 
 /-- Stops at `slot` for `why`, first saying so in `file` (the status the node publishes, which the site shows
 and a watchdog can alert on; "" for none). -/
@@ -3013,6 +3041,11 @@ structure Options where
   /-- as a leader, choose which of the block's transactions go in (`Leader`), passing over the others; else
   the block is one received, and dead if Agave would find it so (`Leader.repeated`, `Leader.Tracker`) -/
   choose : Bool
+  /-- (`--leader-index`) as a leader, the block's costs kept with an index of its accounts (`Leader.Costs.fitsIn`) -/
+  leaderIndex : Bool := false
+  /-- (`--leader-deadline`) as a leader, the transactions held that have not run when the slot's time is up are
+  left out, and the block is closed; without it all held at the slot's start run, however long they take -/
+  leaderDeadline : Bool := false
   /-- where a stop is said, with its reason (`stopAt`; "" for nowhere) -/
   stopFile : String
   /-- the status cache of the slots before the snapshot (`StatusCache`): asked while the chain's own holds fewer
@@ -3049,7 +3082,7 @@ structure Options where
 time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
-  ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
+  ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, false, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
     0, false, 0, false, 0, false, false⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
@@ -5282,6 +5315,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let mut leadPassed : UInt64 := 0
   let mut leadRefused : UInt64 := 0
   let mut costs := Leader.Costs.empty
+  let mut costSlots : Array UInt64 := Array.emptyWithCapacity 0
   -- (a block received: what it costs as Agave counts it, within the limits of its slot; and the first limit
   -- it went over)
   let limits := Leader.limitsAt (SlotTime.at_ manifest.regimes slot)
@@ -5327,6 +5361,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           stream := { stream with offered := stream.offered.push (got[k]'h.2), times := stream.times.push came }
       if tl then
         leadOrderUs := leadOrderUs + ((← Sys.nowUs) - f2)
+      continue
+    -- (with --leader-deadline: once the slot's time is up, what is held and has not run is left out: the
+    -- branch above sends what was chosen and closes the block)
+    if streaming && o.leaderDeadline && (← Sys.monoMs) >= stream.deadline then
+      upto := candidates.size
       continue
     -- (which one now: the next in order; with workers, whichever answer comes first, each going out as soon
     -- as all it waits for are kept, to a free worker, or before, to the worker all it still waits for went to;
@@ -5577,12 +5616,18 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       let cost := Leader.cost tx receipt.limit (Bank.budget msg keys).loadedLimit
       let allocated := Leader.allocated tx
       let writes := Leader.writable tx keys
-      if !receipt.charged || !costs.fits cost allocated writes then
+      let fits := receipt.charged && (if o.leaderIndex then costs.fitsIn costSlots cost allocated writes else costs.fits cost allocated writes)
+      if !fits then
         if tl then
           leadCostUs := leadCostUs + ((← Sys.nowUs) - c0)
         leadRefused := leadRefused + 1
         continue
-      costs := costs.add (Leader.cost tx (min receipt.units receipt.limit) receipt.loaded) allocated writes
+      if o.leaderIndex then
+        let (c2, s2) := costs.addIn costSlots (Leader.cost tx (min receipt.units receipt.limit) receipt.loaded) allocated writes
+        costs := c2
+        costSlots := s2
+      else
+        costs := costs.add (Leader.cost tx (min receipt.units receipt.limit) receipt.loaded) allocated writes
       done := done.insert key
       entryBytes := entryBytes + size
       stream := stream.add raw
@@ -6238,6 +6283,8 @@ structure ReplayOptions where
   checkers : Nat
   certsAside : Bool
   checkCerts : Bool
+  /-- (`--wake-on-spool`) with --live, wake when a block is saved in the spool rather than every 20 ms -/
+  wake : Bool := false
   workerCount : Nat
   workerSpinUs : UInt64
   identityFile : String
@@ -6286,6 +6333,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut checkers := 3
   -- (with --live: the certificates that make blocks final checked by a process of their own, `Prover`)
   let mut certsAside := false
+  let mut wake := false
+  let mut leaderIndex := false
+  let mut leaderDeadline := false
   let mut checkCerts := false
   let mut workerCount := 0
   let mut workerSpinUs := Parallel.spinDefault
@@ -6358,6 +6408,15 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
+      i := i + 1
+    else if a == "--wake-on-spool" then
+      wake := true
+      i := i + 1
+    else if a == "--leader-index" then
+      leaderIndex := true
+      i := i + 1
+    else if a == "--leader-deadline" then
+      leaderDeadline := true
       i := i + 1
     else if a == "--check-certs" then
       checkCerts := true
@@ -6507,7 +6566,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     IO.println (if blake3 != 0 then "blake3       BLAKE3 1.8.9's AVX-512 code (--blake3 native)"
       else "blake3       --blake3 native, but this processor has no AVX-512 (or no code can be run here): the Lean code")
   let block : Options := {
-    live := live, lines := lines, timing := timing, follow := follow,
+    live := live, lines := lines, timing := timing, follow := follow, leaderIndex := leaderIndex,
+    leaderDeadline := leaderDeadline,
     trace := trace, traceSlot := traceSlot, cap := cap, choose := false,
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
@@ -6516,7 +6576,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
-    interpret := interpret, tokenNative := tokenNative, checkers := checkers, certsAside := certsAside, checkCerts := checkCerts,
+    interpret := interpret, tokenNative := tokenNative, checkers := checkers, certsAside := certsAside, checkCerts := checkCerts, wake := wake,
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
@@ -7019,6 +7079,7 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- (what the last block executed worked out ahead for the block expected next: `Ahead`)
   let mut ahead := Ahead.none
   -- (where the time goes, since `since`, when `sinceN` blocks were final: `Phase`)
+  let spoolFd ← if live && opts.wake then spoolWatch blocksDir else pure 0
   let mut phases ← Phase.start
   let mut since := Phase.at_ phases Phase.mark
   let mut workerFaultsAt ← faultsOf workerPids
@@ -7633,6 +7694,8 @@ def run (opts : ReplayOptions) : IO Unit := do
       savedSlot := saved1
       phases ← Phase.lap phases Phase.save
       prover ← prover.wait 0
+    else if spoolFd != 0 && !(prover.on && prover.out) then
+      spoolWait spoolFd 20
     else
       prover ← prover.wait 20
     phases ← Phase.lap phases Phase.sleep
