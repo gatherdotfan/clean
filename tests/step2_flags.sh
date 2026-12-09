@@ -115,4 +115,31 @@ for unwritable in t0 node.pid; do
         ! grep '^REPLAY ' "$STUB_LOG" || { echo "run started the executor with node.pid unwritable"; exit 1; } ;;
   esac
 done
+
+# ---- procs.log: each process's memory, its own, of files mapped, of shared memory (RssShmem) and its own shared
+# out (Pss_Anon), for the executor's main process, each worker and the workers together (on Linux only: /proc)
+if [ -r /proc/self/smaps_rollup ]; then
+  $real_sleep 30 &
+  child=$!
+  RUN="$tmp/procs" CHILD=$child REAL_SLEEP=$real_sleep bash -c '
+    set -eu
+    eval "$(sed -n "/^proc_raw() {/,/^}/p; /^machine_raw() {/,/^}/p; /^machine_sample() {/,/^}/p" "$1")"
+    DEVICES="" CLK_TCK=100 OWN_REPLAY=$$
+    running() { kill -0 "$1" 2>/dev/null; }
+    run_workers() { echo 1; }
+    children_by_start() { echo "$CHILD"; }
+    role_of() { echo "w$1"; }
+    mkdir -p "$RUN"
+    machine_sample; "$REAL_SLEEP" 1.2; machine_sample' _ "$step2"
+  kill "$child" 2>/dev/null || true
+  procs="$tmp/procs/procs.log"
+  [ "$(head -n 1 "$procs")" = "time role pid %cpu majflt/s %io_wait %runq_wait rss_own_MB rss_files_MB rss_shmem_MB pss_own_MB" ] \
+    || { echo "procs.log header:"; head -n 1 "$procs"; exit 1; }
+  for role in main w0 'workers(1)'; do
+    awk -v r="$role" '$2 == r && NF == 11 && $10 ~ /^(-|[0-9]+)$/ && $11 ~ /^[0-9]+$/ {ok = 1} END {exit !ok}' "$procs" \
+      || { echo "procs.log has no 11-column line for $role:"; cat "$procs"; exit 1; }
+  done
+else
+  echo "(no /proc/self/smaps_rollup here: procs.log's memory columns not checked)"
+fi
 echo 'shell checks passed'

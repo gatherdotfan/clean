@@ -1,4 +1,5 @@
 import Sys
+import Alloc
 import Solana.Wire
 import Solana.SbpfBase
 
@@ -31,9 +32,12 @@ namespace AccountCache
 
 def notFound : Nat := 0xFFFFFFFF
 
-/-- Bytes counted for an entry beyond its data and its hash: the account's objects (it, its address, its owner,
-its data's header) and its places in the arrays and the table. -/
-def overhead : UInt64 := 256
+/-- Bytes counted for an entry's places: in the arrays (the account, its hash, its mark) and in its table (a slot
+of 8 bytes in one at most half full). -/
+def places : UInt64 := 48
+
+/-- Bytes the allocator gives an account's own object (its header, four fields and its lamports: 56). -/
+def accountObject : UInt64 := 64
 
 /-- How many tables the addresses are spread over. -/
 def partCount : Nat := 4096
@@ -153,9 +157,14 @@ block, as the three above -/
 def cHintQuiet : UInt64 := 10
 def counters : UInt64 := 16
 
-/-- The bytes an entry is counted as. -/
+/-- The bytes an entry is counted as: what the allocator gives it (`Alloc.bytesFor`, a block of each array's class),
+not the bytes it asked for: so a hash of 2048 bytes is counted 4,160 (a block of 4 KiB, and the 64 bytes before it),
+and a token account's 165 bytes of data 192. Its places (`places`), the account (`accountObject`), its address, its
+owner (none for an absent account, which has the system program's, one array all share: `RunReplay.absent`), its
+data and its hash. A hashed token account is so 4,592 bytes, one without a hash 432, an absent one 176. -/
 def costOf (a : Sbpf.Account) (hash : ByteArray) : UInt64 :=
-  a.data.size.toUInt64 + hash.size.toUInt64 + overhead
+  let owner := if a.lamports == 0 && a.data.size == 0 then 0 else Alloc.bytesFor a.owner.size
+  places + accountObject + Alloc.bytesFor a.key.size + owner + Alloc.bytesFor a.data.size + Alloc.bytesFor hash.size
 
 structure Part where
   slots : Array UInt64
