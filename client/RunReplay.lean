@@ -123,6 +123,9 @@ def usage : String :=
   "                 than all at once (default 0: at once). The same is saved, at the same slots\n" ++
   "  --save-every N save the state every N blocks made final (with --live, as well as when it is due; without, to\n" ++
   "                 STATE/replay, deleting no block files). For benchmarks and tests of saving\n" ++
+  "  --give-back MB  after each save, epoch turn and last block of an epoch's payout, give the system back the\n" ++
+  "                 memory of the allocator's free blocks of 8 KiB to 64 MiB past MB MiB in each class (`Alloc.giveBack`;\n" ++
+  "                 default 8; off: never). Said in a `mem` line with --live or --timing\n" ++
   "  --keep-blocks DIR  with --live: move the file of each block a save passes into DIR (made if it is not there; on\n" ++
   "                 the file system of --blocks), rather than delete it: every block the run executed, kept\n" ++
   "  --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted\n" ++
@@ -5371,6 +5374,20 @@ def status (slot executed early certified tip savedSlot : UInt64) (stopped : Boo
     if b then recentEarly := recentEarly + 1
   return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"recentFinal\": {min recentAt recent.size.toUInt64}, \"recentEarly\": {recentEarly}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}, \"phases\": {phases}, \"fetch\": {fetch}}".toUTF8
 
+/-- `--give-back`'s default: each of the allocator's larger classes keeps 8 MiB of free blocks as they are when memory
+is given back (`Alloc.giveBack`), what the next requests of that class take. -/
+def giveBackDefault : UInt64 := 8 * 1048576
+
+/-- `--give-back off`: memory is never given back. -/
+def giveBackOff : UInt64 := 0xFFFFFFFFFFFFFFFF
+
+/-- When `due`, and `reserve` is not `giveBackOff`: `Alloc.giveBack reserve`, said in a `mem` line if `say`. -/
+def giveBackIf (due : Bool) (reserve : UInt64) (say : Bool) : IO Unit := do
+  if due && reserve != giveBackOff then
+    let line ← Alloc.giveBackLine reserve
+    if say then
+      IO.println s!"mem          {line}"
+
 /-- Flags used to open a replay and the block options they select. The store supplies the
 snapshot cache and the genesis file can supply a different slot-time regime. -/
 structure ReplayOptions where
@@ -5402,6 +5419,9 @@ structure ReplayOptions where
   saveEvery : UInt64
   /-- `--keep-blocks`: where a block's file goes once a save has passed it, rather than deleted ("": deleted) -/
   keepBlocks : String
+  /-- `--give-back`: the bytes of free blocks each of the allocator's larger classes keeps when memory is given back
+  after a save, an epoch's turn and the end of its payout (`Alloc.giveBack`; `giveBackOff`: none is) -/
+  giveBack : UInt64
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -5450,6 +5470,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut saveSlices : UInt64 := 0
   let mut saveEvery : UInt64 := 0
   let mut keepBlocks := ""
+  let mut giveBack := giveBackDefault
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -5585,6 +5606,19 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
           return none
       else if a == "--keep-blocks" then
         keepBlocks := v
+      else if a == "--give-back" then
+        if v == "off" then
+          giveBack := giveBackOff
+        else
+          match RunProgram.number v with
+          | some mb =>
+            if mb > 1048576 then
+              fail s!"--give-back {v}: more MiB than any machine has"
+              return none
+            giveBack := mb * 1048576
+          | none =>
+            fail s!"--give-back takes a number of MiB, or off, not {v}"
+            return none
       else if a == "--warm" then
         warmMost := if RunBlock.number v > 100000000 then 100000000 else RunBlock.number v
       else if a == "--account-cache" then
@@ -5621,7 +5655,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
-    keepBlocks := keepBlocks }
+    keepBlocks := keepBlocks, giveBack := giveBack }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6499,6 +6533,8 @@ def run (opts : ReplayOptions) : IO Unit := do
       -- it is final: what it changed joins the final world, and of the chains executed ahead only those
       -- built on it stay
       let turned := c.manifest.epochStakes.size != final.manifest.epochStakes.size
+      -- (and whether it paid the last of an epoch's stake rewards: then, as at a turn, memory is given back below)
+      let paidOut := final.owingFrom.size != 0 && c.owingFrom.size == 0
       -- (a save going on in slices first has its copy of what is held done: `Saving.beforeSettle`)
       let (sv1, w1) ← Saving.beforeSettleOf saving world
       saving := sv1
@@ -6543,6 +6579,8 @@ def run (opts : ReplayOptions) : IO Unit := do
       -- ---- with enough held, or after ten minutes, the changes go to the log (and with --save-every N, every N blocks)
       let now ← Sys.monoMs
       let checkpointDue := (live && (world.full || now - savedAt > 600000)) || (opts.saveEvery != 0 && n % opts.saveEvery == 0)
+      -- (for `giveBack` below: whether a save was going on, or one is due now)
+      let wasSaving := saving.isSome || checkpointDue || world.full
       -- (a save still going on in slices is done first: each save is where it would be done at once)
       if checkpointDue || world.full then
         let (sv1, w1, saved1) ← Saving.sliceOf saving world 0 savedSlot
@@ -6581,6 +6619,13 @@ def run (opts : ReplayOptions) : IO Unit := do
       saving := sv1
       world := w1
       savedSlot := saved1
+      -- ---- once a save is done, and after an epoch's turn and the last block of its payout, the memory of the free
+      -- blocks of the allocator's larger classes past a reserve goes back to the system (`Alloc.giveBack`, `--give-back`):
+      -- what was held until the save, or worked out for the turn and the payout, was let go of, but the allocator
+      -- keeps every block let go of for the next request of its class, so that the process would hold for good the
+      -- most each class ever had in use at once. Here, between blocks, what it takes (and the page faults of the
+      -- blocks next used) comes once, and in the save's time
+      giveBackIf ((wasSaving && saving.isNone) || turned || paidOut) opts.giveBack (live || timing)
       phases ← Phase.lap phases Phase.save
       if live && now - reported >= 5000 then
         let wf ← faultsOf workerPids

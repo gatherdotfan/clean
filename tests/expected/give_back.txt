@@ -1,0 +1,19 @@
+reserve 4 MiB: let go of, the process still had their memory: true
+  gave back 172 MB unmapped in 15 blocks, 36 blocks told not needed, 12 MB kept
+  the process has more than 100 MB less: true
+  mapped fell by the blocks unmapped and a page each: true
+  lists whose count is astray: 0
+  asked for again and written through: 0 blocks read back wrong
+reserve 0 MiB: let go of, the process still had their memory: true
+  gave back 176 MB unmapped in 16 blocks, 56 blocks told not needed, 0 MB kept
+  the process has more than 100 MB less: true
+  mapped fell by the blocks unmapped and a page each: true
+  lists whose count is astray: 0
+  asked for again and written through: 0 blocks read back wrong
+reserve 4 MiB: let go of, the process still had their memory: true
+  gave back 172 MB unmapped in 15 blocks, 36 blocks told not needed, 12 MB kept
+  the process has more than 100 MB less: true
+  mapped fell by the blocks unmapped and a page each: true
+  lists whose count is astray: 0
+  asked for again and written through: 0 blocks read back wrong
+in an arena: 0 blocks given back, the free list of 256 KiB as it was: true
