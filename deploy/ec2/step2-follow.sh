@@ -38,11 +38,11 @@
 # --blake3 native --store-hints"; not those this script sets itself: WORKERS, FETCHERS, TIMING and ARCHIVE are
 # for those), SNAPSHOT_FLAGS (empty: more flags for every snapshot load, the full one and each incremental,
 # e.g. "--zstd libzstd --decoders 16"; a --workers there replaces the full load's 16, and an incremental takes
-# the store's shards whatever it says). Each is split at whitespace into words, one argument each, and nothing
-# more: no quoting is undone and nothing is expanded, so a value cannot hold a space (none of those used does;
-# a path given there must have none), and one holding a quote, a backslash, a $ or a backtick, which would mean
-# shell parsing was expected, is refused. Both are said in watch.log and written to $DATA/step2/replay-flags and
-# snapshot-flags, so that the run's record shows what it ran with.
+# the store's shards whatever it says). Each is split at whitespace, line breaks too, into words, one argument
+# each, and nothing more: no quoting is undone and nothing is expanded, so a value cannot hold a space (none of
+# those used does; a path given there must have none), and one holding a quote, a backslash, a $ or a backtick,
+# which would mean shell parsing was expected, is refused. Both are said in watch.log and written to
+# $DATA/step2/replay-flags and snapshot-flags, so that the run's record shows what it ran with.
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
 # start while another is alive. A watcher stops only the node and executor it found running when it
@@ -81,8 +81,9 @@ EVERY=${EVERY:-60}
 INCR_COPY_EVERY=${INCR_COPY_EVERY:-600}
 REPLAY_FLAGS=${REPLAY_FLAGS:-}
 SNAPSHOT_FLAGS=${SNAPSHOT_FLAGS:-}
-read -r -a replay_flags <<< "$REPLAY_FLAGS"
-read -r -a snapshot_flags <<< "$SNAPSHOT_FLAGS"
+# (every line: `read -a` alone would take the first line's words and drop the rest unchecked)
+read -r -d '' -a replay_flags <<< "$REPLAY_FLAGS"
+read -r -d '' -a snapshot_flags <<< "$SNAPSHOT_FLAGS"
 METRICS=127.0.0.1:9184
 RUN="$DATA/step2"
 STATE="$DATA/state"
@@ -100,6 +101,9 @@ alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 # only these, so a watcher left over from an earlier run cannot touch a later one's processes.
 OWN_NODE=""
 OWN_REPLAY=""
+# (the watcher's samples in a row without a reading of the egress, of the disk: `sample`)
+EGRESS_UNREAD=0
+DISK_UNREAD=0
 running() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 alive_own() {  # alive_own NAME: the watcher's own process if there is one, else whatever NAME.pid names
   local own
@@ -114,8 +118,74 @@ watcher_alive() {  # another watcher (`run` or `watch` of this script) is alive
     && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'step2-follow'
 }
 iface() { ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'; }
-txbytes() { awk -v d="$(iface):" '$1 == d {print $10}' /proc/net/dev; }
+tx_reading() {  # "IFACE BYTES": the default route's interface and the bytes it has sent; fails if either cannot be read
+  local i b
+  i=$(iface)
+  [ -n "$i" ] || return 1
+  b=$(awk -v d="$i:" '$1 == d {print $10}' /proc/net/dev)
+  case "$b" in ''|*[!0-9]*) return 1 ;; esac
+  echo "$i $b"
+}
 metric() { awk -v m="$2" '$1 == m {print $2; exit}' "$1"; }
+
+# ---- Egress: the bytes the default route's interface sent since `run` started. Each interface counts its own,
+# from when it came up, so only two readings of the same interface, the second not below the first, are
+# subtracted: when the route moves to another interface, or its counter starts again, counting goes on from
+# the new reading (what was sent since the sample before is not counted, and the watcher says so).
+# $RUN/egress holds the last reading counted and the bytes counted up to it: "IFACE BYTES SENT".
+egress_state() {  # $RUN/egress; for a run started without one, its tx0 on the interface of the default route now
+  local i
+  if [ -s "$RUN/egress" ]; then cat "$RUN/egress"; return; fi
+  i=$(iface)
+  [ -n "$i" ] && [ -s "$RUN/tx0" ] && echo "$i $(cat "$RUN/tx0") 0"
+}
+egress_bytes() {  # the bytes sent this run, as of now (changes nothing); fails if they cannot be told now
+  local was_i was_b sent now
+  read -r was_i was_b sent <<< "$(egress_state)"
+  case "$was_b$sent" in ''|*[!0-9]*) return 1 ;; esac
+  now=$(tx_reading) || return 1
+  [ "${now% *}" = "$was_i" ] && [ "${now#* }" -ge "$was_b" ] || return 1
+  echo $((sent + ${now#* } - was_b))
+}
+egress_count() {  # the watcher's: egress_bytes, with $RUN/egress moved on to the reading now
+  local was_i was_b sent now
+  read -r was_i was_b sent <<< "$(egress_state)"
+  case "$was_b$sent" in ''|*[!0-9]*) return 1 ;; esac
+  now=$(tx_reading) || return 1
+  if [ "${now% *}" = "$was_i" ] && [ "${now#* }" -ge "$was_b" ]; then
+    sent=$((sent + ${now#* } - was_b))
+  else
+    say "egress: the default route is on ${now% *} (was $was_i), or its counter started again: counted on from here" \
+      "(what was sent since the last sample is not counted)" >&2
+  fi
+  printf '%s %s\n' "$now" "$sent" > "$RUN/egress.tmp" && mv -f "$RUN/egress.tmp" "$RUN/egress" || return 1
+  echo "$sent"
+}
+egress_said() {  # MB, or ? (for the stop lines)
+  local b
+  if b=$(egress_bytes); then echo "$((b / 1000000))"; else echo "?"; fi
+}
+
+# ---- The time since `run` started, for MAX_HOURS: by the clock since boot (/proc/uptime), which a correction of
+# the wall clock does not move ($RUN/t0-boot: the boot's id and that clock's seconds at the start). By the wall
+# clock ($RUN/t0) only for a run started without t0-boot, or on another boot.
+boot_id() { cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
+uptime_s() {  # whole seconds since boot
+  local u
+  u=$(cut -d' ' -f1 /proc/uptime 2>/dev/null) || return 1
+  u=${u%%.*}
+  case "$u" in ''|*[!0-9]*) return 1 ;; esac
+  echo "$u"
+}
+run_seconds() {
+  local boot up now
+  if read -r boot up 2>/dev/null < "$RUN/t0-boot" && [ -n "$boot" ] && [ "$boot" = "$(boot_id)" ] \
+      && now=$(uptime_s); then
+    echo $((now - up))
+  else
+    echo $(($(date +%s) - $(cat "$RUN/t0")))
+  fi
+}
 
 # ---- Machine samples: where the executor's time goes (disk, page faults, CPU), each minute the watcher
 # samples, into disk.log, vm.log and procs.log, with the latest summed up in machine.last. Only counters
@@ -134,18 +204,25 @@ children_by_start() {  # children_by_start PID: its children, oldest first (the 
     awk -v p="$c" '{sub(/^.*\) /, ""); split($0, f, " "); print f[20], p}' "/proc/$c/stat" 2>/dev/null
   done | sort -k1,1n -k2,2n | awk '{print $2}'
 }
-role_of() {  # role_of INDEX WORKERS: what the executor's INDEX-th child (by start) is
-  # (replay forks its workers first, then the one that hashes accounts aside, then the fetchers)
-  if [ "$1" -lt "$2" ]; then echo "w$1"
-  elif [ "$2" -gt 0 ] && [ "$1" -eq "$2" ]; then echo hash
-  elif [ "$2" -gt 0 ]; then echo "f$(($1 - $2 - 1))"
-  else echo "f$1"; fi
+child_roles() {  # child_roles PID: "CHILD ROLE" for each process the executor PID started that runs now
+  # (replay writes down each one it starts and stays, as it starts it, in $STATE/replay/children, under a first
+  # line "main PID": s0... the signature checkers, w0... the workers, hash the one hashing accounts aside, prover
+  # the one checking certificates, f0... the fetchers. A list another executor wrote is not this one's: then, as
+  # for an executor built before it wrote one, each child by start, c0..., its role unknown. The processes it
+  # starts for a while only, to read ahead or warm the cache, are not on the list.)
+  local list="$STATE/replay/children" kids p i=0
+  if [ "$(head -n 1 "$list" 2>/dev/null)" = "main $1" ]; then
+    kids=" $(pgrep -P "$1" | tr '\n' ' ')"
+    awk -v kids="$kids" 'NR > 1 && NF == 2 && index(kids, " " $1 " ") {print $1, $2}' "$list"
+    return
+  fi
+  for p in $(children_by_start "$1"); do
+    echo "$p c$i"
+    i=$((i + 1))
+  done
 }
-run_workers() {  # the --workers the executor was started with (capped at 32, as replay caps it)
-  local w
-  w=$(cat "$RUN/workers" 2>/dev/null || echo "$WORKERS")
-  if [ "$w" -gt 32 ]; then w=32; fi
-  echo "$w"
+proc_start() {  # proc_start PID: when it started (ticks since boot): with the pid, which process it is
+  awk '{sub(/^.*\) /, ""); split($0, f, " "); print f[20]}' "/proc/$1/stat" 2>/dev/null
 }
 proc_raw() {  # proc_raw ROLE PID: "P ROLE PID majflt utime stime blkio-ticks run-ns wait-ns rss-anon-kB rss-file-kB rss-shmem-kB pss-anon-kB"
   # (/proc/PID/stat fields 12, 14, 15 and 42, the last being the time waiting on block I/O, page-fault
@@ -165,7 +242,7 @@ proc_raw() {  # proc_raw ROLE PID: "P ROLE PID majflt utime stime blkio-ticks ru
     "/proc/$2/stat" "/proc/$2/schedstat" "/proc/$2/status" "/proc/$2/smaps_rollup" 2>/dev/null
 }
 machine_raw() {  # the counters a machine sample compares, as of now
-  local d p i=0 w
+  local d p role
   printf 'T %s\n' "$(cut -d' ' -f1 /proc/uptime)"
   for d in $DEVICES; do
     awk -v d="$d" '$3 == d {printf "D"; for (i = 3; i <= 14; i++) printf " %s", $i; print ""}' /proc/diskstats
@@ -174,11 +251,9 @@ machine_raw() {  # the counters a machine sample compares, as of now
   awk '$1 == "cpu" {print "C", $2, $3, $4, $5, $6, $7, $8, $9}' /proc/stat
   if running "$OWN_REPLAY"; then
     proc_raw main "$OWN_REPLAY"
-    w=$(run_workers)
-    for p in $(children_by_start "$OWN_REPLAY"); do
-      proc_raw "$(role_of "$i" "$w")" "$p"
-      i=$((i + 1))
-    done
+    while read -r p role; do
+      proc_raw "$role" "$p"
+    done < <(child_roles "$OWN_REPLAY")
   fi
 }
 machine_sample() {  # one machine sample: the change since the last one, appended to the logs
@@ -211,7 +286,7 @@ machine_sample() {  # one machine sample: the change since the last one, appende
       $1 == "P" {
         c = (d(5) + d(6)) / hz / dt * 100; m = d(4) / dt; b = d(7) / hz / dt * 100; q = d(9) / 1e9 / dt * 100
         printf "%s %s %s %s %.0f %s %s %.0f %.0f %.0f %.0f\n", t, $2, $3, pct(c), m, pct(b), pct(q), $10 / 1024, $11 / 1024, $12 / 1024, $13 / 1024 >> procs
-        g = $2 == "main" ? "main" : ($2 == "hash" || $2 ~ /^w/) ? "workers" : "fetchers"
+        g = $2 == "main" ? "main" : ($2 == "hash" || $2 ~ /^w/) ? "workers" : $2 ~ /^f[0-9]/ ? "fetchers" : $2 ~ /^s[0-9]/ ? "checkers" : "others"
         gc[g] += c; gm[g] += m; gb[g] += b; gn[g]++; gr[g] += $10 / 1024; gp[g] += $13 / 1024
         if (g == "workers" && c >= wc) { wc = c; wr = $2 }
         next
@@ -225,6 +300,8 @@ machine_sample() {  # one machine sample: the change since the last one, appende
         if ("main" in gn) s = s sprintf(" · executor main %s%% CPU, %.0f major faults/s, %s%% waiting on disk, %.0f MB its own", pct(gc["main"]), gm["main"], pct(gb["main"]), gr["main"])
         if ("workers" in gn) s = s sprintf(" · %d workers %s%% CPU in all (busiest %s %s%%), %.0f major faults/s", gn["workers"], pct(gc["workers"]), wr, pct(wc), gm["workers"])
         if ("fetchers" in gn) s = s sprintf(" · %d fetchers %s%% CPU in all", gn["fetchers"], pct(gc["fetchers"]))
+        if ("checkers" in gn) s = s sprintf(" · %d signature checkers %s%% CPU in all", gn["checkers"], pct(gc["checkers"]))
+        if ("others" in gn) s = s sprintf(" · %d others (the prover; c0...: roles unknown) %s%% CPU in all", gn["others"], pct(gc["others"]))
         s = s sprintf(" · system %.0f major faults/s, %s%% iowait", v["pgmajfault"] / dt, pct(io))
         print s > last
       }' "$RUN/machine.prev" "$now"
@@ -268,13 +345,13 @@ stop_one() {  # stop_one NAME: stop whatever NAME.pid names
 stop_all() {
   stop_one replay
   stop_one node
-  say "stopped. egress this run: $(( ($(txbytes) - $(cat "$RUN/tx0" 2>/dev/null || echo 0)) / 1000000 )) MB"
+  say "stopped. egress this run: $(egress_said) MB"
 }
 
 stop_mine() {  # a watcher's stop: only the node and executor it started with
   stop_pid replay "$OWN_REPLAY"
   stop_pid node "$OWN_NODE"
-  say "stopped. egress this run: $(( ($(txbytes) - $(cat "$RUN/tx0" 2>/dev/null || echo 0)) / 1000000 )) MB"
+  say "stopped. egress this run: $(egress_said) MB"
 }
 
 on_start_signal() {  # a signal while `run` or `snapshot` starts what it will watch: what it started is stopped
@@ -384,7 +461,7 @@ cmd_snapshot() {
   : > "$RUN/snapshot-load.txt"
   rc=1
   for url in "${urls[@]}"; do
-    base=$(basename "$url" | cut -d- -f2)
+    base=$(basename "${url%%[?#]*}" | cut -d- -f2)
     say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)${SNAPSHOT_FLAGS:+, with $SNAPSHOT_FLAGS}"
     # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
     watch_incremental "$base" &
@@ -427,25 +504,69 @@ watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding
   # It is not a watcher in the sense of `run`/`watch`: it writes no watch.pid, so `run`, `watch` and
   # `stop` never take it for one. It ends when `snapshot` kills it, or by itself once `snapshot` has
   # gone (ctrl-c or a kill does not reach it: a script's background jobs ignore SIGINT).
-  local base=$1 iurl last="" copied=0 name f
+  # Of those offered, the newest is copied, by the slot in the name (incremental-snapshot-BASE-SLOT-HASH.tar.zst),
+  # whatever order discovery gives them in; if one source of it fails, the next; and only one newer than the copy
+  # kept. A copy replaces the one kept only once it is a whole archive the loader reads (incremental_copy).
+  local base=$1 iurl have copied=0 name slot f
   mkdir -p "$RUN/incremental"
+  have=$(newest_copy "$base" | cut -d' ' -f1)
   while sleep 60 && kill -0 "$$" 2>/dev/null; do
-    "$BIN" snapshot --find --base "$base" --nodes "$METRICS" > "$RUN/find-base.tmp" 2>&1 || continue
-    iurl=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4; exit}' "$RUN/find-base.tmp")
-    if [ -z "$iurl" ] || [ "$iurl" = "$last" ]; then continue; fi
     if [ $(( $(date +%s) - copied )) -lt "$INCR_COPY_EVERY" ]; then continue; fi
-    name=$(basename "$iurl")
-    if curl -fsS --max-time 1800 -o "$RUN/incremental/.partial" "$iurl" \
-        && mv "$RUN/incremental/.partial" "$RUN/incremental/$name"; then
-      last=$iurl; copied=$(date +%s)
-      say "snapshot: kept a copy of $name"
-      # (only the newest copy on this base stays, by the slot in the name: incremental-snapshot-BASE-SLOT-HASH;
-      # the others are behind it, and the one being fetched is .partial, never one of these)
-      for f in "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst; do
-        [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" | cut -d- -f4)" "$f"
-      done | sort -k1,1nr | tail -n +2 | cut -d' ' -f2- | while IFS= read -r f; do rm -f -- "$f"; done
-    fi
+    "$BIN" snapshot --find --base "$base" --nodes "$METRICS" > "$RUN/find-base.tmp" 2>&1 || continue
+    while read -r slot name iurl; do
+      [ "$slot" -gt "${have:-0}" ] || break
+      if incremental_copy "$iurl" "$name"; then
+        have=$slot; copied=$(date +%s)
+        say "snapshot: kept a copy of $name"
+        # (only the newest copy on this base stays: the others are behind it, and the one being fetched is in
+        # .partial/, never one of these)
+        newest_copy "$base" | tail -n +2 | cut -d' ' -f2- | while IFS= read -r f; do rm -f -- "$f"; done
+        break
+      fi
+    done < <(offered_incrementals "$base" "$RUN/find-base.tmp")
   done
+}
+
+offered_incrementals() {  # offered_incrementals BASE FILE: "SLOT NAME URL" for each incremental `snapshot --find` offers
+  # in FILE, the newest first by the slot in its name (the mirrors of one in the order offered); one whose name says
+  # another base, or nothing, last, as "-1 - URL". (The lines may be indented, and a URL may end in a query.)
+  awk -v base="$1" '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {
+    n = $4; sub(/[?#].*$/, "", n); sub(/^.*\//, "", n)
+    if (n ~ /^incremental-snapshot-[0-9]+-[0-9]+-[0-9A-Za-z]+\.tar\.zst$/ && split(n, p, "-") == 5 && p[3] == base)
+      print p[4], n, $4
+    else
+      print -1, "-", $4
+  }' "$2" | sort -s -k1,1nr
+}
+
+newest_copy() {  # newest_copy BASE: "SLOT FILE" for each copy kept of an incremental on BASE, the newest first
+  local f
+  for f in "$RUN/incremental/incremental-snapshot-$1-"*.tar.zst; do
+    [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" | cut -d- -f4)" "$f"
+  done | sort -k1,1nr
+}
+
+incremental_copy() {  # incremental_copy URL NAME: $RUN/incremental/NAME, from URL, if it is a whole archive
+  # (curl: -f, an HTTP error is a failure, not a body to keep; -L, a redirect is followed, to http or https only and
+  # at most 5 times, as one that is not followed would leave its empty body. Then what the loader reads without
+  # loading, --peek: a Zstandard stream, the version file and the manifest, whose lattice hash must be the one
+  # the name says. Until all of that holds the copy kept before stays, and the file fetched is not published.)
+  local url=$1 name=$2 part="$RUN/incremental/.partial"
+  rm -rf -- "$part"
+  mkdir -p "$part" || return 1
+  if ! curl -fsSL --proto-redir =http,https --max-redirs 5 --max-time 1800 -o "$part/$name" "$url"; then
+    say "snapshot: no copy of $name from $url: the download failed"
+  elif [ ! -s "$part/$name" ] || [ "$(head -c 4 "$part/$name" | od -An -tx1 | tr -d ' \n')" != 28b52ffd ]; then
+    say "snapshot: no copy of $name from $url: what came is not a Zstandard archive ($(wc -c < "$part/$name" | tr -dc 0-9) bytes)"
+  elif ! "$BIN" snapshot --incremental-file "$part/$name" --peek --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} \
+      < /dev/null > "$RUN/incremental-peek.txt" 2>&1; then
+    say "snapshot: no copy of $name from $url: the loader cannot read it ($(tail -n 1 "$RUN/incremental-peek.txt"))"
+  elif mv "$part/$name" "$RUN/incremental/$name"; then
+    rm -rf -- "$part"
+    return 0
+  fi
+  rm -rf -- "$part"
+  return 1
 }
 
 incremental() {  # incremental BASE: applies the newest incremental on BASE that can be had; the store stays good if none
@@ -456,14 +577,14 @@ incremental() {  # incremental BASE: applies the newest incremental on BASE that
   "$BIN" snapshot --incremental-url "http://$source" --accounts "$STATE" --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} 2>&1 \
     | tee "$RUN/snapshot-incremental.txt"
   case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
-  # 2. from any validator gossip says serves one on it
+  # 2. from any validator gossip says serves one on it, the newest first
   "$BIN" snapshot --find --base "$base" --nodes "$METRICS" | tee "$RUN/snapshot-find-incremental.txt"
   while IFS= read -r iurl; do
     say "snapshot: trying $iurl"
     "$BIN" snapshot --incremental-url "$iurl" --accounts "$STATE" --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} < /dev/null 2>&1 \
       | tee -a "$RUN/snapshot-incremental.txt"
     case "${PIPESTATUS[0]}" in 0) return 0 ;; 2) return 2 ;; esac
-  done < <(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--incremental-url" {print $4}' "$RUN/snapshot-find-incremental.txt")
+  done < <(offered_incrementals "$base" "$RUN/snapshot-find-incremental.txt" | cut -d' ' -f3-)
   # 3. the copies kept while the full snapshot loaded, the newest first (by the slot in the name:
   # incremental-snapshot-BASE-SLOT-HASH.tar.zst)
   while IFS= read -r f; do
@@ -484,15 +605,18 @@ cmd_run() {
   if alive node || alive replay; then echo "step2: already running ($0 status, $0 stop)"; exit 1; fi
   flags_ok || exit 1
   rm -f "$RUN/metrics.prom"  # counters belong to the node about to start
-  # (the run's files, each written before anything starts: the egress cap counts from tx0, the watcher needs t0)
-  local tx0 logstart=0
-  tx0=$(txbytes)
-  case "$tx0" in
-    ''|*[!0-9]*) echo "step2: cannot read the bytes sent on the default route's interface (/proc/net/dev): the egress cap could not be kept"; exit 1 ;;
-  esac
+  # (the run's files, each written before anything starts: the egress cap counts from tx0 (egress), the watcher
+  # needs t0, and MAX_HOURS counts from t0-boot)
+  local tx0 logstart=0 boot up
+  if ! tx0=$(tx_reading); then
+    echo "step2: cannot read the bytes sent on the default route's interface (/proc/net/dev): the egress cap could not be kept"; exit 1
+  fi
+  boot=$(boot_id); up=$(uptime_s) || up=""
   # (replay.log is appended to by every run: where this run's executor starts saying things, `run_log`)
   [ -f "$RUN/replay.log" ] && logstart=$(wc -c < "$RUN/replay.log" | tr -dc 0-9)
-  if ! { echo "$tx0" > "$RUN/tx0" && date +%s > "$RUN/t0" && echo "$WORKERS" > "$RUN/workers" \
+  rm -f "$RUN/t0-boot" "$RUN/egress"
+  if ! { echo "${tx0#* }" > "$RUN/tx0" && echo "$tx0 0" > "$RUN/egress" && date +%s > "$RUN/t0" \
+      && { [ -z "$boot" ] || [ -z "$up" ] || echo "$boot $up" > "$RUN/t0-boot"; } && echo "$WORKERS" > "$RUN/workers" \
       && printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags" && echo "${logstart:-0}" > "$RUN/replay-log-start"; }; then
     echo "step2: cannot write the run's files in $RUN"; exit 1
   fi
@@ -506,12 +630,14 @@ cmd_run() {
   wait "$!"
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
   # No --identity (it would lead blocks), no --votes, no --transactions.
-  local timing="" keep=""
-  [ "$TIMING" = 1 ] && timing=--timing
+  # (the optional arguments, each one word, as $DATA can hold a space)
+  local opts=()
+  if [ -n "$FETCHERS" ]; then opts+=(--fetchers "$FETCHERS"); fi
+  if [ "$TIMING" = 1 ]; then opts+=(--timing); fi
   # (with ARCHIVE=1, a block a save passes is moved to $BLOCKS_KEPT, not deleted: none is lost between two
   # samples, as 9,786 slots of run 4's were, in 89 runs, each ending at a save)
-  if [ "$ARCHIVE" = 1 ]; then mkdir -p "$BLOCKS_KEPT"; keep="--keep-blocks $BLOCKS_KEPT"; fi
-  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} $timing $keep \
+  if [ "$ARCHIVE" = 1 ]; then mkdir -p "$BLOCKS_KEPT"; opts+=(--keep-blocks "$BLOCKS_KEPT"); fi
+  setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${opts[@]+"${opts[@]}"} \
     ${replay_flags[@]+"${replay_flags[@]}"} \
     >> "$RUN/replay.log" 2>&1 < /dev/null &
   local replay=$!
@@ -539,11 +665,15 @@ run_log() {  # replay.log from where this run's executor started (replay-log-sta
 }
 
 sample() {  # one line of figures; sets $why when a stop condition holds
-  local t0 tx0 now hours egress disk mem last lag ms tip bad verified invalid served
-  t0=$(cat "$RUN/t0"); tx0=$(cat "$RUN/tx0"); now=$(date +%s)
-  hours=$(( (now - t0) / 3600 ))
-  egress=$(( ($(txbytes) - tx0) / 1000000 ))
-  disk=$(df --output=pcent "$DATA" | tail -n 1 | tr -dc 0-9)
+  local hours egress disk mem last lag ms tip bad verified invalid served b
+  hours=$(( $(run_seconds) / 3600 ))
+  # (a reading that cannot be had is said as ?; the watcher stops the run once the egress or the disk has gone
+  # unread for 3 samples in a row, as its limit can no longer be kept. Only the watcher moves the egress count
+  # on: `status` reads it.)
+  if [ -n "$OWN_NODE$OWN_REPLAY" ]; then b=$(egress_count); else b=$(egress_bytes); fi
+  if [ -n "$b" ]; then egress=$((b / 1000000)); EGRESS_UNREAD=0; else egress="?"; EGRESS_UNREAD=$((EGRESS_UNREAD + 1)); fi
+  if disk=$(df --output=pcent "$DATA" 2>/dev/null | tail -n 1 | tr -dc 0-9) && [ -n "$disk" ]; then DISK_UNREAD=0
+  else disk="?"; DISK_UNREAD=$((DISK_UNREAD + 1)); fi
   mem=$(free -g | awk '/^Mem:/ {print $3 "/" $2 " GiB"}')
   last=$(run_log | grep -E '^slot [0-9]+: [0-9]+ blocks executed' | tail -n 1)
   lag=$(printf '%s' "$last" | sed -nE 's/.* ([0-9]+) slots behind$/\1/p')
@@ -567,8 +697,11 @@ sample() {  # one line of figures; sets $why when a stop condition holds
     why="a final block's bank hash differs from ours (replay.log): a client bug to investigate"
   elif ! alive_own replay; then why="the executor exited (tail of replay.log)"
   elif ! alive_own node; then why="the node exited (tail of node.log)"
-  elif [ "$egress" -gt $((EGRESS_CAP_GB * 1000)) ]; then why="egress passed $EGRESS_CAP_GB GB"
-  elif [ "${disk:-0}" -ge "$DISK_MAX_PCT" ]; then why="disk at ${disk}%"
+  elif [ "$egress" != "?" ] && [ "$egress" -gt $((EGRESS_CAP_GB * 1000)) ]; then why="egress passed $EGRESS_CAP_GB GB"
+  elif [ "$EGRESS_UNREAD" -ge 3 ]; then
+    why="the bytes sent could not be read for $EGRESS_UNREAD samples (no default route, or no count for its interface in /proc/net/dev): the egress cap cannot be kept"
+  elif [ "$disk" != "?" ] && [ "$disk" -ge "$DISK_MAX_PCT" ]; then why="disk at ${disk}%"
+  elif [ "$DISK_UNREAD" -ge 3 ]; then why="the disk's use could not be read for $DISK_UNREAD samples (df $DATA): DISK_MAX_PCT cannot be kept"
   elif [ "$hours" -ge "$MAX_HOURS" ]; then why="$MAX_HOURS hours have passed"
   fi
 }
@@ -581,14 +714,26 @@ on_signal() {
   exit 0
 }
 
-keep_blocks() {  # with ARCHIVE=1: a hard link in $BLOCKS_KEPT to each block in the spool now
+keep_blocks() {  # with ARCHIVE=1: a hard link in $BLOCKS_KEPT to each block in the spool now; fails if one is not kept
   # (the executor moves the blocks below each state it saves to $BLOCKS_KEPT, `--keep-blocks`; these are the
   # ones above it, not yet final: a link keeps the file, at no cost in copying, as the spool and $RUN share the
-  # data disk. Links already there are left as they are.)
+  # data disk; where they do not, a copy, put in place whole. Files already there are left as they are, and so is
+  # a block the executor moved meanwhile.)
   [ "$ARCHIVE" = 1 ] || return 0
-  mkdir -p "$BLOCKS_KEPT"
-  find "$SPOOL" -maxdepth 1 -name '*.block' -exec cp -aln -t "$BLOCKS_KEPT" {} + 2>/dev/null
-  return 0
+  mkdir -p "$BLOCKS_KEPT" || return 1
+  local f name to rc=0
+  for f in "$SPOOL"/*.block; do
+    name=${f##*/}
+    to=$BLOCKS_KEPT/$name
+    [ -e "$to" ] && continue
+    ln "$f" "$to" 2>/dev/null && continue
+    if [ -e "$f" ] && [ ! -e "$to" ]; then
+      if cp -p "$f" "$BLOCKS_KEPT/.$name.part" 2>/dev/null && mv -f "$BLOCKS_KEPT/.$name.part" "$to"; then continue; fi
+      rm -f "$BLOCKS_KEPT/.$name.part"
+    fi
+    [ -e "$to" ] || [ ! -e "$f" ] || rc=1
+  done
+  return "$rc"
 }
 cmd_watch() {
   [ -f "$RUN/t0" ] || { echo "step2: nothing started"; exit 1; }
@@ -611,7 +756,8 @@ cmd_watch() {
   machine_raw > "$RUN/machine.prev"  # (from now: not from an earlier watcher's last sample)
   while :; do
     machine_sample  # (the first, at once, is too short a time to count and writes nothing)
-    keep_blocks
+    keep_blocks || say "ARCHIVE: blocks in $SPOOL could not be kept in $BLOCKS_KEPT (each is tried again next sample;" \
+      "an upload's blocks-check says which executed are missing)"
     sample
     if [ -s "$RUN/machine.last" ]; then say "$(cat "$RUN/machine.last")"; fi
     if [ -n "$why" ]; then
@@ -654,11 +800,21 @@ print(f"saved at slot {int.from_bytes(data[8:16], 'little')}, bank hash {bank_ha
 PY
     return
   fi
-  saved=$(awk '$1 == "state" && $2 == "saved" && $3 == "at" && $4 == "slot" {
+  # (replay.log is every run's, on this store and those before it: a save counts only if it is of this store, at
+  # or above its snapshot's slot, and after the last run that started from that snapshot, if one did)
+  local from
+  from=$(snapshot_slot 2>/dev/null) || from=""
+  saved=$(awk -v from="$from" '$1 == "state" && $2 == "slot" && $4 == "bank" {
+    s = $3; sub(/,$/, "", s)
+    if (from != "" && s == from) last = ""
+    next
+  }
+  $1 == "state" && $2 == "saved" && $3 == "at" && $4 == "slot" {
     sub(/[,:]$/, "", $5)
-    if ($5 ~ /^[0-9]+$/) last = "saved at slot " $5 ", bank hash " ($6 == "bank" && $7 == "hash" && NF >= 8 ? $8 : "unknown")
+    if ($5 ~ /^[0-9]+$/ && (from == "" || $5 + 0 >= from + 0))
+      last = "saved at slot " $5 ", bank hash " ($6 == "bank" && $7 == "hash" && NF >= 8 ? $8 : "unknown")
   } END {print last}' "$RUN/replay.log" 2>/dev/null)
-  echo "${saved:-no executor save recorded}"
+  echo "${saved:-no executor save recorded${from:+ on this store (its snapshot: slot $from)}}"
 }
 
 cmd_status() {
@@ -690,17 +846,21 @@ record_profile() {  # PID SECONDS FILE: keep the sampled executable's hash besid
   fi
 }
 
-cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and its busiest worker, at once
-  local secs=${1:-60} pid w i=0 workers=() busiest stamp out p name jobs=() files=() recorded=() rc=0
+cmd_profile() {  # profile [SECONDS [PID]]: perf on the executor's main process and its busiest worker, at once
+  # (PID, from profile-at: the executor it waited on, which replay.pid must still name)
+  local secs=${1:-60} pid i workers=() busiest stamp out p role name jobs=() files=() recorded=() rc=0
   case "$secs" in ''|*[!0-9]*|0) echo "step2: profile [SECONDS], a whole number (60 if left out)"; exit 1 ;; esac
   alive replay || { echo "step2: the executor is not running"; exit 1; }
   command -v perf >/dev/null || { echo "step2: perf is not installed (deploy/ec2/setup.sh installs it)"; exit 1; }
   pid=$(cat "$RUN/replay.pid")
-  w=$(run_workers)
-  for p in $(children_by_start "$pid"); do
-    if [ "$i" -le "$w" ] && [ "$w" -gt 0 ]; then workers+=("$p"); fi
-    i=$((i + 1))
-  done
+  if [ -n "${2:-}" ] && [ "$pid" != "$2" ]; then echo "step2: the executor waited on (pid $2) is no longer the one running (pid $pid)"; return 1; fi
+  # (the workers and the one hashing accounts aside, by the roles the executor wrote down: `child_roles`)
+  while read -r p role; do
+    case "$role" in w[0-9]*|hash) workers+=("$p") ;; esac
+  done < <(child_roles "$pid")
+  if [ ${#workers[@]} = 0 ] && [ -n "$(pgrep -P "$pid")" ]; then
+    echo "profile: no list of the executor's processes by role ($STATE/replay/children): its main process only"
+  fi
   busiest=""
   if [ ${#workers[@]} -gt 0 ]; then
     # (the one that used the most CPU over 2 seconds; the hashing process counts as a worker)
@@ -754,21 +914,27 @@ executed_slot() {  # the slot of the executor's last "N blocks executed" line in
 }
 
 cmd_profile_at() {  # profile-at SLOT [SECONDS]: waits for the executor to pass SLOT, then profiles it for SECONDS (300)
-  local slot=${1:-} secs=${2:-300} now
+  local slot=${1:-} secs=${2:-300} now pid started gen
   case "$slot" in ''|*[!0-9]*) echo "step2: profile-at SLOT [SECONDS], SLOT a slot number"; exit 1 ;; esac
   case "$secs" in ''|*[!0-9]*|0) echo "step2: profile-at SLOT [SECONDS], SECONDS a whole number"; exit 1 ;; esac
   alive replay || { echo "step2: the executor is not running"; exit 1; }
-  say "profile-at: a ${secs}s profile once the executor passes slot $slot (now at $(executed_slot))"
+  # (the executor of now, and its run: a later run's executor, in its place by the time the slot is passed, is not
+  # the one asked about, and its log is not this one's)
+  pid=$(cat "$RUN/replay.pid"); started=$(proc_start "$pid"); gen=$(cat "$RUN/replay-log-start" 2>/dev/null)
+  say "profile-at: a ${secs}s profile once the executor (pid $pid) passes slot $slot (now at $(executed_slot))"
   # (it ends by itself: when the slot is passed, or when the executor is no longer running)
   while :; do
     now=$(executed_slot)
+    if ! running "$pid" || [ "$(cat "$RUN/replay.pid" 2>/dev/null)" != "$pid" ] || [ "$(proc_start "$pid")" != "$started" ] \
+        || [ "$(cat "$RUN/replay-log-start" 2>/dev/null)" != "$gen" ]; then
+      say "profile-at: the executor (pid $pid) stopped or was replaced before slot $slot (it was at $now): no profile"; exit 1
+    fi
     if [ "$now" -ge "$slot" ]; then
       say "profile-at: the executor is at slot $now: profiling"
-      cmd_profile "$secs" || return 1
+      cmd_profile "$secs" "$pid" || return 1
       say "profile-at: done"
       return 0
     fi
-    alive replay || { say "profile-at: the executor stopped before slot $slot (it was at $now): no profile"; exit 1; }
     sleep "${PROFILE_AT_EVERY:-2}"
   done
 }
@@ -776,6 +942,9 @@ cmd_profile_at() {  # profile-at SLOT [SECONDS]: waits for the executor to pass 
 cmd_copy_state() {  # copy-state NAME: a copy of the saved state in $DATA/state-NAME, with nothing running
   local name=${1:-} to
   case "$name" in ''|*[!A-Za-z0-9_-]*) echo "step2: copy-state NAME, NAME of letters, digits, - and _"; exit 1 ;; esac
+  # (upload sends each copy to state-NAME/, and the state the executor saved last to state-final/: a copy named
+  # final would be sent where that goes, and the two mixed)
+  if [ "$name" = final ]; then echo "step2: copy-state final: upload keeps state-final/ for the state as the executor last saved it; choose another NAME"; exit 1; fi
   to="$DATA/state-$name"
   if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (the executor saves its state as it stops)"; exit 1; fi
   [ -n "$(ls -A "$STATE" 2>/dev/null)" ] || { echo "step2: no state in $STATE"; exit 1; }
@@ -833,16 +1002,25 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
   # (after the run only: what goes to S3 leaves by the network interface, which the egress cap counts)
   if watcher_alive || alive node || alive replay; then echo "step2: still running: '$0 stop' first (an upload now would count against the egress cap)"; exit 1; fi
   command -v aws >/dev/null || { echo "step2: the AWS CLI is not installed (sudo snap install aws-cli --classic)"; exit 1; }
+  # (state-final/ is the current state's, below: a copy named so, by an earlier version of copy-state, would be
+  # mixed with it)
+  if [ -e "$DATA/state-final" ]; then
+    echo "step2: $DATA/state-final would go where the current state goes (state-final/): rename it first (mv $DATA/state-final $DATA/state-NAME)"; exit 1
+  fi
   # (the blocks still in the spool kept too; then whether every block the executor executed is kept: the
-  # upload goes on either way, and fails at the end if one is missing)
-  # (exit 2, a log with no blocks executed, is said and is no failure)
-  local blocks_rc=0
+  # upload goes on either way, and fails at the end if one is missing, or if that could not be checked)
+  # (blocks-check: 0, all kept; 1, one missing; 2, a log with no blocks executed, said and no failure;
+  # anything else, the check did not finish)
+  local blocks_rc=0 kept_rc=0
   if [ "$ARCHIVE" = 1 ] && [ -f "$RUN/replay.log" ]; then
-    keep_blocks
+    keep_blocks || { kept_rc=1; say "upload: blocks in $SPOOL could not be kept in $BLOCKS_KEPT"; }
     mkdir -p "$BLOCKS_KEPT"
     python3 -I "$REPO/deploy/ec2/blocks-check.py" --log "$RUN/replay.log" --dir "$BLOCKS_KEPT" > "$RUN/blocks-check.txt" 2>&1 || blocks_rc=$?
-    say "upload: $(tail -n 1 "$RUN/blocks-check.txt")"
-    [ "$blocks_rc" = 1 ] || blocks_rc=0
+    case "$blocks_rc" in
+      0|1) say "upload: $(tail -n 1 "$RUN/blocks-check.txt")" ;;
+      2) say "upload: $(tail -n 1 "$RUN/blocks-check.txt")"; blocks_rc=0 ;;
+      *) say "upload: the blocks check did not finish (exit code $blocks_rc; see $RUN/blocks-check.txt): whether every block executed is kept is not known" ;;
+    esac
   fi
   say "upload: $RUN (logs, samples, profiles, blocks) to $dest/step2"
   upload_path "$RUN" "$dest/step2" --recursive --exclude upload.log || rc=1
@@ -863,7 +1041,9 @@ cmd_upload() {  # upload s3://BUCKET/PREFIX: what the run kept, to S3, with noth
   upload_path "$RUN/upload.log" "$dest/step2/upload.log" || rc=1
   if [ "$rc" = 0 ]; then say "upload: done in $((SECONDS - t)) s, $sent bytes sent"
   else say "upload: FAILED in part after $((SECONDS - t)) s, $sent bytes sent (see $RUN/upload.log)"; exit 1; fi
-  if [ "$blocks_rc" != 0 ]; then say "upload: blocks executed are MISSING from $BLOCKS_KEPT (see $RUN/blocks-check.txt)"; exit 1; fi
+  if [ "$blocks_rc" = 1 ]; then say "upload: blocks executed are MISSING from $BLOCKS_KEPT (see $RUN/blocks-check.txt)"; exit 1; fi
+  if [ "$blocks_rc" != 0 ]; then say "upload: FAILED to check that every block executed is kept (blocks-check exit code $blocks_rc)"; exit 1; fi
+  if [ "$kept_rc" != 0 ]; then say "upload: FAILED to keep every block in $SPOOL in $BLOCKS_KEPT"; exit 1; fi
 }
 
 case "${1:-}" in

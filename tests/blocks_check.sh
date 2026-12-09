@@ -13,7 +13,9 @@
 #   7. with --timing's lines (each block's slot), a block made final gone while a fork's block that lost is kept
 #      for another slot of the window: fails, naming it; without them it passes, saying it went by count only;
 #   8. with --timing's lines, a block after the last count and before the state saved gone: fails;
-#   9. with --timing's lines, all kept: passes, by slot.
+#   9. with --timing's lines, all kept: passes, by slot;
+#  10. a run that stopped before its first count, its saved state's block gone: fails; kept: passes;
+#  11. two starts from the snapshot's slot and nothing executed: exit 2 (the snapshot's slot is no block).
 #
 #   tests/blocks_check.sh      (needs python3)
 set -u
@@ -149,6 +151,34 @@ if [ $code -eq 0 ] && echo "$out" | grep -q "1 of them by slot"; then
   ok "timing lines, all kept: passes, by slot ($(echo "$out" | tail -n 1))"
 else
   bad "timing lines, all kept (exit $code): $out"
+fi
+
+# 10. a short run: 101 executed and saved before any count was said; nothing kept fails, 101 kept passes
+mkdir -p $W/short
+printf '%s\n' 'state        slot 100, bank hash X' 'timing: slot 101: new bank 1 ms' \
+  'state        saved at slot 101, bank hash Y' > $W/short.log
+out=$($C --log $W/short.log --dir $W/short); code=$?
+if [ $code -eq 1 ] && echo "$out" | grep -q "no file for 101)"; then
+  ok "a block saved before any count, not kept: fails"
+else
+  bad "a block saved before any count, not kept (exit $code): $out"
+fi
+: > $W/short/101.block
+out=$($C --log $W/short.log --dir $W/short); code=$?
+if [ $code -eq 0 ] && echo "$out" | grep -q "every one of the 1 blocks executed in slots 101-101 is kept"; then
+  ok "a block saved before any count, kept: passes"
+else
+  bad "a block saved before any count, kept (exit $code): $out"
+fi
+
+# 11. two starts from the snapshot's slot, nothing executed between: still nothing to check (the snapshot's slot
+# is no block executed)
+printf '%s\n' 'state        slot 100, bank hash X' 'state        slot 100, bank hash X' > $W/again.log
+$C --log $W/again.log --dir $W/short > $W/again.out; code=$?
+if [ $code -eq 2 ]; then
+  ok "started twice from the snapshot, nothing executed: exit 2"
+else
+  bad "started twice from the snapshot (exit $code)"; cat $W/again.out
 fi
 
 echo "$pass passed, $fail failed"

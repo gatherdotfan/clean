@@ -115,4 +115,61 @@ rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -F 'upload: blocks-check: MISSING 1 of the 3 blocks' "$tmp/out" >/dev/null &&
   grep -F 'blocks executed are MISSING' "$tmp/out" >/dev/null && grep -F "$DEST/step2/upload.log" "$STUB_LOG" >/dev/null ||
   { echo 'a block missing: the upload did not fail after uploading'; cat "$tmp/out"; exit 1; }
+printf b > "$DATA/step2/blocks/102.block"
+
+# Q043: a blocks check that ends without a result (killed: 137) fails the upload at the end, after uploading
+cp "$tree/deploy/ec2/blocks-check.py" "$tmp/blocks-check.py"
+printf '%s\n' 'import os, signal' 'os.kill(os.getpid(), signal.SIGKILL)' > "$tree/deploy/ec2/blocks-check.py"
+: > "$STUB_LOG"; rm -f "$DATA/step2/upload.log"
+rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -F 'the blocks check did not finish (exit code 137' "$tmp/out" >/dev/null &&
+  grep -F 'FAILED to check that every block executed is kept' "$tmp/out" >/dev/null &&
+  grep -F "$DEST/step2/upload.log" "$STUB_LOG" >/dev/null ||
+  { echo "Q043: a checker killed: the upload returned $rc"; cat "$tmp/out"; exit 1; }
+cp "$tmp/blocks-check.py" "$tree/deploy/ec2/blocks-check.py"
+echo "ok    Q043: a blocks check killed before its result fails the upload"
+
+# Q044: a block in the spool that cannot be kept (the archive directory not writable) fails the upload at the end
+if [ "$(id -u)" != 0 ]; then
+  mkdir -p "$DATA/spool"
+  printf b > "$DATA/spool/104.block"
+  chmod 555 "$DATA/step2/blocks"
+  : > "$STUB_LOG"; rm -f "$DATA/step2/upload.log"
+  rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
+  chmod 755 "$DATA/step2/blocks"
+  [ "$rc" = 1 ] && grep -F 'FAILED to keep every block' "$tmp/out" >/dev/null && [ ! -e "$DATA/step2/blocks/104.block" ] ||
+    { echo "Q044: a block that could not be kept: the upload returned $rc"; cat "$tmp/out"; exit 1; }
+  rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] && [ "$(stat -c %i "$DATA/spool/104.block")" = "$(stat -c %i "$DATA/step2/blocks/104.block")" ] ||
+    { echo "Q044: once writable, the block is not linked ($rc)"; cat "$tmp/out"; exit 1; }
+  rm -f "$DATA/spool/104.block" "$DATA/step2/blocks/104.block"
+  echo "ok    Q044: a block the archive cannot take fails the upload; once it can, it is linked"
+fi
+# (an archive on another file system: a copy, put in place whole)
+if [ -d /dev/shm ] && [ "$(stat -c %d /dev/shm)" != "$(stat -c %d "$tmp")" ]; then
+  other=$(mktemp -d /dev/shm/step2-blocks.XXXXXX)
+  mkdir -p "$tmp/spool"
+  printf 'a block' > "$tmp/spool/7.block"
+  SPOOL="$tmp/spool" BLOCKS_KEPT="$other" ARCHIVE=1 bash -c '
+    eval "$(sed -n "/^keep_blocks() {/,/^}/p" "$1")"
+    keep_blocks' _ "$step2" || { echo "Q044: keep_blocks failed across file systems"; rm -rf "$other"; exit 1; }
+  kept=$(cat "$other/7.block" 2>/dev/null); left=$(ls -A "$other" | wc -l)
+  rm -rf "$other"
+  [ "$kept" = 'a block' ] && [ "$left" = 1 ] || { echo "Q044: across file systems kept '$kept' ($left files)"; exit 1; }
+  echo "ok    Q044: across file systems the block is copied"
+fi
+
+# Q042: a copy named final would go where the current state goes: copy-state refuses the name, and upload refuses
+# to start while one made before is there
+rc=0; "$step2" copy-state final > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && [ ! -e "$DATA/state-final" ] && grep -F 'choose another NAME' "$tmp/out" >/dev/null ||
+  { echo "Q042: copy-state final returned $rc"; cat "$tmp/out"; exit 1; }
+mkdir "$DATA/state-final"
+printf '{"slot":520}' > "$DATA/state-final/state.json"
+: > "$STUB_LOG"
+rc=0; "$step2" upload "$DEST" > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && [ ! -s "$STUB_LOG" ] && grep -F "$DATA/state-final would go where the current state goes" "$tmp/out" >/dev/null ||
+  { echo "Q042: upload with a state-final copy returned $rc"; cat "$tmp/out"; cat "$STUB_LOG"; exit 1; }
+rm -rf "$DATA/state-final"
+echo "ok    Q042: a copy named final is refused, and one made before stops the upload before it starts"
 echo 'shell checks passed'

@@ -79,4 +79,91 @@ echo stale > "$DATA/state-pre.part/state.json"
 [ "$(cat "$DATA/state-pre/state.json")" = new ] && [ ! -e "$DATA/state-pre/state" ] && [ ! -e "$DATA/state-pre.part" ] \
   || { echo "Q010: published $(cat "$DATA/state-pre/state.json"), nested: $(ls "$DATA/state-pre")"; exit 1; }
 echo "ok    Q010: a leftover partial copy is removed first; the copy published is the state's"
+
+# ---- Q047, Q048, Q049: the watcher's limits, sampled with readings given here. The hours by the clock since boot
+# (a step of the wall clock moves nothing); the egress counted on one interface at a time (a route moved to another
+# is counted on from its reading, not subtracted from the first's); and an egress or a disk use that cannot be read
+# is said as ?, and stops the run at the third sample in a row
+RUN="$tmp/limits" DATA="$tmp/limits" bash -c '
+  set -u
+  eval "$(sed -n "/^sample() {/,/^}/p; /^run_seconds() {/,/^}/p; /^egress_state() {/,/^}/p; /^egress_bytes() {/,/^}/p;
+    /^egress_count() {/,/^}/p; /^run_log() {/,/^}/p; /^metric() {/p" "$1")"
+  EGRESS_CAP_GB=50 MAX_HOURS=12 DISK_MAX_PCT=90 METRICS=unused OWN_NODE=1 OWN_REPLAY=1 EGRESS_UNREAD=0 DISK_UNREAD=0
+  wall=100000 UP=5000 BOOT=B1 reading="eth0 1000000000" pct=10
+  date() { if [ "${1:-}" = +%s ]; then echo "$wall"; else command date "$@"; fi; }
+  uptime_s() { echo "$UP"; }
+  boot_id() { echo "$BOOT"; }
+  tx_reading() { [ -n "$reading" ] && echo "$reading"; }
+  iface() { echo "${reading%% *}"; }
+  df() { if [ -n "$pct" ]; then printf "Use%%\n%s%%\n" "$pct"; else return 1; fi; }
+  curl() { return 7; }
+  alive_own() { return 0; }
+  say() { echo "$*" >> "$RUN/said"; }
+  mkdir -p "$RUN"; : > "$RUN/replay.log"
+  echo 100000 > "$RUN/t0"; echo "B1 5000" > "$RUN/t0-boot"; echo 1000000000 > "$RUN/tx0"; echo "eth0 1000000000 0" > "$RUN/egress"
+  check() { sample; echo "$1: ${why:-go on}" >> "$RUN/results"; }
+  wall=146800 UP=5001; check "the wall clock 13 h on, 1 s since the start"
+  wall=100001 UP=$((5000 + 12 * 3600)); check "12 h since the start"
+  BOOT=B2 wall=146800 UP=5001; check "another boot, the wall clock 13 h on"
+  BOOT=B1 wall=100001
+  reading="eth0 3000000000"; check "2 GB on eth0"
+  reading="ens5 55000000000"; check "the route on ens5"
+  reading="ens5 56000000000"; check "1 GB more on ens5"
+  reading=""; check "no route"; check "no route"; check "no route"
+  reading="ens5 56000000000"; check "the route back"
+  pct=""; check "df failing"; check "df failing"; check "df failing"
+  pct=95; check "disk at 95%"' _ "$step2"
+cat > "$tmp/limits/want" <<'EOF2'
+the wall clock 13 h on, 1 s since the start: go on
+12 h since the start: 12 hours have passed
+another boot, the wall clock 13 h on: 12 hours have passed
+2 GB on eth0: go on
+the route on ens5: go on
+1 GB more on ens5: go on
+no route: go on
+no route: go on
+no route: the bytes sent could not be read for 3 samples (no default route, or no count for its interface in /proc/net/dev): the egress cap cannot be kept
+the route back: go on
+df failing: go on
+df failing: go on
+df failing: the disk's use could not be read for 3 samples (df DATA): DISK_MAX_PCT cannot be kept
+disk at 95%: disk at 95%
+EOF2
+sed "s|$tmp/limits|DATA|" "$tmp/limits/results" | diff -u "$tmp/limits/want" - || { echo "Q047-Q049: the limits"; cat "$tmp/limits/said"; exit 1; }
+egress=$(sed -nE 's/.* · egress ([^ ]+) MB · disk ([^ ]+) · .*/\1 \2/p' "$tmp/limits/said" | paste -sd ' ' -)
+[ "$egress" = "0 10% 0 10% 0 10% 2000 10% 2000 10% 3000 10% ? 10% ? 10% ? 10% 3000 10% 3000 ?% 3000 ?% 3000 ?% 3000 95%" ] \
+  || { echo "Q047, Q048: egress and disk said: $egress"; exit 1; }
+grep -F 'egress: the default route is on ens5 (was eth0)' "$tmp/limits/said" >/dev/null || { cat "$tmp/limits/said"; exit 1; }
+echo "ok    Q047, Q048, Q049: the run's hours, its egress and its disk, each as can be told, or stopped for"
+
+# ---- Q055: profile-at profiles the executor it waited on, or none: one that a later run's took the place of, its
+# log reaching the slot, is not profiled
+for replaced in yes no; do
+  rm -rf "$tmp/pa"; mkdir -p "$tmp/pa"
+  "$REAL_SLEEP" 30 & first=$!
+  "$REAL_SLEEP" 30 & second=$!
+  echo "$first" > "$tmp/pa/replay.pid"; echo 0 > "$tmp/pa/replay-log-start"; : > "$tmp/pa/replay.log"
+  rc=0
+  RUN="$tmp/pa" SECOND=$second REPLACED=$replaced bash -c '
+    set -u
+    eval "$(sed -n "/^cmd_profile_at() {/,/^}/p; /^executed_slot() {/,/^}/p; /^run_log() {/,/^}/p; /^proc_start() {/,/^}/p" "$1")"
+    running() { kill -0 "$1" 2>/dev/null; }
+    alive() { kill -0 "$(cat "$RUN/replay.pid")" 2>/dev/null; }
+    say() { echo "$*" >> "$RUN/said"; }
+    cmd_profile() { echo "profiled pid $2" >> "$RUN/said"; }
+    sleep() {
+      if [ "$REPLACED" = yes ]; then
+        echo "$SECOND" > "$RUN/replay.pid"; wc -c < "$RUN/replay.log" > "$RUN/replay-log-start"
+      fi
+      echo "slot 1000: 20 blocks executed" >> "$RUN/replay.log"
+    }
+    cmd_profile_at 1000 2' _ "$step2" || rc=$?
+  kill "$first" "$second" 2>/dev/null || true
+  case $replaced in
+    yes) [ "$rc" = 1 ] && grep -F "the executor (pid $first) stopped or was replaced before slot 1000" "$tmp/pa/said" >/dev/null &&
+           ! grep -F profiled "$tmp/pa/said" >/dev/null || { echo "Q055: replaced: $rc"; cat "$tmp/pa/said"; exit 1; } ;;
+    no) [ "$rc" = 0 ] && grep -Fx "profiled pid $first" "$tmp/pa/said" >/dev/null || { echo "Q055: $rc"; cat "$tmp/pa/said"; exit 1; } ;;
+  esac
+done
+echo "ok    Q055: profile-at profiles the executor it waited on, not a later run's"
 echo 'shell checks passed'

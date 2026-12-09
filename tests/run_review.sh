@@ -14,6 +14,13 @@ diff -u "$fixture/expected.txt" "$tmp/report"
 grep -Fx '  total: p50=51 p90=1001 p99=1001 max=1001' "$tmp/all"
 grep -Fx 'slot N: N blocks executed, every bank hash ma' "$tmp/all"
 
+# Q045: rows as replay writes them now, unchanged (tests/run_review/current: four blocks, seven workers, --timing),
+# their times to a tenth of a ms; the fixture above has the whole ms of older logs.
+"$review" "$fixture/current" > "$tmp/current"
+grep -Fx 'Account-read breakdown: 4 of 4 retained blocks have details (slowest five by accounts-read time)' "$tmp/current"
+grep -Fx '  slot 445: accounts read 113 ms, plan 13.0 ms, sending 16.5 ms, waiting 77.2 ms, read here 1.6 ms' "$tmp/current"
+grep -Fx '    workers: 0 programs loaded in 0.0 ms, code grew in 0 transactions taking 0.0 ms, longest 29.5 ms, 0 full flushes, 0 evictions' "$tmp/current"
+
 # A live run can have files without a complete sample. Ignore the partial
 # writes and report missing distributions explicitly for older clients.
 mkdir "$tmp/empty"
