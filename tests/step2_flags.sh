@@ -79,8 +79,12 @@ for flags in '--worker-spin-us 0 --blake3 native --store-hints' ''; do
   if [ -n "$flags" ]; then grep -F "executor with 7 workers, TIMING=1, $flags" "$DATA/step2/watch.log" >/dev/null; fi
 done
 
-# ---- what the script gives itself is refused, before anything starts
-for bad in 'REPLAY_FLAGS=--workers 3' 'REPLAY_FLAGS=--blake3 native --state /elsewhere' 'SNAPSHOT_FLAGS=--accounts /elsewhere'; do
+# ---- what the script gives itself is refused, before anything starts; and so is what only a shell would make
+# sense of (the flags are split at whitespace, nothing more): quotes, a backslash, a $ or a backtick
+for bad in 'REPLAY_FLAGS=--workers 3' 'REPLAY_FLAGS=--blake3 native --state /elsewhere' 'SNAPSHOT_FLAGS=--accounts /elsewhere' \
+    "REPLAY_FLAGS=--worker-spin-us '0'" 'REPLAY_FLAGS=--genesis "/a b/genesis.bin"' 'REPLAY_FLAGS=--genesis /a\ b/genesis.bin' \
+    'REPLAY_FLAGS=--account-cache $GB' 'REPLAY_FLAGS=--warm `echo 5`' "SNAPSHOT_FLAGS=--zstd 'libzstd'" \
+    'SNAPSHOT_FLAGS=--decoders "16"' 'SNAPSHOT_FLAGS=--decoders $N'; do
   rm -rf "$DATA/step2" "$DATA/state"
   mkdir -p "$DATA/step2" "$DATA/state"
   echo '{"slot":100}' > "$DATA/state/state.json"
@@ -88,7 +92,27 @@ for bad in 'REPLAY_FLAGS=--workers 3' 'REPLAY_FLAGS=--blake3 native --state /els
   cmd=run
   case "$bad" in SNAPSHOT*) cmd=snapshot; rm -rf "$DATA/state" ;; esac
   if env "$bad" "$step2" $cmd > "$tmp/out" 2>&1; then echo "$cmd accepted $bad"; exit 1; fi
-  grep -F 'may not give' "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
+  case "$bad" in
+    *[\'\"\\\$\`]*) want='may not hold quotes, backslashes, $ or backticks' ;;
+    *) want='may not give' ;;
+  esac
+  grep -F "$want" "$tmp/out" >/dev/null || { echo "$cmd with $bad does not say '$want':"; cat "$tmp/out"; exit 1; }
   [ ! -s "$STUB_LOG" ] || { echo "$cmd started something with $bad"; cat "$STUB_LOG"; exit 1; }
+done
+
+# ---- a run whose own files cannot be written starts nothing: t0 (the watcher's start), then node.pid (a node
+# that could be neither watched nor stopped)
+for unwritable in t0 node.pid; do
+  rm -rf "$DATA/step2" "$DATA/state"
+  mkdir -p "$DATA/step2/$unwritable" "$DATA/state"
+  echo '{"slot":100}' > "$DATA/state/state.json"
+  : > "$STUB_LOG"
+  if "$step2" run > "$tmp/out" 2>&1; then echo "run went on with $unwritable unwritable"; cat "$tmp/out"; exit 1; fi
+  case $unwritable in
+    t0) grep -F "cannot write the run's files" "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
+        [ ! -s "$STUB_LOG" ] || { echo "run started something with t0 unwritable"; cat "$STUB_LOG"; exit 1; } ;;
+    node.pid) grep -F "cannot write $DATA/step2/node.pid: the node is stopped" "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
+        ! grep '^REPLAY ' "$STUB_LOG" || { echo "run started the executor with node.pid unwritable"; exit 1; } ;;
+  esac
 done
 echo 'shell checks passed'

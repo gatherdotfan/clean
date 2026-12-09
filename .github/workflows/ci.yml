@@ -91,10 +91,12 @@ jobs:
         run: tests/recent_layers.sh
       - name: replay flags retain their help, diagnostics and exit status
         run: tests/replay_options.sh
-      - name: replay --live with workers writes its report of program time without --votes
+      - name: replay --live with workers writes its report of program time without --votes, each minute by a clock that only moves forward
         run: tests/programs_report.sh
       - name: replay with workers says how they spent each interval, in a line that agrees with the phases line
         run: tests/replay_workers.sh
+      - name: a state saved with workers holds the accounts one saved without does, in whatever order, and goes on the same
+        run: tests/replay_save_order.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
       - name: an update that cannot start its processes leaves the store as it was
