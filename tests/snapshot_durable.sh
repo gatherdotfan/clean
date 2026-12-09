@@ -49,6 +49,10 @@ order() {
     FNR == NR { if ($0 ~ /^(accounts|index)-[0-9]+\.bin$|^manifest\.bin$|^status_cache\.bin$/) want[dir "/" $0] = 1; next }
     {
       pid = $1; sub(/^[0-9]+ +/, "")
+      # (with several processes, strace splits a call that waits: "fsync(3 <unfinished ...>", then later
+      # "<... fsync resumed>) = 0"; the two are joined, at the place it finished)
+      if ($0 ~ /<unfinished \.\.\.>$/) { pend[pid] = $0; sub(/ *<unfinished \.\.\.>$/, "", pend[pid]); next }
+      if ($0 ~ /^<\.\.\. [a-z0-9_]+ resumed>/) { r = $0; sub(/^<\.\.\. [a-z0-9_]+ resumed> */, "", r); $0 = pend[pid] r }
       if ($0 ~ /^open(at)?\(/ && $0 ~ /= [0-9]+$/) {
         split($0, q, "\""); fd = pid ":" $NF; path[fd] = q[2]
       } else if ($0 ~ /^f(data)?sync\(/ && $0 ~ /= 0$/) {
