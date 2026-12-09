@@ -9,9 +9,11 @@
 #                           toolchain (needs `lake` on PATH) and compare
 #   SHARD=I/N tests/run.sh  only the Ith of N parts of equal time (0 <= I < N): CI splits
 #                           the slow --oracle run over N jobs this way
+#   LEANC_FLAGS=--regalloc tests/run.sh   compile every test with these leanc options too
 set -u
 cd "$(dirname "$0")/.."
-LEANC=build/leanc
+LEANC=${LEANC:-build/leanc}
+LEANC_FLAGS=${LEANC_FLAGS:-}
 ORACLE=0
 [ "${1:-}" = "--oracle" ] && ORACLE=1
 SHARD_I=0
@@ -56,7 +58,7 @@ for src in tests/*.lean; do
   name=$(basename "$src" .lean)
   case " $(echo $SHARD_TESTS) " in *" $name "*) ;; *) continue ;; esac
   bin=build/tests/$name
-  if ! $LEANC $PROVEN -I rt -I lib -I client -o "$bin" "$src" 2> build/tests/$name.err; then
+  if ! $LEANC $LEANC_FLAGS $PROVEN -I rt -I lib -I client -o "$bin" "$src" 2> build/tests/$name.err; then
     echo "FAIL  $name (does not compile)"; cat build/tests/$name.err; fail=$((fail + 1)); continue
   fi
   # `lean --run` prints official Lean's warnings with the program's output, so a test must have none: leanc

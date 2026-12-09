@@ -15,15 +15,13 @@
 //   Array                [0] refcount  [8] size   [16] capacity  [24 + 8*i] element i
 //   ByteArray / String   [0] refcount  [8] size   [16] capacity  [24 + i]   byte i
 #include "leanc.h"
+#include "gen.h"
 
-enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11 };
-enum { CC_O, CC_NO, CC_B, CC_AE, CC_E, CC_NE, CC_BE, CC_A };
-enum { ALU_ADD, ALU_OR, ALU_ADC, ALU_SBB, ALU_AND, ALU_SUB, ALU_XOR, ALU_CMP };
-enum { PANIC_BOUNDS = 1, PANIC_NAT_OVERFLOW, PANIC_MATCH, PANIC_OPTION, PANIC_SHIFT, PANIC_PROOF = 8 };
 
 #define IMMORTAL (1ull << 62)
 
-static Buf code, data;
+Buf code;
+static Buf data;
 
 // ------------------------------------------------------------------ labels
 static int *label_pos;
@@ -35,7 +33,7 @@ typedef struct {
 static Fixup *fixups;
 static int nfixups, capfixups;
 
-static int new_label(void) {
+int new_label(void) {
   if (nlabels == caplabels) {
     int cap = caplabels ? caplabels * 2 : 1024;
     int *n = xalloc(sizeof(int) * (u64)cap);
@@ -47,11 +45,11 @@ static int new_label(void) {
   return nlabels++ + 1; // 0 means "no label"
 }
 static u64 placed_at = ~0ull;
-static void place(int l) {
+void place(int l) {
   label_pos[l - 1] = (int)code.len;
   placed_at = code.len;
 }
-static void fix(int label) {
+void fix(int label) {
   if (nfixups == capfixups) {
     int cap = capfixups ? capfixups * 2 : 4096;
     Fixup *n = xalloc(sizeof(Fixup) * (u64)cap);
@@ -65,7 +63,7 @@ static void fix(int label) {
 }
 
 // ---------------------------------------------------------------- encoding
-static void b1(int a) { buf_u8(&code, (u8)a); }
+void b1(int a) { buf_u8(&code, (u8)a); }
 
 static void modrm_mem(int reg, int base, i64 disp) {
   int r = reg & 7, b = base & 7;
@@ -77,7 +75,7 @@ static void modrm_mem(int reg, int base, i64 disp) {
 }
 
 // op reg, [base+disp]   (op1 < 0: single-byte opcode)
-static void ins_mem(int w, int op0, int op1, int reg, int base, i64 disp) {
+void ins_mem(int w, int op0, int op1, int reg, int base, i64 disp) {
   int rex = 0x40 | (w ? 8 : 0) | ((reg >> 3) << 2) | (base >> 3);
   if (rex != 0x40) b1(rex);
   b1(op0);
@@ -85,7 +83,7 @@ static void ins_mem(int w, int op0, int op1, int reg, int base, i64 disp) {
   modrm_mem(reg, base, disp);
 }
 
-static void ins_rr(int w, int op0, int op1, int reg, int rm) {
+void ins_rr(int w, int op0, int op1, int reg, int rm) {
   int rex = 0x40 | (w ? 8 : 0) | ((reg >> 3) << 2) | (rm >> 3);
   if (rex != 0x40) b1(rex);
   b1(op0);
@@ -94,7 +92,7 @@ static void ins_rr(int w, int op0, int op1, int reg, int rm) {
 }
 
 // op reg, [base + index*scale + disp8]
-static void ins_idx(int w, int op0, int op1, int reg, int base, int index, int scale, int disp) {
+void ins_idx(int w, int op0, int op1, int reg, int base, int index, int scale, int disp) {
   int rex = 0x40 | (w ? 8 : 0) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3);
   if (rex != 0x40) b1(rex);
   b1(op0);
@@ -104,13 +102,13 @@ static void ins_idx(int w, int op0, int op1, int reg, int base, int index, int s
   b1(disp);
 }
 
-static void mov_rm(int reg, int base, i64 disp) { ins_mem(1, 0x8B, -1, reg, base, disp); }
-static void mov_mr(int base, i64 disp, int reg) { ins_mem(1, 0x89, -1, reg, base, disp); }
-static void mov_rr(int dst, int src) {
+void mov_rm(int reg, int base, i64 disp) { ins_mem(1, 0x8B, -1, reg, base, disp); }
+void mov_mr(int base, i64 disp, int reg) { ins_mem(1, 0x89, -1, reg, base, disp); }
+void mov_rr(int dst, int src) {
   if (dst != src) ins_rr(1, 0x89, -1, src, dst);
 }
 // Flag-preserving constant load.
-static void mov_ri(int reg, u64 imm) {
+void mov_ri(int reg, u64 imm) {
   if (imm <= 0xffffffffull) {
     if (reg >> 3) b1(0x41);
     b1(0xB8 | (reg & 7));
@@ -121,25 +119,25 @@ static void mov_ri(int reg, u64 imm) {
     buf_u64(&code, imm);
   }
 }
-static void store_imm(int base, i64 disp, u32 imm) {
+void store_imm(int base, i64 disp, u32 imm) {
   ins_mem(1, 0xC7, -1, 0, base, disp);
   buf_u32(&code, imm);
 }
-static void push_r(int reg) {
+void push_r(int reg) {
   if (reg >> 3) b1(0x41);
   b1(0x50 | (reg & 7));
 }
-static void pop_r(int reg) {
+void pop_r(int reg) {
   if (reg >> 3) b1(0x41);
   b1(0x58 | (reg & 7));
 }
-static void push_imm(u32 imm) {
+void push_imm(u32 imm) {
   b1(0x68);
   buf_u32(&code, imm);
 }
-static void alu_rr(int op, int dst, int src) { ins_rr(1, op << 3 | 1, -1, src, dst); }
-static void alu_rm(int op, int reg, int base, i64 disp) { ins_mem(1, op << 3 | 3, -1, reg, base, disp); }
-static void alu_ri(int op, int reg, i64 imm) {
+void alu_rr(int op, int dst, int src) { ins_rr(1, op << 3 | 1, -1, src, dst); }
+void alu_rm(int op, int reg, int base, i64 disp) { ins_mem(1, op << 3 | 3, -1, reg, base, disp); }
+void alu_ri(int op, int reg, i64 imm) {
   if (imm >= -128 && imm <= 127) {
     ins_rr(1, 0x83, -1, op, reg);
     b1((int)imm & 0xff);
@@ -148,45 +146,45 @@ static void alu_ri(int op, int reg, i64 imm) {
     buf_u32(&code, (u32)imm);
   }
 }
-static void test_rr(int a, int b) { ins_rr(1, 0x85, -1, b, a); }
-static void shift_ri(int w, int kind /*4 shl, 5 shr*/, int reg, int n) {
+void test_rr(int a, int b) { ins_rr(1, 0x85, -1, b, a); }
+void shift_ri(int w, int kind /*4 shl, 5 shr*/, int reg, int n) {
   ins_rr(w, 0xC1, -1, kind, reg);
   b1(n);
 }
-static void shift_cl(int w, int kind, int reg) { ins_rr(w, 0xD3, -1, kind, reg); }
-static void setcc_movzx(int cc) { // al = cc; eax = zero-extended
+void shift_cl(int w, int kind, int reg) { ins_rr(w, 0xD3, -1, kind, reg); }
+void setcc_movzx(int cc) { // al = cc; eax = zero-extended
   b1(0x0F), b1(0x90 | cc), b1(0xC0);
   b1(0x0F), b1(0xB6), b1(0xC0);
 }
-static void cmov(int cc, int dst, int src) { ins_rr(1, 0x0F, 0x40 | cc, dst, src); }
-static void jmp(int label) {
+void cmov(int cc, int dst, int src) { ins_rr(1, 0x0F, 0x40 | cc, dst, src); }
+void jmp(int label) {
   b1(0xE9);
   fix(label);
 }
-static void jcc(int cc, int label) {
+void jcc(int cc, int label) {
   b1(0x0F), b1(0x80 | cc);
   fix(label);
 }
-static void call(int label) {
+void call(int label) {
   b1(0xE8);
   fix(label);
 }
-static int jcc8(int cc) { // short forward jump, returns patch position
+int jcc8(int cc) { // short forward jump, returns patch position
   b1(0x70 | cc), b1(0);
   return (int)code.len;
 }
-static int jmp8(void) {
+int jmp8(void) {
   b1(0xEB), b1(0);
   return (int)code.len;
 }
-static void patch8(int at) {
+void patch8(int at) {
   i64 d = (i64)code.len - at;
   if (d > 127) fatal("internal: short jump out of range");
   code.p[at - 1] = (char)d;
 }
-static void inc_mem(int base) { ins_mem(1, 0xFF, -1, 0, base, 0); }
-static void dec_mem(int base) { ins_mem(1, 0xFF, -1, 1, base, 0); }
-static void cmp_mem_imm8(int base, i64 disp, int imm) {
+void inc_mem(int base) { ins_mem(1, 0xFF, -1, 0, base, 0); }
+void dec_mem(int base) { ins_mem(1, 0xFF, -1, 1, base, 0); }
+void cmp_mem_imm8(int base, i64 disp, int imm) {
   ins_mem(1, 0x83, -1, 7, base, disp);
   b1(imm);
 }
@@ -272,11 +270,11 @@ static void scope_push(Var *v) {
   scope[nscope++] = v;
 }
 
-static int fn_label(Func *f) {
+int fn_label(Func *f) {
   if (!f->label) f->label = new_label();
   return f->label;
 }
-static int rt_label(const char *name) {
+int rt_label(const char *name) {
   Func *f = elab_find_func(name);
   if (!f || !f->queued) fatal("internal: runtime function %s not available", name);
   return fn_label(f);
@@ -298,7 +296,7 @@ static void panic_if(int cc, int kind, int line) {
 }
 
 // Whether check_if emits the check for `e`.
-static bool emits_check(Expr *e) { return (e->safe != 1 && !e->kernel) || opt_keep_checks; }
+bool emits_check(Expr *e) { return (e->safe != 1 && !e->kernel) || opt_keep_checks; }
 
 // A check the prover showed can never fire is not emitted, unless asked for to catch a wrong proof.
 static void check_if(Expr *e, int cc, int kind) {
@@ -366,8 +364,8 @@ static bool has_value(Type *t) {
 // ------------------------------------------------------------- expressions
 static void gen(Expr *e);
 
-static u64 global_addr(Global *g) { return BSS_BASE + BSS_RT_SIZE + 16 * (u64)g->index; }
-static int *global_labels;
+u64 global_addr(Global *g) { return BSS_BASE + BSS_RT_SIZE + 16 * (u64)g->index; }
+int *global_labels;
 
 // Ensures the constant is initialised; leaves its slot address in rcx.
 static void global_ready(Global *g) {
@@ -3143,6 +3141,20 @@ static void map_sort(MapLine *a, int n) {
   }
 }
 
+// With --regalloc, ra.c compiles the functions it supports (in the range --regalloc-only gives); gen.c the rest.
+static bool by_ra(Func *f, int i) {
+  if (!opt_regalloc || i < opt_ra_lo || i >= opt_ra_hi || !ra_supports(f)) return false;
+  u64 at = code.len;
+  ra_gen_func(f);
+  ra_funcs++;
+  ra_bytes += (int)(code.len - at);
+  if (opt_verbose && opt_ra_hi - opt_ra_lo <= 4) { // (bisecting: say which)
+    const char *m = fmt("leanc: --regalloc compiled %s (work-list position %d)\n", f->name, i);
+    plat_write(2, m, strlen(m));
+  }
+  return true;
+}
+
 void gen_program(Func *main_fn, Buf *out) {
   // reserve labels for constant initialisers
   global_labels = xalloc(sizeof(int) * (u64)(ngwork + 1));
@@ -3164,6 +3176,7 @@ void gen_program(Func *main_fn, Buf *out) {
     if (f->node && (f->node->flag & 4)) continue;
     emitted[i] = true;
     place(fn_label(f));
+    if (by_ra(f, i)) continue;
     Var **params = xalloc(sizeof(Var *) * (u64)(f->nparams + 1));
     for (int k = 0; k < f->nparams; k++) params[k] = f->vars[k];
     gen_body(f->body, params, f->nparams, NULL, f->vars, f->nvars);
@@ -3179,6 +3192,7 @@ void gen_program(Func *main_fn, Buf *out) {
       if (emitted[i] || !f->label) continue;
       emitted[i] = again = true;
       place(f->label);
+      if (by_ra(f, i)) continue;
       Var **params = xalloc(sizeof(Var *) * (u64)(f->nparams + 1));
       for (int k = 0; k < f->nparams; k++) params[k] = f->vars[k];
       gen_body(f->body, params, f->nparams, NULL, f->vars, f->nvars);
