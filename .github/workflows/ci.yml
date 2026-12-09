@@ -143,6 +143,8 @@ jobs:
         run: tests/snapshot_source.sh
       - name: of two hashes announced for one slot, --find lists both, each with the source that serves it
         run: tests/snapshot_find.sh
+      - name: --find lists the incrementals on a snapshot the newest first, each from every source, URLs with a query too
+        run: tests/snapshot_find_incremental.sh
       - name: an update that cannot cut a shard's log back does not say the store is back as it was
         run: |
           tests/snapshot_put_back.sh

@@ -316,36 +316,105 @@ def locationError (location : String) : String := Id.run do
     return "redirect Location names only a fragment"
   return ""
 
-/-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server: its
-`location` may name a path from the root (as Agave's RPC does: `/snapshot-<slot>-<hash>.tar.zst`), a URL of the
-same server, or a path relative to `path`. "" if it names another server, or nothing. -/
+/-- A path from the root without its `.` and `..` segments, as RFC 3986 (5.2.4) resolves them: `/a/b/../c` is
+`/a/c`, `/a/./` is `/a/`, `/..` is `/`. -/
+def withoutDots (path : String) : String := Id.run do
+  let b := path.toUTF8
+  if b.size <= 1 then
+    return "/"
+  -- the segments kept, each after a slash
+  let mut kept : Array String := #[]
+  let mut i := 1
+  let mut last := false
+  while !last do
+    let e := RunBlock.findAt b "/".toUTF8 i
+    let segment := String.fromUTF8! (b.extract i e)
+    last := e >= b.size
+    if segment == ".." then
+      kept := kept.pop
+      if last then
+        kept := kept.push ""
+    else if segment == "." then
+      if last then
+        kept := kept.push ""
+    else
+      kept := kept.push segment
+    i := e + 1
+  let mut out := ""
+  for segment in kept do
+    out := out ++ "/" ++ segment
+  return if out == "" then "/" else out
+
+/-- A request target from the root: its path without dot segments (`withoutDots`), its query as it is. -/
+def dotless (target : String) : String :=
+  let b := target.toUTF8
+  let q := RunBlock.findAt b "?".toUTF8 0
+  withoutDots (String.fromUTF8! (b.extract 0 q)) ++ String.fromUTF8! (b.extract q b.size)
+
+/-- The path a redirect from `path` on the server at `ip`:`port` sends the request to, on the same server, as
+RFC 3986 (5.2.2) resolves the reference `location` against it: a path from the root (as Agave's RPC sends:
+`/snapshot-<slot>-<hash>.tar.zst`), a URL of the same server, a path relative to `path`, or a query alone
+(`?download=1`: the same path, with that query). "" if it names another server, another scheme, or nothing. -/
 def redirectPath (ip : UInt32) (port : UInt16) (path location : String) : String := Id.run do
   if locationError location != "" then
     return ""
   let raw := location.toUTF8
   let fragment := RunBlock.findAt raw "#".toUTF8 0
   let b := raw.extract 0 fragment
+  -- (where its path ends: at its query, if it has one)
+  let q := RunBlock.findAt b "?".toUTF8 0
+  -- a scheme is named before a ":" that comes before any "/" or "?" (a path relative to another cannot have
+  -- one in its first segment): http, then the server, or nothing that can be asked for here
+  let colon := RunBlock.findAt b ":".toUTF8 0
+  let scheme := colon < q && colon < RunBlock.findAt b "/".toUTF8 0
+  let http := colon == 4 && (Wire.u8 b 0 ||| 32) == 104 && (Wire.u8 b 1 ||| 32) == 116 &&
+    (Wire.u8 b 2 ||| 32) == 116 && (Wire.u8 b 3 ||| 32) == 112 && Wire.eqAt b 4 "://".toUTF8 0 3
+  if scheme && !http then
+    return ""
   -- a URL (or a reference that starts with the server, `//HOST:PORT/...`): the same server, or none
-  let hostAt := if Wire.eqAt b 0 "http://".toUTF8 0 7 then 7 else if Wire.eqAt b 0 "//".toUTF8 0 2 then 2 else 0
+  let hostAt := if scheme then 7 else if Wire.eqAt b 0 "//".toUTF8 0 2 then 2 else 0
   if hostAt != 0 then
-    let slash := RunBlock.findAt b "/".toUTF8 hostAt
-    let (toIp, toPort) := RunBlock.parseAddr (String.fromUTF8! (b.extract hostAt slash))
+    -- (the server ends where the path starts, or the query: `http://HOST:PORT?x` asks for `/?x`)
+    let serverEnd := min (RunBlock.findAt b "/".toUTF8 hostAt) q
+    let (toIp, toPort) := RunBlock.parseAddr (String.fromUTF8! (b.extract hostAt serverEnd))
     if toIp != ip || toPort != port then
       return ""
-    return if slash == b.size then "/" else String.fromUTF8! (b.extract slash b.size)
-  -- (a URL of another scheme)
-  if RunBlock.findAt b "://".toUTF8 0 < RunBlock.findAt b "/".toUTF8 0 then
-    return ""
-  let target := String.fromUTF8! b
-  if Wire.u8 b 0 == 47 then
-    return target
-  -- relative to the last slash of `path`, its query aside
+    let rest := String.fromUTF8! (b.extract serverEnd b.size)
+    return dotless (if serverEnd == q then "/" ++ rest else rest)
+  -- the path asked for, its query aside
   let p := path.toUTF8
+  let pathEnd := RunBlock.findAt p "?".toUTF8 0
+  -- a query alone: that same path, with this query in place of its own
+  if q == 0 then
+    return (if pathEnd == 0 then "/" else String.fromUTF8! (p.extract 0 pathEnd)) ++ String.fromUTF8! b
+  if Wire.u8 b 0 == 47 then
+    return dotless (String.fromUTF8! b)
+  -- relative to the last slash of the path asked for
   let mut dirEnd := 0
-  for i in [0:RunBlock.findAt p "?".toUTF8 0] do
+  for i in [0:pathEnd] do
     if Wire.u8 p i == 47 then
       dirEnd := i + 1
-  return if dirEnd == 0 then "/" ++ target else String.fromUTF8! (p.extract 0 dirEnd) ++ target
+  return dotless ((if dirEnd == 0 then "/" else String.fromUTF8! (p.extract 0 dirEnd)) ++ String.fromUTF8! b)
+
+/-- A HEAD request for `path` on the server at `ip`:`port`, its redirects on that server followed as the
+download follows them (three at most): the last answer, and the path that gave it ("" if a redirect leads to
+another server, or nowhere). -/
+def headFollowing (ip : UInt32) (port : UInt16) (path0 : String) : IO (Response × String) := do
+  let mut path := path0
+  let mut r ← httpOpen "HEAD" ip port path 0 3000
+  let mut hops := 0
+  while redirected r.status && hops < 3 do
+    if r.fd != 0 then
+      Sys.close r.fd
+    let to := redirectPath ip port path r.location
+    if to == "" then
+      return ({ r with fd := 0 }, "")
+    path := to
+    r ← httpOpen "HEAD" ip port path 0 3000
+    hops := hops + 1
+  if r.fd != 0 then
+    Sys.close r.fd
+  return ({ r with fd := 0 }, path)
 
 /-- How long each source of a snapshot is read from, to find the fastest. -/
 def probeMs : UInt64 := 3000
@@ -518,6 +587,8 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
     let mut notes : Array (Bool × String) := #[]
     let mut servers : Array (UInt32 × UInt16 × String) := #[]
     let mut servingNotes : Array String := #[]
+    -- the incrementals on it that those serve: slot, archive, URL, size
+    let mut incrementals : Array (UInt64 × String × String × UInt64) := #[]
     for source in RunProgram.split e.sources 32 do
       let (ip, port) := RunBlock.parseAddr source
       let mut note := ""
@@ -530,40 +601,45 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
         if r.fd != 0 then
           Sys.close r.fd
         if redirected r.status then
-          -- (where it sends the request, on the same server: asked for as such, and shown as such)
+          -- (where it sends the request, on the same server: asked for as such, its own redirects followed as
+          -- the download follows them, and shown as the path that answers; the archive is named by the path,
+          -- a query after it aside: `archiveName`)
           let to := redirectPath ip port "/snapshot.tar.bz2" r.location
-          if to != "" && baseName to == s!"snapshot-{e.name}.tar.zst" then
-            let file ← httpOpen "HEAD" ip port to 0 3000
-            if file.fd != 0 then
-              Sys.close file.fd
-            if file.status == 200 then
+          if to != "" && archiveName to == s!"snapshot-{e.name}.tar.zst" then
+            let (file, fileAt) ← headFollowing ip port to
+            if file.status == 200 && archiveName fileAt == archiveName to then
               serving := serving + 1
               serves := true
-              servers := servers.push (ip, port, to)
-              note := s!"serves it, {size file.length}:\n      leansol snapshot --url http://{source}{to}"
+              servers := servers.push (ip, port, fileAt)
+              note := s!"serves it, {size file.length}:\n      leansol snapshot --url http://{source}{fileAt}"
               -- and the newest incremental it has on it (Agave's RPC: on its newest full snapshot, this one)
               let ri ← httpOpen "HEAD" ip port "/incremental-snapshot.tar.bz2" 0 3000
               if ri.fd != 0 then
                 Sys.close ri.fd
               let incrTo := redirectPath ip port "/incremental-snapshot.tar.bz2" ri.location
-              let (incrBase, incrSlot, _) := Snapshot.incrementalParts (baseName incrTo)
+              let incrName := archiveName incrTo
+              let (incrBase, incrSlot, _) := Snapshot.incrementalParts incrName
               if redirected ri.status && incrBase == bestSlot && incrSlot != 0 then
-                let fi ← httpOpen "HEAD" ip port incrTo 0 3000
-                if fi.fd != 0 then
-                  Sys.close fi.fd
-                if fi.status == 200 then
-                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.slotsAgo tip incrSlot}), {size fi.length}:\n      leansol snapshot --incremental-url http://{source}{incrTo}"
+                let (fi, incrAt) ← headFollowing ip port incrTo
+                if fi.status == 200 && archiveName incrAt == incrName then
+                  -- (its URL is listed below with the others', the newest first)
+                  note := note ++ s!"\n    and the incremental of slot {incrSlot} on it ({Fmt.slotsAgo tip incrSlot}), {size fi.length}"
+                  incrementals := incrementals.push (incrSlot, incrName, s!"http://{source}{incrAt}", fi.length)
+                else if fi.status == 200 then
+                  note := note ++ s!"\n    (its incremental {incrName}: now serves another ({archiveName incrAt}))"
                 else
-                  note := note ++ s!"\n    (its incremental {baseName incrTo}: answers {fi.status})"
+                  note := note ++ s!"\n    (its incremental {incrName}: answers {fi.status})"
               else
                 let why := locationError ri.location
-                let redirect := if why == "" then baseName ri.location else why
+                let redirect := if why == "" then archiveName ri.location else why
                 note := note ++ s!"\n    (no incremental on it: {if ri.status == 0 then "no answer" else if redirected ri.status then redirect else s!"answers {ri.status}"})"
+            else if file.status == 200 then
+              note := s!"now serves another ({archiveName fileAt})"
             else
               note := s!"answers {file.status}"
           else
             let why := locationError r.location
-            note := if why != "" then why else if to == "" then s!"redirects to another server ({r.location})" else s!"now serves another ({baseName to})"
+            note := if why != "" then why else if to == "" then s!"redirects to another server ({r.location})" else s!"now serves another ({archiveName to})"
         else if r.status != 0 then
           note := s!"answers {r.status}"
         else
@@ -630,6 +706,34 @@ def find (nodes : String) (base : UInt64) (allowPrivate : Bool) : IO Unit := do
       IO.println s!"    ({silent} more advertise an RPC port that does not answer from here)"
     if hidden != 0 then
       IO.println s!"    ({hidden} advertise an RPC port at an address that is not public, not asked: --private asks those too)"
+    -- The incrementals they serve on it, the newest first, each with every source that serves it, in the order
+    -- asked: the load (and the copy kept while a full snapshot loads, deploy/ec2/step2-follow.sh) takes the
+    -- first that works. In the order the sources were asked, an older one could hide a newer one for good.
+    if incrementals.size != 0 then
+      IO.println "    incremental snapshots on it that these serve, the newest first, each from every source that serves it:"
+    let mut rest := incrementals
+    while rest.size != 0 do
+      -- the newest left (of two equally new, the one asked first)
+      let mut newest : UInt64 := 0
+      let mut newestName := ""
+      for offer in rest do
+        let (slot, name, _, _) := offer
+        if newestName == "" || slot > newest then
+          newest := slot
+          newestName := name
+      let mut others : Array (UInt64 × String × String × UInt64) := #[]
+      let mut first := true
+      for offer in rest do
+        let (slot, name, url, bytes) := offer
+        if name == newestName then
+          if first then
+            let (_, _, hash) := Snapshot.incrementalParts name
+            IO.println s!"    slot {slot} ({Fmt.slotsAgo tip slot}) · hash {hash} · {size bytes}:"
+            first := false
+          IO.println s!"      leansol snapshot --incremental-url {url}"
+        else
+          others := others.push offer
+      rest := others
   if listed.size == 0 then
     let what := if base != 0 then s!"the full snapshot of slot {base}" else "a full snapshot"
     IO.println s!"  (none: no validator announcing {what} advertises an RPC port{if allowPrivate then "" else " at a public address"})"
@@ -831,6 +935,19 @@ def removeDir (path : String) : IO Unit := do
   let cpath := path.toUTF8.push 0
   let _ ← Sys.syscall 84 (Unsafe.addr cpath + 24) 0 0 0 0 0
   pure ()
+
+/-- The directory that holds directory `dir` (`.` for a name alone). -/
+def above (dir : String) : String := Id.run do
+  let b := dir.toUTF8
+  -- (a slash at the end names the same directory)
+  let mut n := b.size
+  while n > 1 && Wire.u8 b (n - 1) == 47 do
+    n := n - 1
+  let mut cut := n
+  for i in [0:n] do
+    if Wire.u8 b i == 47 then
+      cut := i
+  return if cut == n then "." else if cut == 0 then "/" else String.fromUTF8! (b.extract 0 cut)
 
 /-- Where a full load over a store puts the snapshot, beside the store, until it is known to be good. -/
 def beside (dir : String) : String := s!"{dir}/replacing"
@@ -1690,7 +1807,11 @@ def main : IO Unit := do
     s!"  \"dataBytes\": {dataBytes},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
   -- (the shards' logs and indexes, the manifest and the status cache are on the disk already, each synced as it
   -- was finished: their names in the store's directory, created, moved in or removed, are made so too, and the
-  -- marker last, so that a store marked loaded survives the machine stopping at any moment after)
+  -- marker last, so that a store marked loaded survives the machine stopping at any moment after; a full load
+  -- may have made the store's directory, whose own name, in the directory above it, is made so first)
+  if !incremental && !(← Sys.syncDir (above dir)) then
+    IO.println s!"result       FAILED: cannot sync the directory {above dir} to the disk"
+    Sys.exit (if load != dir then 2 else 1)
   if !(← Sys.syncDir dir) then
     IO.println s!"result       FAILED: cannot sync the directory {dir} to the disk"
     Sys.exit (if incremental || load != dir then 2 else 1)

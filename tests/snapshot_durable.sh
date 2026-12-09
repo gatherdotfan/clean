@@ -9,7 +9,8 @@
 #      and an incremental update: every file of the store (each shard's log and index, the manifest, the status
 #      cache) is fsynced, under its own name or one renamed to it, before state.json is put in place; the
 #      store's directory is fsynced after the last name changed in it and before state.json; and state.json
-#      itself is fsynced before it is renamed into place, and the directory after.
+#      itself is fsynced before it is renamed into place, and the directory after; for a fresh load, which made
+#      the store's directory, the directory above it is fsynced before state.json too.
 #
 #   tests/snapshot_durable.sh     after make
 set -u
@@ -35,9 +36,10 @@ else
 fi
 
 # 2. the order of the system calls
-# order NAME DIR CMD...: runs CMD under strace and checks the order above for the store in DIR
+# order NAME DIR ABOVE CMD...: runs CMD under strace and checks the order above for the store in DIR (and, if
+# ABOVE is not empty, that ABOVE is fsynced before state.json)
 order() {
-  name=$1; dir=$2; shift 2
+  name=$1; dir=$2; above=$3; shift 3
   strace -f -o $W/trace -e trace=open,openat,fsync,fdatasync,rename,renameat,renameat2,close,unlink,unlinkat \
     -e signal=none "$@" > $W/out 2>&1
   code=$?
@@ -45,7 +47,7 @@ order() {
     echo "FAIL  $name: exit $code"; tail -3 $W/out; fail=$((fail + 1)); return
   fi
   # (descriptors are each process's own: a descriptor is named by its process and number)
-  why=$(ls "$dir" | awk -v dir="$dir" -v trace=$W/trace '
+  why=$(ls "$dir" | awk -v dir="$dir" -v above="$above" -v trace=$W/trace '
     FNR == NR { if ($0 ~ /^(accounts|index)-[0-9]+\.bin$|^manifest\.bin$|^status_cache\.bin$/) want[dir "/" $0] = 1; next }
     {
       pid = $1; sub(/^[0-9]+ +/, "")
@@ -59,6 +61,7 @@ order() {
         fd = $0; sub(/^f(data)?sync\(/, "", fd); sub(/\).*/, "", fd); fd = pid ":" fd
         synced[path[fd]] = 1
         if (path[fd] == dir) { dirSyncAt = NR; if (marked) dirAfterMarker = 1 }
+        if (above != "" && path[fd] == above && !marked) aboveSynced = 1
       } else if ($0 ~ /^rename/ && $0 ~ /= 0$/) {
         split($0, q, "\""); src = q[2]; dst = q[4]
         if (synced[src]) synced[dst] = 1
@@ -67,6 +70,7 @@ order() {
           if (!synced[src]) printf " state.json renamed unsynced;"
           for (f in want) if (!synced[f]) printf " %s not fsynced before state.json;", substr(f, length(dir) + 2)
           if (dirSyncAt == 0 || dirSyncAt < lastBefore) printf " the directory not fsynced after its last change, before state.json;"
+          if (above != "" && !aboveSynced) printf " the directory above the store not fsynced before state.json;"
         } else if (index(dst, dir "/") == 1) lastBefore = NR
       } else if ($0 ~ /^unlink/ && $0 ~ /= 0$/) {
         split($0, q, "\""); if (index(q[2], dir "/") == 1 && !marked) lastBefore = NR
@@ -83,9 +87,9 @@ order() {
   fi
 }
 if command -v strace > /dev/null; then
-  order "a fresh load" $W/a $B snapshot --file $FULL --accounts $W/a --workers 2 --nodes 127.0.0.1:9
-  order "a load with --replace over a store" $W/a $B snapshot --file $FULL --accounts $W/a --workers 3 --replace --nodes 127.0.0.1:9
-  order "an incremental update" $W/a $B snapshot --incremental-file $I736 --accounts $W/a --nodes 127.0.0.1:9
+  order "a fresh load" $W/a $W $B snapshot --file $FULL --accounts $W/a --workers 2 --nodes 127.0.0.1:9
+  order "a load with --replace over a store" $W/a "" $B snapshot --file $FULL --accounts $W/a --workers 3 --replace --nodes 127.0.0.1:9
+  order "an incremental update" $W/a "" $B snapshot --incremental-file $I736 --accounts $W/a --nodes 127.0.0.1:9
 else
   echo "skip  publication order (no strace)"
 fi
