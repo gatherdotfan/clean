@@ -6385,6 +6385,12 @@ def run (opts : ReplayOptions) : IO Unit := do
       -- an epoch's turn leaves what it worked out in files, for a run that goes on from a state saved after it:
       -- the stakes of the epoch after, and the stake rewards being paid
       let stakes := final.manifest.epochStakes
+      -- (the stake accounts transactions changed since the snapshot, each once from here: one is listed again by
+      -- each transaction that changes it, which an epoch's blocks do many times over, and stake-keys.bin with them.
+      -- The same addresses, each where it first was, so the list a turn works from, `Epoch.distinct` of all of
+      -- them, is as it was)
+      if turned then
+        world := { world with stakeKeys := Epoch.distinct world.stakeKeys }
       if h : turned ∧ 0 < stakes.size then
         let nextStakes := stakes[stakes.size - 1]'(by omega)
         -- (with the payout they are of, as the EpochRewards sysvar records it, for a run that goes on from a
