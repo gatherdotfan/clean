@@ -500,16 +500,20 @@ def point (s : Shard) (entry : UInt64) (fresh : Bool) (key loc : UInt64) : IO Sh
     return ← next.grow
   return next
 
-/-- Finishes filling: writes the rest of the log, and the index to `indexPath`. -/
+/-- Finishes filling: writes the rest of the log, and the index to `indexPath`, and waits until both are on
+the disk (failed if either write or either sync fails: a store marked loaded must survive the machine
+stopping right after). -/
 def closeTo (s0 : Shard) (pending : ByteArray) (indexPath : String) : IO Shard := do
   -- (an index that is written has doubled at once; were it not, the table it writes is whole first)
   let s ← s0.moveAll
   let done ← s.flush pending
+  let logSynced ← Sys.sync done.fd
   Sys.close done.fd
   let fd ← Sys.openFile indexPath 0x241
   let ok ← Sys.writeFrom fd s.table (16 <<< s.bits.toUInt64)
+  let indexSynced ← if Sys.isErr fd then pure false else Sys.sync fd
   Sys.close fd
-  return { done with failed := done.failed || Sys.isErr fd || !ok }
+  return { done with failed := done.failed || !logSynced || Sys.isErr fd || !ok || !indexSynced }
 
 /-- Finishes filling: writes the rest of the log, and the index. -/
 def close (s : Shard) (pending : ByteArray) (dir : String) (id : Nat) : IO Shard :=

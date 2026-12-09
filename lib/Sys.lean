@@ -356,6 +356,18 @@ def writeFileDurable (path dir : String) (data : ByteArray) : IO Bool := do
   close d
   return !(isErr r)
 
+/-- Waits until the names in directory `dir` (files created, renamed in or removed) are on the disk: fsync of
+the directory. False if it cannot be opened or the kernel says it may not be. -/
+def syncDir (dir : String) : IO Bool := do
+  -- O_RDONLY | O_DIRECTORY
+  let cdir := dir.toUTF8.push 0
+  let d ← syscall 2 (Unsafe.addr cdir + 24) 0x10000 0 0 0 0
+  if isErr d then
+    return false
+  let r ← syscall 74 d 0 0 0 0 0
+  close d
+  return !(isErr r)
+
 /-- True when `fd` is a terminal (TCGETS succeeds). -/
 def isTty (fd : UInt64) : IO Bool := do
   let buf := scratch 64
