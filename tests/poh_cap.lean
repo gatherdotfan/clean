@@ -32,6 +32,10 @@ def block (pieces : Array ByteArray) : Array ByteArray × Nat := Id.run do
       firstEnd := i + 1
   return (data, firstEnd)
 
+/-- What failed: slot 1000 is the first of a leader's window, where a failure is held (`pending`) until the
+block's end, in case an `UpdateParent` marker follows and forgives it (fast leader handover). -/
+def failure (p : Block.Progress) : String := if p.error != "" then p.error else p.pending
+
 def main : IO Unit := do
   let start := Sha256.hash "a parent's blockhash".toUTF8
   let mixin := Sha256.hash "a root of signatures".toUTF8
@@ -53,12 +57,12 @@ def main : IO Unit := do
   let (data, firstEnd) := block #[claiming start2 3000000, claiming start2 3000000]
   let first := Shred.parse data[0]!
   let one := Block.entriesFrom data firstEnd Block.Progress.none first
-  IO.println s!"the first batch alone: {if one.error == "" then "passes" else one.error}, {one.counted} hashes counted"
+  IO.println s!"the first batch alone: {if failure one == "" then "passes" else failure one}, {one.counted} hashes counted"
   let two := Block.entriesFrom data data.size one first
-  IO.println s!"then the rest, as the follow tile checks it: {two.error}"
+  IO.println s!"then the rest, as the follow tile checks it: {failure two}"
   let whole := Block.entriesFrom data data.size Block.Progress.none first
-  IO.println s!"the whole block at once: {whole.error}"
+  IO.println s!"the whole block at once: {failure whole}"
   -- 4,000,000 together (3,999,999, then 0, then the closing tick's 1) is not past the bound: the block
   -- fails, but on its proof of history, where the tick says one hash, at no cost
   let (fits, _) := block #[claiming start2 3999999, claiming start2 0]
-  IO.println s!"3,999,999, then 0, then a tick of 1: {(Block.entriesFrom fits fits.size Block.Progress.none (Shred.parse fits[0]!)).error}"
+  IO.println s!"3,999,999, then 0, then a tick of 1: {failure (Block.entriesFrom fits fits.size Block.Progress.none (Shred.parse fits[0]!))}"

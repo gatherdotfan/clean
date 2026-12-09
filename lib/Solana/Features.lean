@@ -15,6 +15,12 @@ Agave does, and asks the set whenever a rule depends on one.
 the chain): the other 255 it knows were on, and this client simply has their rules. Only features Agave
 knows are ever turned on, so the list is part of what makes a bank hash. A set of features is a word:
 bit `i` stands for the `i`-th of `ids`.
+
+One feature goes by two keys: fast leader handover (`handover`). Agave 4.4 knows it by a placeholder no
+one holds the key of, which only a cluster's genesis can turn on (the local cluster's: `deploy/local`);
+Agave 4.5 by a key Anza's multisig holds (agave#17332, 2026-12-08), the one a real cluster would turn on.
+Turned on at genesis, the placeholder makes a cluster whose blocks this client can follow. On no network
+by 2026-12-09: on none of Agave's feature-gate schedules, and #17332 rekeyed it as not enabled anywhere.
 -/
 
 namespace Features
@@ -50,11 +56,12 @@ def ids : Array String := #[
   "ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK",    -- 27 accounts' addresses in a program's input
   "s512oDwgx8hjMnaQjXfqqrZroVj4HvC6TkN3iSSWXCh",    -- 28 the sol_sha512 system call
   "rnt8ZQpz2HYhX3DkYBDGjJS1a36mYq69oXka7JrhEdi",    -- 29 rent: back to 6,960
-  "FastLeaderHandover11111111111111111111111111",   -- 30 (no key exists for it)
+  "FExvq8oXh3wk3n4vDzLQUFhYWzbyiyhrKSQDmNfucoBN",   -- 30 fast leader handover (Agave 4.5's key)
   "FEEXbxUuKobtrt1qNK5pjtzbPQhsppBTrNNG74xu4mai",   -- 31 a fee payer that cannot pay makes a transaction a no-op
   "ddibiks7RHZR69QXYMCmk4EZNt6WckspTqEEWv6cS38",    -- 32 inflation falls twice as fast
   "RMsTKfD6hZnBhhNvgGBeKNrqCNkeoP3DYYxNtcuWtRg",    -- 33 stake that is neither active nor activating earns no reward
-  "EhisBfVtGvEA8bVCVN5VMaYEaX6iTfoUrmcDi8LY7Kxy"]   -- 34 an upgrade sizes the program's data to its code
+  "EhisBfVtGvEA8bVCVN5VMaYEaX6iTfoUrmcDi8LY7Kxy",   -- 34 an upgrade sizes the program's data to its code
+  "FastLeaderHandover11111111111111111111111111"]   -- 35 fast leader handover, as Agave 4.4 knows it (no key exists for it)
 
 def fullInflation : Nat := 0
 def blake3 : Nat := 1
@@ -78,6 +85,10 @@ def relaxFeePayer : Nat := 31
 def doubleDisinflation : Nat := 32
 def inertStakes : Nat := 33
 def programDataLength : Nat := 34
+/-- Fast leader handover (SIMD-0337, Agave's `alpenglow_fast_leader_handover`): the first block of a window
+may switch parents with an `UpdateParent` marker (`Solana.Block`); by Agave 4.5's key, and by Agave 4.4's -/
+def fastLeaderHandover : Nat := 30
+def fastLeaderHandover44 : Nat := 35
 
 /-- In `Machine.withheld`: the vote program's custom commission collector (SIMD-0232), on mainnet, off. Then a
 new identity also collects the block revenue, and the collector cannot be set. -/
@@ -86,13 +97,16 @@ def withheldCollector : Nat := 0
 def bit (i : Nat) : UInt64 := (1 : UInt64) <<< i.toUInt64
 def has (set : UInt64) (i : Nat) : Bool := (set >>> i.toUInt64) &&& 1 == 1
 
+/-- Whether fast leader handover is on, by either of its keys. -/
+def handover (set : UInt64) : Bool := has set fastLeaderHandover || has set fastLeaderHandover44
+
 /-- Rules this client does not have yet. Should the chain turn one of them on, the executor stops and says
 which, rather than go on to a bank hash that differs. (The ones no key exists for cannot be turned on.)
 Rent going back up to 6,960 is among them: then Agave tops up every sysvar it rewrites to the new minimum,
 and books that to the supply (`Bank::adjust_sysvar_balance_for_rent`), which this client does not do. -/
 def missing : UInt64 :=
   bit revenueSharing ||| bit rent6960
-    ||| bit 26 ||| bit 30 ||| bit 16
+    ||| bit 26 ||| bit 16
 
 def program : ByteArray := Base58.decode "Feature111111111111111111111111111111111111"
 def zkTokenProgram : ByteArray := Base58.decode "ZkTokenProof1111111111111111111111111111111"

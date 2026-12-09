@@ -1,0 +1,33 @@
+-- a block that switches from 1003 to 1001
+checked with 1003's blockhash and root: valid: on slot 1001 (1001's id), 3 transactions checked, marker at shred 64, linked false
+its first entry after the marker follows 1001's blockhash: true; 1003's: false
+its first set still names 1003's last root: true
+to execute: 1 transaction(s) (the one after the marker), on slot 1001 (1001's id), footer's bank hash true, blockhash true
+its id names 1001 in its last leaf: DnvzsB3DQqzS2WYTxqWTSSdFQ1P9X8z9pKGpoodrgmDs; with 1003 instead it would be another: true
+checked a batch at a time (5 batches before the last): valid: on slot 1001 (1001's id), 3 transactions checked, marker at shred 64, linked false; the same report: true
+-- what comes before the marker is not checked
+a prefix that does not follow 1003: valid: on slot 1001 (1001's id), 1 transactions checked, marker at shred 64, linked false
+a prefix with a bad signature: valid: on slot 1001 (1001's id), 1 transactions checked, marker at shred 64, linked false
+  (to execute: 1 transaction(s))
+a prefix that does not parse: valid: on slot 1001 (1001's id), 1 transactions checked, marker at shred 64, linked false
+  (to execute: 1 transaction(s))
+-- without a marker, the same failures fail the block
+a bad signature: INVALID: a transaction in entry 0 has an invalid signature
+not following 1003: INVALID: proof of history breaks at entry 0
+  (in slot 1005, not the first of a window, the same: INVALID: proof of history breaks at entry 0)
+and a good one: valid: on slot 1003 (1003's id), 2 transactions checked, marker at shred 0, linked true; to execute 2 transactions on slot 1003
+-- where the marker may not be
+slot 1005 (the second of its window): INVALID: an UpdateParent marker in slot 1005, not the first of a leader's window (UpdateParentNotFirstInLeaderWindow)
+  (to execute: an UpdateParent marker in slot 1005, not the first of a leader's window (UpdateParentNotFirstInLeaderWindow))
+two markers: INVALID: the block has a second UpdateParent marker (MultipleUpdateParents)
+the header's own parent: INVALID: an UpdateParent marker names the parent the header names (UpdateParentMatchesBlockHeader)
+another block of the header's slot: valid: on slot 1003 (1001's id), 2 transactions checked, marker at shred 64, linked false
+a later slot than the shreds name (slot 1008 on 1003, switching to 1005): INVALID: an UpdateParent marker names slot 1005, not before the parent the shreds name, 1003
+the block's own slot: INVALID: an UpdateParent marker names slot 1004, not before the parent the shreds name, 1003
+not at the start of a set (shred 33): an UpdateParent marker at shred 33, not at the start of a set of shreds
+at shred 0, where the header goes: an UpdateParent marker at shred 0, not at the start of a set of shreds
+too short: an UpdateParent marker is malformed
+-- the feature, by either key
+keys: FExvq8oXh3wk3n4vDzLQUFhYWzbyiyhrKSQDmNfucoBN (Agave 4.5), FastLeaderHandover11111111111111111111111111 (Agave 4.4)
+on by the first: true; by the second: true; by neither: false
+among the features the executor stops at: false

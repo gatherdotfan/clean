@@ -103,6 +103,8 @@ jobs:
         run: tests/replay_hard_fork.sh
       - name: replay keeps the supply equal to what the accounts hold, the nanosecond clock account included
         run: tests/replay_supply.sh
+      - name: with fast leader handover off, replay stops at a block that switches parents (Agave's SpuriousUpdateParent)
+        run: tests/replay_handover.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
       - name: an update that cannot start its processes leaves the store as it was
