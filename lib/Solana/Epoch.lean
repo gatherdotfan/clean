@@ -52,14 +52,21 @@ def historyWith (history : ByteArray) (epoch effective activating deactivating :
   b := history.copySlice 8 b b.size (32 * kept)
   return Fast.pushZeros b (history.size - b.size)
 
-/-- How much of `portion` may warm up or cool down in one epoch: its share of 9% of the cluster's effective stake. -/
-def allowance (portion clusterPortion clusterEffective : UInt64) : UInt64 :=
-  if clusterPortion == 0 then 0
-  else if clusterPortion <= 9 * clusterEffective / 100 then portion
-  else Alpenglow.ratio (9 * portion) clusterEffective clusterPortion 100
+/-- The share of the cluster's effective stake, in percent, that may warm up or cool down on the way into
+`epoch`: 25%, until the epoch the chain lowered it to 9% in (`from_`, Agave's `new_warmup_cooldown_rate_epoch`:
+the epoch its feature `reduce_stake_warmup_cooldown` was turned on in), and 9% from then on. -/
+def rate (epoch from_ : UInt64) : UInt64 := if epoch >= from_ then 9 else 25
 
-/-- A delegation's stake in `epoch`: effective, activating and deactivating. -/
-def status (d : Delegation) (epoch : UInt64) (history : ByteArray) : UInt64 × UInt64 × UInt64 := Id.run do
+/-- How much of `portion` may warm up or cool down in one epoch: its share of `percent`% of the cluster's
+effective stake (`rate`). -/
+def allowance (percent portion clusterPortion clusterEffective : UInt64) : UInt64 :=
+  if clusterPortion == 0 then 0
+  else if clusterPortion <= percent * clusterEffective / 100 then portion
+  else Alpenglow.ratio (percent * portion) clusterEffective clusterPortion 100
+
+/-- A delegation's stake in `epoch`: effective, activating and deactivating. Each epoch's step of warming up
+or cooling down is at the `rate` of the epoch it steps into, by `rateFrom`, the first epoch at 9%. -/
+def status (d : Delegation) (epoch : UInt64) (history : ByteArray) (rateFrom : UInt64) : UInt64 × UInt64 × UInt64 := Id.run do
   let mut effective := d.stake
   let mut activating : UInt64 := 0
   -- (an activation epoch of all ones marks the stake the chain began with: effective from the start)
@@ -78,7 +85,7 @@ def status (d : Delegation) (epoch : UInt64) (history : ByteArray) : UInt64 × U
     for _ in [0:513] do
       if at_ == 0 || Wire.u64 history (at_ + 16).toNat == 0 then
         break
-      let newly := allowance (d.stake - effective) (Wire.u64 history (at_ + 16).toNat) (Wire.u64 history (at_ + 8).toNat)
+      let newly := allowance (rate (before + 1) rateFrom) (d.stake - effective) (Wire.u64 history (at_ + 16).toNat) (Wire.u64 history (at_ + 8).toNat)
       effective := effective + (if newly == 0 then 1 else newly)
       if effective >= d.stake then
         effective := d.stake
@@ -100,7 +107,7 @@ def status (d : Delegation) (epoch : UInt64) (history : ByteArray) : UInt64 × U
   for _ in [0:513] do
     if at_ == 0 || Wire.u64 history (at_ + 24).toNat == 0 then
       break
-    let newly := allowance effective (Wire.u64 history (at_ + 24).toNat) (Wire.u64 history (at_ + 8).toNat)
+    let newly := allowance (rate (before + 1) rateFrom) effective (Wire.u64 history (at_ + 24).toNat) (Wire.u64 history (at_ + 8).toNat)
     effective := if newly >= effective then 0 else effective - (if newly == 0 then 1 else newly)
     before := before + 1
     if effective == 0 || before >= epoch then

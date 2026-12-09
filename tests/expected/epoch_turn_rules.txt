@@ -1,0 +1,9 @@
+9% from epoch: no feature account 0, waiting 0, turned on at slot 161 5
+epoch 5: 1 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+epoch 5: 1 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+epoch 5: 1 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+1 SOL warming up from epoch 3, effective in epoch 4: the rate 9% from epoch 5 250000000, from epoch 4 90000000, no feature account 90000000
+epoch 2: 0 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+rent free: budget 1 (its size requires 0), delegated stakes 1 (its size requires 0), supply +0 (the two held 2 lamports before)
+epoch 2: 0 stake accounts, 0 validators admitted; 0 lamports of commission and 0 of stake rewards, the latter to 0 accounts over 1 blocks; the epoch's budget is 0
+rent 3,480 a byte: budget 615960 (its size requires 615960), delegated stakes 278901120 (its size requires 278901120), supply +279517078 (the two held 2 lamports before)

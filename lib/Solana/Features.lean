@@ -116,6 +116,12 @@ def inflationKeys : Array ByteArray := #[
   Base58.decode "7XRJcS5Ud5vxGB54JbK9N2vBZVwnwdBNeJW1ibRgD9gx",
   Base58.decode "4RWNif6C2WCNiKVW7otP4G7dkmkHGyKQWRpuZ1pxKU5m"]
 
+/-- The feature that lowered how fast stake warms up and cools down, from 25% of the cluster's effective stake an
+epoch to 9% (Agave's `reduce_stake_warmup_cooldown`). Mainnet turned it on long ago, so it is not among `ids`;
+but the epoch it was turned on in still decides the rate of each earlier epoch a delegation's stake is worked
+out through (`Epoch.rate`). -/
+def warmupKey : ByteArray := Base58.decode "GwtDQBghCTBgmX2cpEGNPxTEBUTQRaDMGTr5qychdGMj"
+
 /-- No slot: a feature that is not on. -/
 def never : UInt64 := off
 

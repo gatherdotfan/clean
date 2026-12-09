@@ -8,7 +8,9 @@ import Solana.Epoch
   the block (of 522) that pays a given stake account.
 * A stake warming up and cooling down against a history in which the
   cluster's stake changes by a fixed amount each epoch; and the rewards of
-  stake accounts in each of the situations the rules tell apart. -/
+  stake accounts in each of the situations the rules tell apart.
+* An epoch's step of warming up or cooling down at the rate of its own
+  epoch: 25% before the epoch the rate fell to 9% in, 9% from it on. -/
 
 def u64s (values : Array UInt64) : ByteArray := Id.run do
   let mut b := ByteArray.empty
@@ -45,7 +47,7 @@ def main : IO Unit := do
     let deactivation := spans[2 * k + 1]!
     let mut line := s!"stake of 250,000 from {activation} to {deactivation}:"
     for epoch in [94:102] do
-      let (effective, activating, deactivating) := Epoch.status ⟨voter, 250000, activation, deactivation, 0⟩ epoch.toUInt64 history
+      let (effective, activating, deactivating) := Epoch.status ⟨voter, 250000, activation, deactivation, 0⟩ epoch.toUInt64 history 0
       line := line ++ s!" {effective}/{activating}/{deactivating}"
     IO.println line
   -- rewards for epoch 100: the validator earned credits 5,000 to 9,000 in it, with 1,000,000 delegated to it
@@ -59,3 +61,17 @@ def main : IO Unit := do
   IO.println s!"the same, its balance short:           {show_ (Epoch.reward stake 100 250000 true 2400000 2282880 false 0 0 0 0 0 false)}"
   IO.println s!"an inert stake, its credits gone back:  {show_ (Epoch.reward { stake with credits := 9500 } 100 0 false 3000000 2282880 true 100 9000 5000 1000000 700 false)} / once inert stake is left out (SIMD-0599): {show_ (Epoch.reward { stake with credits := 9500 } 100 0 false 3000000 2282880 true 100 9000 5000 1000000 700 true)}"
   IO.println s!"all commission, none:                  {show_ (Epoch.reward stake 100 250000 true 3000000 2282880 true 100 9000 5000 1000000 10000 false)} / {show_ (Epoch.reward stake 100 250000 true 3000000 2282880 true 100 9000 5000 1000000 0 false)}"
+  -- 1 SOL activating in epoch 1, when the cluster had 10 SOL effective and 10 SOL activating (and, for cooling
+  -- down, 1 SOL of stake there from the start deactivating in epoch 1 beside 10 SOL): its step into epoch 2 is at
+  -- 25% if the rate fell to 9% in epoch 3, at 9% if it fell in epoch 2 (Agave's stake interface: 250,000,000 and
+  -- 90,000,000 lamports warm)
+  let sol : UInt64 := 1000000000
+  let early := Epoch.historyWith (Fast.pushZeros (u64s #[0]) 16384) 1 (10 * sol) (10 * sol) (10 * sol)
+  let warming : Epoch.Delegation := ⟨voter, sol, 1, never, 0⟩
+  let cooling : Epoch.Delegation := ⟨voter, sol, never, 1, 0⟩
+  let (w3, _, _) := Epoch.status warming 2 early 3
+  let (w2, _, _) := Epoch.status warming 2 early 2
+  let (c3, _, _) := Epoch.status cooling 2 early 3
+  let (c2, _, _) := Epoch.status cooling 2 early 2
+  IO.println s!"1 SOL warming up into epoch 2, the rate 9% from epoch 3: {w3} effective; from epoch 2: {w2}"
+  IO.println s!"1 SOL cooling down into epoch 2, the rate 9% from epoch 3: {c3} still effective; from epoch 2: {c2}"

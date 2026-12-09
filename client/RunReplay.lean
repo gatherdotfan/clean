@@ -1497,7 +1497,10 @@ def turnClose (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Mani
     if h : v < validators.size then
       listing := Wire.putU64 (listing ++ validators[v].key) before[v]
   let mut writes : Array Sbpf.Account := Array.emptyWithCapacity (admitted.size + 16)
-  writes := writes.push ⟨delegatedStakesAccount, Sbpf.systemProgram, machine.rentMinimum 80016, listing, false⟩
+  -- (this account and the budget's below hold what their size requires, and at least a lamport where rent is
+  -- free: Agave's `get_minimum_balance_for_rent_exemption`)
+  let listingLamports := max (machine.rentMinimum 80016) 1
+  writes := writes.push ⟨delegatedStakesAccount, Sbpf.systemProgram, listingLamports, listing, false⟩
   -- each admitted validator pays its admission, which is burned, and collects its commission, unless it names
   -- another address to collect it: a system account that the commission leaves able to hold itself, or
   -- the incinerator; anything else, and the commission is not paid
@@ -1558,11 +1561,12 @@ def turnClose (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Mani
   let budget := Epoch.budget manifest.regimes manifest.inflationFrom manifest.inflation (scheduleOf manifest) epoch (supply + paid + stakeRewards)
   let mut state := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 49) budget) manifest.slotsPerEpoch) epoch
   state := if oldBudget.data.size >= 24 then state.push 1 ++ oldBudget.data.extract 0 24 else state.push 0
-  writes := writes.push ⟨voteRewardAccount, Sbpf.systemProgram, machine.rentMinimum state.size, state, false⟩
+  let budgetLamports := max (machine.rentMinimum state.size) 1
+  writes := writes.push ⟨voteRewardAccount, Sbpf.systemProgram, budgetLamports, state, false⟩
   writes := writes.push { oldHistory with data := history }
   -- (the two accounts made here hold what their size requires: the supply moves if that has changed)
   let oldListing ← world.get delegatedStakesAccount
-  let supplyNow := supply + paid + incinerated + (machine.rentMinimum 80016 - oldListing.lamports) + (machine.rentMinimum state.size - oldBudget.lamports)
+  let supplyNow := supply + paid + incinerated + (listingLamports - oldListing.lamports) + (budgetLamports - oldBudget.lamports)
   -- ---- the stake rewards, grouped by the block that pays each (every reward falls to one of the blocks)
   let mut which : Array Nat := Array.emptyWithCapacity (rows.size / 56)
   let mut starts : Vector UInt64 (partitions + 1) := Vector.replicate (partitions + 1) 0
@@ -1700,11 +1704,20 @@ def bytesOf (at_ : UInt64) (n : Nat) : IO ByteArray := do
 def bytesTo (at_ : UInt64) (b : ByteArray) : IO Unit :=
   Mem.copy at_ (Unsafe.addr b + 24) b.size.toUInt64
 
+/-- The first epoch stake warms up and cools down at 9% of the cluster's effective stake, not 25% (`Epoch.rate`):
+the epoch of the slot the feature's account says it was turned on at (Agave's `new_warmup_cooldown_rate_epoch`).
+A cluster without that account, or where it is not on, is taken to have had it from the start, as this client
+takes every feature mainnet has on (`Features`). -/
+def warmupFrom (w : World) (m : Snapshot.Manifest) : IO UInt64 := do
+  match Features.activatedAt (← w.get Features.warmupKey) with
+  | some s => return (scheduleOf m).epochOf s
+  | none => return 0
+
 /-- What process `me` of `turnSplit`'s does with its share of the stake accounts `keys` (see above): `go` is the
 pipe it is told to go on by, `done` the one it says it is through a phase by. It ends when told to stop, or when
 this process is gone. -/
 def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (machine : Sbpf.Machine) (keys : ByteArray)
-    (epoch : UInt64) (oldHistory blockhash : ByteArray) : IO Unit := do
+    (epoch : UInt64) (oldHistory blockhash : ByteArray) (rateFrom : UInt64) : IO Unit := do
   let ended := epoch - 1
   -- (no further than the stake accounts go: the `min` changes nothing, and tells the prover so)
   let lo := min (s.lo me).toNat (keys.size / 32)
@@ -1721,7 +1734,7 @@ def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (mach
     let a ← world.get (keys.extract (32 * k) (32 * k + 32))
     if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
       let d := Epoch.delegation a.data
-      let (e, warming, cooling) := Epoch.status d ended oldHistory
+      let (e, warming, cooling) := Epoch.status d ended oldHistory rateFrom
       effective := Alpenglow.saturating effective e
       activating := Alpenglow.saturating activating warming
       deactivating := Alpenglow.saturating deactivating cooling
@@ -1751,7 +1764,7 @@ def splitWork (s : Split) (me : UInt64) (go done : UInt64) (world : World) (mach
   for st in stakes do
     let v := st.validator
     if h : v < after.size then
-      let (e, _, _) := Epoch.status st.delegation epoch history
+      let (e, _, _) := Epoch.status st.delegation epoch history rateFrom
       after := after.set v (after[v] + e)
   for h : j in [0:after.size] do
     Mem.store64 (s.voter me j.toUInt64 + 40) (after[j]'h.upper)
@@ -1838,6 +1851,7 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
   let count := keys.size / 32
   let k := min workers splitMost
   let oldHistory ← world.get Sbpf.stakeHistorySysvar
+  let rateFrom ← warmupFrom world manifest
   -- ---- the memory, and two pipes a process: [4i] and [4i+1] go (read, write), [4i+2] and [4i+3] done
   let size := Split.bytesFor k count
   -- (mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0): pages made as they are written)
@@ -1883,7 +1897,7 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
       if j != me then
         Sys.close (fdOf fds (4 * j))
         Sys.close (fdOf fds (4 * j + 3))
-    splitWork s i (fdOf fds (4 * me)) (fdOf fds (4 * me + 3)) world machine keys epoch oldHistory.data blockhash
+    splitWork s i (fdOf fds (4 * me)) (fdOf fds (4 * me + 3)) world machine keys epoch oldHistory.data blockhash rateFrom
     Sys.exit 0
   -- (this process keeps the write ends of go, and their read ends too: then a write to one whose process has
   -- ended is no error; and the read ends of done)
@@ -2018,6 +2032,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
   let started ← if timing then Sys.monoMs else pure 0
   let ended := epoch - 1
   let oldHistory ← world.get Sbpf.stakeHistorySysvar
+  let rateFrom ← warmupFrom world manifest
   -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
   let count := keys.size / 32
   let mut stakes : Array Staked := Array.emptyWithCapacity count
@@ -2031,7 +2046,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
     let a ← world.get (keys.extract (32 * k) (32 * k + 32))
     if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
       let d := Epoch.delegation a.data
-      let (e, warming, cooling) := Epoch.status d ended oldHistory.data
+      let (e, warming, cooling) := Epoch.status d ended oldHistory.data rateFrom
       effective := Alpenglow.saturating effective e
       activating := Alpenglow.saturating activating warming
       deactivating := Alpenglow.saturating deactivating cooling
@@ -2051,7 +2066,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
   for s in stakes do
     let v := s.validator
     if h : v < validators.size then
-      let (e, _, _) := Epoch.status s.delegation epoch history
+      let (e, _, _) := Epoch.status s.delegation epoch history rateFrom
       before := before.set v (before[v] + s.effective)
       after := after.set v (after[v] + e)
   let doneB ← if timing then Sys.monoMs else pure 0
@@ -5757,7 +5772,9 @@ def run (opts : ReplayOptions) : IO Unit := do
   let livePath := s!"{stateDir}/live"
   let (bankWhy, saved) ← if live || resume then Sys.readFileOrWhy s!"{livePath}/bank.bin" (Resume.bankMost + 1) else pure (2, ByteArray.empty)
   let (logWhy, logSize) ← if live || resume then Sys.sizeOrWhy (Accounts.Shard.path livePath "accounts" 0) else pure (2, 0)
-  let (wrong, resumed) := Resume.bankStart live resume bankWhy saved logWhy logSize
+  -- (a bank.bin of the older form, without its bank's lamports a signature and signatures, only where the cluster's
+  -- fee rate governor leaves no doubt what they were: `Resume.legacyFee`)
+  let (wrong, resumed) := Resume.bankStartUnder (FeeRate.ofBytes manifest.governor) live resume bankWhy saved logWhy logSize
   if wrong != "" then
     fail s!"{livePath} {wrong}: not going on from it"
     return
@@ -5787,7 +5804,7 @@ def run (opts : ReplayOptions) : IO Unit := do
     sum := LtHash.ofBytes (saved.extract 88 2136)
     supply := Wire.u64 saved 2136
     height := Wire.u64 saved 2144
-    lamportsPerSignature := if current then Wire.u64 saved 2152 else 5000
+    lamportsPerSignature := if current then Wire.u64 saved 2152 else (Resume.legacyFee (FeeRate.ofBytes manifest.governor)).2
     signatures := if current then Wire.u64 saved 2160 else 0
     recent := saved.extract (if current then 2168 else 2152) saved.size
   -- the status cache, so a received block with a transaction processed before is found dead from its first
