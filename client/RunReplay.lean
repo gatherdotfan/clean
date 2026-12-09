@@ -1395,9 +1395,34 @@ def stopReading (pids : Array UInt64) : IO Unit := do
 /-- What a validator admitted to the next epoch pays for it, which is burned: 0.8 SOL. -/
 def admissionLamports : UInt64 := 800000000
 
+/-- The most validators admitted to an epoch (Agave's `MAX_ALPENGLOW_VOTE_ACCOUNTS`, SIMD-0357). -/
+def maxAdmitted : Nat := 2000
+
+/-- The stake `rank` places down in `stakes`, largest first (index `rank` of them sorted that way; 0 if there
+are no more than `rank`): the largest value at least `rank + 1` of them reach, found by halving the range of
+values (64 rounds, each a pass over them). -/
+def stakeAtRank (stakes : Array UInt64) (rank : Nat) : UInt64 := Id.run do
+  if stakes.size <= rank then
+    return 0
+  let mut lo : UInt64 := 0
+  let mut hi : UInt64 := 0xFFFFFFFFFFFFFFFF
+  while lo < hi do
+    let mid := lo + (hi - lo) / 2 + 1
+    let mut reach : Nat := 0
+    for s in stakes do
+      if s >= mid then
+        reach := reach + 1
+    if reach > rank then
+      lo := mid
+    else
+      hi := mid - 1
+  return lo
+
 /-- Of `validators`, whose stake in the new epoch is `after`, those admitted to the epoch after `ended`'s
 next one (`turn`): a vote account in today's layout with a BLS key, stake, and enough lamports to pay its
-admission and still hold its account; in order of address. With them, whether each validator is admitted,
+admission and still hold its account; of those, when there are more than `maxAdmitted`, only the ones with
+more stake than the first left out, largest first (so none of the stake the last place goes to, ties
+included: Agave's `VoteAccounts::clone_and_filter_for_vat`, v4.4.2); in order of address. With them, whether each validator is admitted,
 and its terms, four words a validator (zeros for one not admitted): its commission as it stood an epoch or
 two ago, and its last entry of credits. -/
 def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epoch : UInt64) (validators : Array Sbpf.Account)
@@ -1422,6 +1447,22 @@ def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epo
               continue
         break
       isAdmitted := isAdmitted.set v true
+  -- (more than may be admitted: the stake of the first left out, largest first, and every validator with no
+  -- more than that is out, so that two with the same stake are never told apart by address, which can be ground)
+  if admitted.size > maxAdmitted then
+    let mut stakes : Array UInt64 := Array.emptyWithCapacity admitted.size
+    for v in admitted do
+      if h : v < validators.size then
+        stakes := stakes.push after[v]
+    let floor := stakeAtRank stakes maxAdmitted
+    let mut kept : Array Nat := Array.emptyWithCapacity maxAdmitted
+    for v in admitted do
+      if h : v < validators.size then
+        if after[v] > floor then
+          kept := kept.push v
+        else
+          isAdmitted := isAdmitted.set v false
+    admitted := kept
   -- (each admitted validator's commission, as it stood an epoch or two ago, and its last entry of credits)
   let mut terms : Vector UInt64 (4 * validators.size) := Vector.replicate (4 * validators.size) 0
   for v in admitted do
