@@ -36,11 +36,7 @@
 # SPOOL_MIN_FREE (GB kept free on the spool's disk, below which the node saves no blocks and says so;
 # default 2, as a test VM's disk is small), NS (lcnet), INCREMENTAL (slots between incremental snapshots,
 # as mainnet's validators make them; unset, the validator makes only full snapshots, every 100 slots),
-# FULL_EVERY (with INCREMENTAL: slots between full snapshots, default 1000), FLH (1: fast leader handover on
-# from genesis, which mainnet does not have yet; needs an Agave that knows it, 4.4 or later), PASS_OVER_THIRD
-# (set: `replay --pass-over-third`, so that Agave, leading after this client, has to switch parents), TICK_US
-# (microseconds a tick, 3125 by default: 12500 makes slots of 800 ms, which gives a slow machine's leader,
-# an emulated one for instance, time to make its blocks before Agave's timeouts skip them).
+# FULL_EVERY (with INCREMENTAL: slots between full snapshots, default 1000).
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -112,21 +108,14 @@ validator_accounts:
     stake_account: $(pubkey ours-stake)
     bls_pubkey: $bls_ours
 EOF
-  # the features this client knows mainnet has not turned on, as far as this Agave knows them too; with FLH=1,
-  # not Alpenglow's fast leader handover (whichever key this Agave has for it: Features.lean knows both), which
-  # mainnet has not turned on either, so that the cluster's leaders switch parents as Agave's do once it is on
-  local off=() id flh
-  flh=$(sed -n '/pub mod alpenglow_fast_leader_handover/,/}/p' "$AGAVE_SRC/feature-set/src/lib.rs" | grep -oE 'declare_id!\("[^"]+"' | cut -d'"' -f2)
+  # the features this client knows mainnet has not turned on, as far as this Agave knows them too
+  local off=() id
   for id in $(sed -n '/^def ids/,/]/p' "$REPO/lib/Solana/Features.lean" | grep -oE '"[1-9A-HJ-NP-Za-km-z]{32,44}"' | tr -d '"'); do
-    [ "${FLH:-0}" = 1 ] && [ "$id" = "$flh" ] && continue
     if grep -rq "declare_id!(\"$id\")" "$AGAVE_SRC/feature-set/src/lib.rs" 2>/dev/null; then off+=(--deactivate-feature "$id"); fi
   done
-  if [ "${FLH:-0}" = 1 ]; then
-    grep -q "\"$flh\"" "$REPO/lib/Solana/Features.lean" || { say "this Agave's fast leader handover, $flh, is not among Features.lean's keys"; exit 1; }
-    say "fast leader handover on from genesis ($flh)"
-  elif [ -n "$flh" ] && ! grep -q "\"$flh\"" "$REPO/lib/Solana/Features.lean"; then
-    off+=(--deactivate-feature "$flh")
-  fi
+  # Alpenglow's fast leader handover: this client has no rules for it (Features.lean: no key for it on mainnet)
+  id=$(sed -n '/pub mod alpenglow_fast_leader_handover/,/}/p' "$AGAVE_SRC/feature-set/src/lib.rs" | grep -oE 'declare_id!\("[^"]+"' | cut -d'"' -f2)
+  [ -n "$id" ] && off+=(--deactivate-feature "$id")
   say "deactivating $(( ${#off[@]} / 2 )) features"
   "$AGAVE/solana-genesis" --ledger "$DATA/ledger" --cluster-type development --alpenglow \
     --bootstrap-validator "$(pubkey agave)" "$(pubkey agave-vote)" "$(pubkey agave-stake)" \
@@ -134,7 +123,7 @@ EOF
     --bootstrap-validator-stake-lamports 900000000000000 \
     --validator-accounts-file "$DATA/keys/validators.yml" \
     --faucet-pubkey "$(pubkey faucet)" --faucet-lamports 500000000000000000 \
-    --ticks-per-slot 64 --target-tick-duration "${TICK_US:-3125}" --hashes-per-tick sleep --slots-per-epoch 432000 \
+    --ticks-per-slot 64 --target-tick-duration 3125 --hashes-per-tick sleep --slots-per-epoch 432000 \
     --target-lamports-per-signature 5000 --target-signatures-per-slot 0 \
     "${off[@]}" | tail -25
 }
@@ -175,7 +164,7 @@ cmd_snapshot() {
 cmd_replay() {
   started replay "$BIN" replay --state "$DATA/state" --blocks "$SPOOL" --live --node $METRICS \
     --transactions "$RING" --votes $EVENTS_PORT --identity "$DATA/keys/ours.key" --workers 2 \
-    --genesis "$DATA/ledger/genesis.bin" ${PASS_OVER_THIRD:+--pass-over-third}
+    --genesis "$DATA/ledger/genesis.bin"
 }
 
 cmd_vote() {

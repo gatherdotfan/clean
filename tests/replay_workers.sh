@@ -38,6 +38,9 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --work
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --dispatch 15 --timing --signatures 0 > $W/w3d.out 2>&1
 # (and with where each block's critical path went said: `--critical-path`, `RunReplay.CritPath`)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --critical-path --signatures 0 > $W/w3c.out 2>&1
+# (and with what the block before stood in the way of counted: `--conflicts`, `RunReplay.Conflicts`, with workers and without)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --conflicts --signatures 0 > $W/w3x.out 2>&1
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --conflicts --signatures 0 > $W/w0x.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -53,6 +56,19 @@ check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)
 check "and so are those with workers that sleep at once (--worker-spin-us 0)" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
 check "and those with --dispatch 15" [ "$(hashes $W/w3d.out)" = "$(hashes $W/w0.out)" ]
 check "and those with --critical-path" [ "$(hashes $W/w3c.out)" = "$(hashes $W/w0.out)" ]
+check "and those with --conflicts, with workers and without" \
+  [ "$(hashes $W/w3x.out)" = "$(hashes $W/w0.out)" -a "$(hashes $W/w0x.out)" = "$(hashes $W/w0.out)" ]
+# --conflicts: a line for each block but the first (the state it starts from changed nothing it knows of), the
+# same with workers as without; in each the kinds add up to those in the way, and those in the way, those waiting
+# on them and those free to all; after the first block, which funded every account the transfers use, none is free
+X='^conflicts: slot [0-9]+ after [0-9]+: ([0-9]+) transactions; ([0-9]+) use what it changed \(([0-9]+) a vote account, ([0-9]+) another account, ([0-9]+) only their fee payer, ([0-9]+) only sysvars; ([0-9]+) only reading it\), ([0-9]+) more wait on those in the block; ([0-9]+) free$'
+sums=$(sed -nE "s/$X/\\1 \\2 \\3 \\4 \\5 \\6 \\7 \\8 \\9/p" $W/w0x.out | awk '$2 == $3 + $4 + $5 + $6 && $1 == $2 + $8 + $9 && $7 <= $2 { n++ } END { print n + 0 }')
+check "with --conflicts, a line for each block but the first ($(grep -c '^conflicts:' $W/w0x.out) of $BLOCKS)" \
+  [ "$(grep -cE "$X" $W/w0x.out)" = $((BLOCKS - 1)) ]
+check "the same with workers as without" [ "$(grep '^conflicts:' $W/w3x.out)" = "$(grep '^conflicts:' $W/w0x.out)" ]
+check "in each the parts add up ($sums of $((BLOCKS - 1)))" [ "$sums" = $((BLOCKS - 1)) ]
+check "after the block that funded every account, none is free: $(grep -m1 '^conflicts:' $W/w0x.out)" \
+  sh -c "grep -m1 '^conflicts:' $W/w0x.out | grep -qE '; 0 free$'"
 check "with --timing, each block says its longest run of transactions waiting one on another" \
   [ "$(grep -cE '^timing: slot [0-9]+: dispatch 15: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)

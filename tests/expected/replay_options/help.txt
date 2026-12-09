@@ -21,9 +21,6 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  its leader, execute and check it, and say so; nothing is sent or kept. Without --live:
                  make every Nth block again from its own transactions as this node would lead it, and say
                  whether all went in and left the accounts as the block did
-  --pass-over-third  with --identity, for a local cluster only: as leader, pass over the third slot of each
-                 window, and make the fourth at once on the second (a test of fast leader handover: a next
-                 leader that starts on the fourth must then switch to the second, with an UpdateParent marker)
   --transactions FILE  with --live: take the transactions the node's TPU passes on in the ring kept in FILE
                  (the node's --transactions), and put those that may go in the blocks this node leads
   --until SLOT   with --live: save the state and stop once this slot is reached
@@ -47,6 +44,10 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  last transaction kept waited on back to the block's start, and splits its time: the
                  workers' own, main sending, taking answers in and keeping, answers not read yet, and
                  transactions free to go not sent; with how long the longest chain and all the work took
+  --conflicts    after each block, a `conflicts` line: how many of its transactions use an account the block
+                 before changed (by a vote account, another, only the fee payer, only sysvars), how many more
+                 wait on those in the block, and how many of them are left, which could have started before the
+                 block before ended. Only counted (each transaction's uses worked out once more)
   --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond
                  it, those called there least lately are forgotten, and read and verified again when next called.
                  Approximate: a program counts as its program data account's size; the memory it holds

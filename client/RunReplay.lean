@@ -67,9 +67,6 @@ def usage : String :=
   "                 its leader, execute and check it, and say so; nothing is sent or kept. Without --live:\n" ++
   "                 make every Nth block again from its own transactions as this node would lead it, and say\n" ++
   "                 whether all went in and left the accounts as the block did\n" ++
-  "  --pass-over-third  with --identity, for a local cluster only: as leader, pass over the third slot of each\n" ++
-  "                 window, and make the fourth at once on the second (a test of fast leader handover: a next\n" ++
-  "                 leader that starts on the fourth must then switch to the second, with an UpdateParent marker)\n" ++
   "  --transactions FILE  with --live: take the transactions the node's TPU passes on in the ring kept in FILE\n" ++
   "                 (the node's --transactions), and put those that may go in the blocks this node leads\n" ++
   "  --until SLOT   with --live: save the state and stop once this slot is reached\n" ++
@@ -93,6 +90,10 @@ def usage : String :=
   "                 last transaction kept waited on back to the block's start, and splits its time: the\n" ++
   "                 workers' own, main sending, taking answers in and keeping, answers not read yet, and\n" ++
   "                 transactions free to go not sent; with how long the longest chain and all the work took\n" ++
+  "  --conflicts    after each block, a `conflicts` line: how many of its transactions use an account the block\n" ++
+  "                 before changed (by a vote account, another, only the fee payer, only sysvars), how many more\n" ++
+  "                 wait on those in the block, and how many of them are left, which could have started before the\n" ++
+  "                 block before ended. Only counted (each transaction's uses worked out once more)\n" ++
   "  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond\n" ++
   "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
   "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
@@ -967,8 +968,7 @@ def savedBlock (blocksDir : String) (slot : UInt64) : IO Waiting := do
     shreds := shreds.push (file.extract (104 + Shred.dataPayload * k) (104 + Shred.dataPayload * (k + 1)))
   let block := Block.contents shreds
   let first := Shred.parse (file.extract 104 (104 + Shred.dataPayload))
-  -- (with fast leader handover's `UpdateParent` marker, the parent it names: in the block's id too)
-  let parent := Block.parentOf shreds block
+  let parent := slot - first.parentOffset
   return ⟨slot, parent, Block.id shreds parent block.parentId, first.version, Alpenglow.parse block.certificates, false, block, false⟩
 
 /-- Position in `waiting` of the block for `slot`, or `Sbpf.notFound`. -/
@@ -2536,6 +2536,10 @@ structure Chain where
   next bank's number follows from both -/
   lamportsPerSignature : UInt64
   signatures : UInt64
+  /-- with `--conflicts`: every account the block changed, as it was before it, linked in `changedSlots`
+  (`Conflicts`); empty otherwise, and for the state a run starts from -/
+  changedSlots : Array UInt64
+  changed : Array Sbpf.Account
 
 def epochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
   (scheduleOf m).epochOf slot
@@ -3033,13 +3037,16 @@ structure Options where
   /-- with workers, a `timing` line after each block splitting the time of its last transaction's chain
   (`CritPath`; `--critical-path`). Only clocks are read: nothing is decided by them -/
   criticalPath : Bool := false
+  /-- a `conflicts` line after each block: how many of its transactions could have started before the block before
+  it ended (`Conflicts`; `--conflicts`). Only counted: nothing is run differently -/
+  conflicts : Bool := false
 
 /-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
 time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
   ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
-    0, false, 0, false, 0, false⟩
+    0, false, 0, false, 0, false, false⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -4152,6 +4159,123 @@ def usesAll (world : World) (txs : Array Tx.Transaction) : IO (Array (Array Byte
     uses := uses.push u
   return (keys, uses)
 
+/-! ## What the block before stood in the way of (`--conflicts`)
+
+Whether a block's transactions could have started before the block before it ended (R4, cross-slot
+speculation): each transaction that uses an account the block before changed (`Conflicts.of`) could not, nor
+one that waits in its own block on such a transaction (by Solana's locks: one of the two writes an address
+both use); the rest could. Only counted, and said in a `conflicts` line: nothing is run differently. What a
+transaction uses is as `usesOf` has it, its address tables read as the block's start finds them. A program's
+call for a sysvar (`sol_get_clock_sysvar` and the like) names no account and is not counted: those the new
+bank writes (the clock) follow from the slot alone, and the recent slot hashes, from the block before's bank
+hash, can only be read as an account. -/
+
+/-- What `Conflicts.of` counted of a block's transactions against what the block before changed. -/
+structure Conflicts where
+  /-- transactions that use an account the block before changed -/
+  direct : UInt64
+  /-- of them, by which of those accounts: a vote account; another (no vote account); only the fee payer;
+  only sysvars (the fee payer not among them) -/
+  votes : UInt64
+  others : UInt64
+  payers : UInt64
+  sysvars : UInt64
+  /-- of them, those that only read what it changed -/
+  readOnly : UInt64
+  /-- transactions that use none, but wait in the block on one that does, or on one that waits so -/
+  behind : UInt64
+  /-- for each transaction: 1 if it could have started before the block before ended -/
+  free : Array UInt64
+
+/-- What the block before changed (`changed`, linked in `changedSlots`: `Chain.changed`) stood in the way of,
+of `txs` using `uses` (`usesOf`): see `Conflicts`. -/
+def Conflicts.of (changedSlots : Array UInt64) (changed : Array Sbpf.Account) (txs : Array Tx.Transaction)
+    (uses : Array (Array (ByteArray × Bool))) : Conflicts := Id.run do
+  let mut all : UInt64 := 0
+  for u in uses do
+    all := all + u.size.toUInt64
+  -- (the addresses those in the way write, and those they only read: `Sbpf.keyAt` tables, never more than half full)
+  let mut wSlots : Array UInt64 := Array.replicate (2 * all + 16).toNat 0
+  let mut wKeys : Array ByteArray := Array.emptyWithCapacity all.toNat
+  let mut rSlots : Array UInt64 := Array.replicate (2 * all + 16).toNat 0
+  let mut rKeys : Array ByteArray := Array.emptyWithCapacity all.toNat
+  let mut direct : UInt64 := 0
+  let mut votes : UInt64 := 0
+  let mut others : UInt64 := 0
+  let mut payers : UInt64 := 0
+  let mut sysvars : UInt64 := 0
+  let mut readOnly : UInt64 := 0
+  let mut behind : UInt64 := 0
+  let mut free : Array UInt64 := Array.emptyWithCapacity uses.size
+  for ht : t in [0:min txs.size uses.size] do
+    have : t < min txs.size uses.size := ht.upper
+    let tx := txs[t]'(by omega)
+    let u := uses[t]'(by omega)
+    let payer := if h : 0 < tx.message.keys.size then tx.message.keys[0]'h else ByteArray.empty
+    let mut vote := false
+    let mut other := false
+    let mut paying := false
+    let mut sysvar := false
+    let mut writes := false
+    let mut waits := false
+    for kw in u do
+      let key := kw.1
+      let w := kw.2
+      let p := Sbpf.accountAt changedSlots changed key
+      if p != Sbpf.notFound then
+        let a := Sbpf.accountOf changed p
+        if w then
+          writes := true
+        if a.owner == Sbpf.voteProgram then
+          vote := true
+        else if a.owner == Sbpf.sysvarOwner then
+          sysvar := true
+        else if key == payer then
+          paying := true
+        else
+          other := true
+      if Sbpf.keyAt wSlots wKeys key != Sbpf.notFound || (w && Sbpf.keyAt rSlots rKeys key != Sbpf.notFound) then
+        waits := true
+    let isDirect := vote || other || paying || sysvar
+    if isDirect then
+      direct := direct + 1
+      if vote then
+        votes := votes + 1
+      else if other then
+        others := others + 1
+      else if paying then
+        payers := payers + 1
+      else
+        sysvars := sysvars + 1
+      if !writes then
+        readOnly := readOnly + 1
+    else if waits then
+      behind := behind + 1
+    free := free.push (if isDirect || waits then 0 else 1)
+    -- (one in the way puts what it uses in the way of those after it)
+    if isDirect || waits then
+      for kw in u do
+        let key := kw.1
+        if kw.2 then
+          if Sbpf.keyAt wSlots wKeys key == Sbpf.notFound then
+            wSlots := Sbpf.keyLink wSlots wKeys key wKeys.size
+            wKeys := wKeys.push key
+        else if Sbpf.keyAt rSlots rKeys key == Sbpf.notFound then
+          rSlots := Sbpf.keyLink rSlots rKeys key rKeys.size
+          rKeys := rKeys.push key
+  return ⟨direct, votes, others, payers, sysvars, readOnly, behind, free⟩
+
+/-- The `conflicts` line of block `slot` after `parent`: `c` of `count` transactions; `turning` if it is an epoch's
+first block. (Only counts: the loop that runs the transactions is left as it is without --conflicts, which does
+not even carry the units the free ones used. Their share was measured once, with a build that did: 7.4% of the
+compute units on 100 blocks of mainnet, against 10.6% of the transactions.) -/
+def Conflicts.line (slot parent : UInt64) (count : Nat) (c : Conflicts) (turning : Bool) : String :=
+  let freeCount := count.toUInt64 - c.direct - c.behind
+  s!"conflicts: slot {slot} after {parent}: {count} transactions; {c.direct} use what it changed ({c.votes} a vote account, " ++
+  s!"{c.others} another account, {c.payers} only their fee payer, {c.sysvars} only sysvars; {c.readOnly} only reading it), " ++
+  s!"{c.behind} more wait on those in the block; {freeCount} free" ++
+  (if turning then " (an epoch's first block: its turn waits for the block before)" else "")
+
 /-- How many address tables each of `txs` uses. -/
 def lookupCounts (txs : Array Tx.Transaction) : Array Nat := Id.run do
   let mut out : Array Nat := Array.emptyWithCapacity txs.size
@@ -4944,13 +5068,6 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       manifest := { manifest with regimes := ← slotRegimes o.genesis world manifest }
       let next := SlotTime.at_ manifest.regimes (slot + manifest.slotsPerEpoch)
       IO.println s!"slot {slot}: turned on {timeWrites.size} slot-time feature(s): from slot {next.from_}, slots last {next.ns / 1000000} ms"
-  -- Fast leader handover (`Solana.Block`): a block with an `UpdateParent` marker is what follows the marker,
-  -- built on the parent it names (here `c`: `savedBlock`), and is valid only with the feature on, as of this
-  -- block (one turned on in its epoch's first block counts there); without it Agave finds it dead
-  -- (`SpuriousUpdateParent`)
-  if block.update != 0 && !Features.handover machine.features then
-    return ⟨c, "it has an UpdateParent marker, and fast leader handover is not on (SpuriousUpdateParent)", 0, 0,
-      Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
   -- (what an account must hold is asked of the machine below: it needs the chain's rent from the start)
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
@@ -5028,6 +5145,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     machine := { machine with stakes := packed }
   machine := { machine with clock := clock, blockhash := latest, lamportsPerSignature := c.lamportsPerSignature, sysvars := sysvars }
   us ← Phase.lap us Phase.bank
+  -- (with --conflicts: what the block before stood in the way of, `Conflicts`; counted in the plan's phase)
+  let conflicting ← if o.conflicts && !o.choose && c.changed.size != 0 then
+      pure (some (Conflicts.of c.changedSlots c.changed block.transactions (← usesAll world block.transactions).2))
+    else pure none
   -- (with workers: each is told of the block, and which transaction waits for which is planned now)
   let parallel := pool.size != 0 && !o.choose && !o.lines && o.trace == Sbpf.notFound
   if parallel then
@@ -5824,12 +5945,16 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         for was in touched do
           let now ← world.get was.key
           IO.println s!"changed {Base58.encode was.key} {now.lamports} {Base58.encode now.owner} {now.data.size} {Hex.encode ((Sha256.hash now.data).extract 0 8)} was {was.lamports} {was.data.size} {Hex.encode ((Sha256.hash was.data).extract 0 8)}"
+  match conflicting with
+  | some cf => IO.println (Conflicts.line slot parent block.transactions.size cf turning)
+  | none => pure ()
   -- the programs' machine code, kept within its budget (`Sbpf.Machine.trim`)
   machine := machine.trim codeBudget slot
   let layer := if keepLayer then world.top.seal else world.top
   let next : Chain := ⟨slot, w.id, w.parent, block.parentId, bankHash, sum, block.blockhash, recent, supply, height, machine, manifest,
     leaderVotes, leaderCollectors, rankedOrder, rankedEpoch, owing, owingFrom, c.layers.push layer, processed,
-    lamportsPerSignature, signatures⟩
+    lamportsPerSignature, signatures, (if o.conflicts then touchedSlots else Array.emptyWithCapacity 0),
+    (if o.conflicts then touched else Array.emptyWithCapacity 0)⟩
   -- (what was worked out for the next block, less what read an address table this block changed)
   return ⟨next, "", signatures, bad, kept, stream, pool, us, ahead.check touchedSlots touched⟩
 
@@ -5906,7 +6031,7 @@ def lead (world : World) (c : Chain) (o0 : Options) (stream0 : Stream) (chained 
     low := parentNs + 1, high := parentNs + 2 * SlotTime.span c.manifest.regimes (c.slot + 1) stream0.slot }
   let s1 ← s0.cut (Block.header c.slot c.id) 0 false
   let block : Block.Contents := ⟨"", offered, Sha256.hash c.latest, ByteArray.empty, (if at_ != 0 then max s0.low (min at_ s0.high) else 0),
-    certs, c.id, 0, 0⟩
+    certs, c.id⟩
   let w0 : Waiting := ⟨stream0.slot, c.slot, ByteArray.empty, stream0.version, Alpenglow.parse certs, true, block, true⟩
   let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0) Ahead.none none true
   -- then the footer, with the bank hash, and the tick that ends the slot
@@ -6076,8 +6201,6 @@ structure ReplayOptions where
   giveBack : UInt64
   /-- `--stakes-cache`: the stake and vote accounts the epoch's turn reads kept in memory (`StakesCache`) -/
   stakesCache : Bool := false
-  /-- `--pass-over-third`: as leader, the third slot of each window is passed over, the fourth made at once -/
-  passOverThird : Bool := false
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -6095,7 +6218,6 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   -- later blocks read of it (the slot hashes) is right and their transactions can still be compared (offline
   -- only: a run with --live must never build on a block whose bank hash differs)
   let mut follow := false
-  let mut passOverThird := false
   -- say where each block's time went
   let mut timing := false
   let mut interpret := false
@@ -6124,6 +6246,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut storeHints := false
   let mut stakesCache := false
   let mut criticalPath := false
+  let mut conflicts := false
   -- with --live: how many addresses of accounts in use a clean stop writes down, for the next start to read back
   -- into the cache before it follows (`warm`; 0: neither)
   let mut warmMost : UInt64 := 2000000
@@ -6139,9 +6262,6 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--follow" then
       follow := true
-      i := i + 1
-    else if a == "--pass-over-third" then
-      passOverThird := true
       i := i + 1
     else if a == "--timing" then
       timing := true
@@ -6169,6 +6289,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--critical-path" then
       criticalPath := true
+      i := i + 1
+    else if a == "--conflicts" then
+      conflicts := true
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
@@ -6326,7 +6449,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
     dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers, checkCodes := checkCodes,
-    blake3 := blake3, storeHints := storeHints, criticalPath := criticalPath }
+    blake3 := blake3, storeHints := storeHints, criticalPath := criticalPath, conflicts := conflicts }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
@@ -6334,7 +6457,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
-    keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird }
+    keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6370,8 +6493,6 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut workerCount := opts.workerCount
   let identityFile := opts.identityFile
   let shadow := opts.shadow
-  -- (`--pass-over-third`: whether the block to make next is the fourth of a window whose third is passed over)
-  let mut passing := false
   let transactions := opts.transactions
   let genesisFile := opts.genesisFile
   let cacheMost := opts.cacheMost
@@ -6674,7 +6795,7 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- the last block known to be final, and the blocks executed since that are not yet known to be
   let mut final : Chain := ⟨slot, ByteArray.empty, 0, ByteArray.empty, bankHash, sum, latest, recent, supply, height, machine, manifest,
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, owing, owingFrom, Array.emptyWithCapacity 0,
-    processed0, lamportsPerSignature, signatures⟩
+    processed0, lamportsPerSignature, signatures, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
   let mut tree : Array Chain := Array.emptyWithCapacity 16
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks
@@ -6916,9 +7037,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         else { start with
           live := true, sock := shredSock, nodes := nodes, me := me, book := book,
           next := addressOf book (LeaderSchedule.leaderAt leaders (target + 4)), intake := (if ready then intake else noStream.intake),
-          deadline := if passing then started + 100
-            else leadWindow + SlotTime.span final.manifest.regimes (target - target % 4) target / 1000000 - 56 }
-      passing := false
+          deadline := leadWindow + SlotTime.span final.manifest.regimes (target - target % 4) target / 1000000 - 56 }
       -- (the footer rewards those who voted eight slots before, as the vote service finds them by the end of
       -- the slot; in shadow, waited for 100 ms at most)
       signers := signersFor final.manifest signers (target - 8)
@@ -6959,9 +7078,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           pool := p
           poolAt := pa
         if (target + 1) % 4 != 0 then
-          -- (with --pass-over-third, after the second slot of a window, the fourth: made at once, on the second)
-          passing := opts.passOverThird && target % 4 == 1
-          leadNext := if passing then target + 2 else target + 1
+          leadNext := target + 1
           leadChain := r.chain
           leadRoot := if hd : 0 < data.size then Block.rootOf data[data.size - 1] else ByteArray.empty
           leadAt := 0

@@ -64,8 +64,7 @@ structure Slot where
 -- The shared table of verified blocks: 256 entries of 256 bytes, indexed by slot.
 --   +0 slot (written last)   +8 generation + link result (0 pending, 1 holds, 2 differs)   +16 parent slot   +24 hash count of the first entry
 --   +32 blockhash   +64 last Merkle root   +96 root named by the first set   +128 first entry's hash
---   +160 what the first entry's transactions mix in   +192 whether they mix anything in (1), and whether the
---   block has an `UpdateParent` marker (2: its first set ties it to no parent, `Block.followsUpdated`)
+--   +160 what the first entry's transactions mix in   +192 whether they mix anything in
 
 /-- The row index already identifies the low eight slot bits. Keep the others in the
 same atomic word as the link result so a check can claim only its own slot. -/
@@ -81,7 +80,7 @@ def remember (base : UInt64) (r : Block.Report) (lastRoot : ByteArray) : IO Unit
   Mem.store64 (at_ + 16) r.parentSlot
   Mem.store64 (at_ + 24) r.firstCount
   Mem.copy (at_ + 32) (Unsafe.addr body + 24) 160
-  Mem.store64 (at_ + 192) ((if r.firstMixin.size == 32 then 1 else 0) ||| (if r.update != 0 then 2 else 0))
+  Mem.store64 (at_ + 192) (if r.firstMixin.size == 32 then 1 else 0)
   Mem.store64 at_ r.slot
 
 /-- If the block of `slot` and its parent are both in the table and the link
@@ -106,9 +105,8 @@ def link (base slot : UInt64) : IO UInt64 := do
   -- (either entry may have been replaced while it was being read)
   if (← Mem.load64 at_) != slot || (← Mem.load64 from_) != parent then
     return 0
-  let mixin := if mixes &&& 1 == 1 then both.extract 128 160 else ByteArray.empty
-  let ok := if mixes &&& 2 == 2 then Block.followsUpdated (both.extract 160 192) count mixin (both.extract 96 128)
-    else Block.follows (both.extract 160 192) (both.extract 192 224) (both.extract 64 96) count mixin (both.extract 96 128)
+  let mixin := if mixes == 1 then both.extract 128 160 else ByteArray.empty
+  let ok := Block.follows (both.extract 160 192) (both.extract 192 224) (both.extract 64 96) count mixin (both.extract 96 128)
   let outcome : UInt64 := if ok then 1 else 2
   if (← Mem.cas64 (at_ + 8) pending (pending + outcome)) != pending then
     return 0
