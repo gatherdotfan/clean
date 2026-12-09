@@ -336,13 +336,24 @@ PY
 }
 
 cmd_snapshot() {
-  if [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
-    echo "step2: $STATE is not empty: a snapshot is loaded already (move it aside to load a newer one)"
+  # (a store is there only once a load has written state.json, its last file; or a run has saved its state on
+  # one. Files without either are what a load that was stopped left: the next load writes over them.)
+  if [ -e "$STATE/state.json" ]; then
+    echo "step2: $STATE holds a store (state.json): a snapshot is loaded already (move it aside to load a newer one)"
     exit 1
+  fi
+  if [ -e "$STATE/live/bank.bin" ]; then
+    echo "step2: $STATE/live holds a run's saved state: move $STATE aside to load a newer snapshot"
+    exit 1
+  fi
+  local leftover=""
+  if [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
+    leftover="$STATE holds files but no state.json: a load that was stopped left them, and this one writes over them"
   fi
   if alive node; then echo "step2: a node is running; stop it first"; exit 1; fi
   flags_ok || exit 1
   printf '%s\n' "$SNAPSHOT_FLAGS" > "$RUN/snapshot-flags" || { echo "step2: cannot write $RUN/snapshot-flags"; exit 1; }
+  [ -z "$leftover" ] || say "snapshot: $leftover"
   say "snapshot: a gossip-only node, to learn who serves snapshots (3 minutes), and to watch for incremental ones"
   start_node --duration 14400 || exit 1
   sleep 180
