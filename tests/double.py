@@ -1,11 +1,17 @@
-# The figures tests/double.lean must print, from the processor's doubles; powers from 60-digit
-# arithmetic, rounded once. (The C library's pow, which the chain's nodes use, differs from that in one
-# of these 2,000 cases, by one unit in the last place, where the true value is 0.4965 of a unit from
-# one double and 0.5035 from the next. For the rate itself, the last line, it is the C library's.)
+# The figures tests/double.lean must print, from the processor's doubles; powers as the C library's
+# pow gives them on the chain's nodes (glibc's build for x86-64 with fused multiply-add, which
+# Double.pow follows): from 60-digit arithmetic, rounded once, but for the one of these 2,000 cases where
+# that pow differs from it, by one unit in the last place (the true value is 0.4965 of a unit from one
+# double and 0.5035 from the next; tests/pow_glibc.lean holds more such cases). For the rate itself,
+# the last line, it is the C library's.
 import struct, math
 from decimal import Decimal, getcontext
 getcontext().prec = 60
-def power(x, y): return float((Decimal(y) * Decimal(x).ln()).exp())
+GLIBC = {(0x3fe2f03263517804, 0x4008d2c12d7b15ef): 0x3fc9236dd1d06aaa}
+def power(x, y):
+    key = (struct.unpack('<Q', struct.pack('<d', x))[0], struct.unpack('<Q', struct.pack('<d', y))[0])
+    if key in GLIBC: return struct.unpack('<d', struct.pack('<Q', GLIBC[key]))[0]
+    return float((Decimal(y) * Decimal(x).ln()).exp())
 M = (1 << 64) - 1
 def draw(s):
     a = s ^ ((s << 13) & M)
