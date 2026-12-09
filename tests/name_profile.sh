@@ -184,7 +184,7 @@ cp "$repo/deploy/ec2/step2-follow.sh" "$tree/deploy/ec2/"
 cat > "$tree/deploy/ec2/name-profile.sh" <<'STUB'
 #!/bin/sh
 set -eu
-[ "$#" = 2 ]
+[ "$#" = "${WANT_FILES:-2}" ]
 for data do
   [ -s "$data.sha256" ] || exit 1
   echo "named $(basename "$data")"
@@ -209,8 +209,10 @@ for command in profile profile-at; do
   mkdir -p "$DATA/step2"
   echo "$MAIN_PID" > "$DATA/step2/replay.pid"
   echo 'slot 25: 1 blocks executed' > "$DATA/step2/replay.log"
-  mkdir -p "$DATA/step2/perf"
+  mkdir -p "$DATA/step2/perf" "$DATA/state/replay"
   touch "$DATA/step2/perf/stale.data"
+  # (the roles replay writes down as it forks: the worker is profiled as one)
+  printf '%s\n' "main $MAIN_PID" "$WORKER_PID w0" > "$DATA/state/replay/children"
   set -- "$command" 1
   if [ "$command" = profile-at ]; then set -- "$command" 25 1; fi
   "$tree/deploy/ec2/step2-follow.sh" "$@" > "$tmp/out"
@@ -233,5 +235,21 @@ for command in profile profile-at; do
     echo "$command reported success after naming failed"; exit 1
   fi
   grep -F 'profile hash mismatch' "$tmp/err" >/dev/null
+done
+# Without the executor's list of its processes by role (or with another executor's), no child is taken for a
+# worker: the main process alone is profiled.
+export DATA="$tmp/no-list"
+mkdir -p "$DATA/step2/perf" "$DATA/state/replay"
+echo "$MAIN_PID" > "$DATA/step2/replay.pid"
+echo 'slot 25: 1 blocks executed' > "$DATA/step2/replay.log"
+for list in none other; do
+  rm -f "$DATA/step2/perf/"* "$DATA/state/replay/children"
+  if [ "$list" = other ]; then printf '%s\n' "main 1" "$WORKER_PID w0" > "$DATA/state/replay/children"; fi
+  WANT_FILES=1 "$tree/deploy/ec2/step2-follow.sh" profile 1 > "$tmp/out"
+  set -- "$DATA/step2/perf/"*.data
+  [ "$#" -eq 1 ] && [ "$(cat "$1")" = "recorded $MAIN_PID" ] || { echo "no list ($list): profiled $*"; exit 1; }
+  sha256sum < "/proc/$MAIN_PID/exe" | cut -d' ' -f1 > "$tmp/expected-hash"
+  cmp "$1.sha256" "$tmp/expected-hash"
+  grep -F 'its main process only' "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
 done
 echo 'shell checks passed'
