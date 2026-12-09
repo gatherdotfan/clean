@@ -1,0 +1,9 @@
+program: owner loader true, executable true, 36 bytes, tag 2
+  names 7m8zv8VrkVt6YpQz4UJHTQ8txVU8Ws6KBtSTir9AaxUP, the derived address true
+  1141440 lamports, exempt from rent true
+program data: owner loader true, executable false, 397 bytes, tag 3
+  deployed in slot 0, upgrade authority none, header 030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  the code is the file true
+  3654000 lamports, exempt from rent true
+a call: success, 2 units
+  loaded 625 bytes (the program data account's 461 among them)

@@ -5,7 +5,8 @@ exists, is owned by the native loader and is executable. A built-in program's ac
 (`add_builtin_account`, runtime/src/bank.rs:6838-6847 in Agave 4.4.1; the names as genesis wrote them, Agave
 3.1's `BUILTINS`), a precompile's nothing (`add_precompiled_account`, runtime/src/bank.rs:3469-3479). The
 bank used to show the secp256k1 and secp256r1 precompiles, the vote program and the ZK ElGamal proof
-program, all of which it runs, as accounts that do not exist. -/
+program, all of which it runs, as accounts that do not exist, and the Ed25519 precompile's account holding the
+15 bytes of its name. -/
 
 def showAccount (bank : Bank.Bank) (name : String) (key : ByteArray) : IO Unit := do
   let a := bank.get key
