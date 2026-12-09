@@ -13,3 +13,5 @@ a cut report changes nothing: load 2 2 2
 5000 asked 6 times, waits 30000 ms after the last
 9096 asked 1 time: 9096→f0; after its first failure it waits 1000 ms
 300 given: 300→f0, then held 30 s: 300→f1; f0 late: in f1's hand true, asked again: (none); f1's report: in a hand false, load 0 0
+401-404 given: 401→f1 402→f0 403→f1 404→f0; f0 ends, 60 s on: asked (none) (its slots wait out lostAfter, its room never comes back)
+  seen ended: 1 of 2 left; f1 reports 403: 402→f1; f0's late report: load 1000 2, f0 gone true

@@ -28,6 +28,8 @@ $B snapshot --file tests/snapshots/snapshot-444-*.tar.zst --accounts $W/store --
   --nodes 127.0.0.1:9 > $W/load.out 2>&1 || { echo "FAIL  the snapshot does not load"; cat $W/load.out; exit 1; }
 mkdir $W/blocks
 $W/gen $W/store $W/blocks $BLOCKS 200 > $W/gen.out || { echo "FAIL  the blocks could not be made"; cat $W/gen.out; exit 1; }
+# (a `mem` line an earlier process's worker 0 left: this run's must not show it as its own)
+mkdir -p $W/store/replay && printf 'sample-from-an-earlier-process' > $W/store/replay/programs-0.mem
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --timing --signatures 0 > $W/w3.out 2>&1
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --timing --signatures 0 > $W/w0.out 2>&1
 # (and with workers that sleep as soon as they have nothing to do: each transaction wakes its worker)
@@ -43,6 +45,8 @@ check() {
 hashes() { grep '^  bank hash' "$1"; }
 check "the blocks are executed, none failing (with workers: $(grep -c '^slot' $W/w3.out), without: $(grep -c '^slot' $W/w0.out))" \
   [ "$(grep -cE '^slot [0-9]+: [0-9]+ transactions \(0 failed\)' $W/w3.out)" = $BLOCKS ]
+check "each worker's mem line is this run's, not an earlier process's: $(grep '^mem          worker 0:' $W/w3.out)" \
+  sh -c "grep -q '^mem          worker 0: ' $W/w3.out && ! grep -q 'sample-from-an-earlier-process' $W/w3.out"
 check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/w3.out)" = "$(hashes $W/w0.out)" ]
 check "and so are those with workers that sleep at once (--worker-spin-us 0)" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
 check "and those with --dispatch 7" [ "$(hashes $W/w3d.out)" = "$(hashes $W/w0.out)" ]

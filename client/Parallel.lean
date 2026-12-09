@@ -1080,13 +1080,13 @@ def memLine (m : Sbpf.Machine) : IO String := do
       code := code + Jit.held (p.native - Jit.entryAt.toUInt64) p.count
   return s!"{alloc}; programs {m.programs.size} registered, {bytes / 1048576} MB of files and instructions, {code / 1048576} MB of machine code · {(← Sys.nowUs) - started} us"
 
-/-- The workers' `mem` lines (`memLine`, in `memFileOf` each usage file), as they last wrote them ("-" for one that
-has not). -/
+/-- The workers' `mem` lines (`memLine`, in `memFileOf` each usage file), as they last wrote them ("no sample yet"
+for one that has not: the executor removes an earlier process's before it starts the workers). -/
 def memLines (files : Array String) : IO (Array String) := do
   let mut out : Array String := Array.emptyWithCapacity files.size
   for f in files do
     let b ← Sys.readFile (memFileOf f) 65536
-    out := out.push (if b.size == 0 then "-" else String.fromUTF8! b)
+    out := out.push (if b.size == 0 then "no sample yet" else String.fromUTF8! b)
   return out
 
 /-- The workers' files added up, as JSON: the `most` programs that took the most time, most first. -/
@@ -1160,6 +1160,8 @@ message to it). -/
 def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
+  -- (whether a usage or `mem` file could not be written: said once, the worker going on)
+  let mut unwritten := false
   let mut machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
   let mut heldKeys : Array ByteArray := Array.emptyWithCapacity 64
   let mut held : Array Sbpf.Account := Array.emptyWithCapacity 64
@@ -1265,8 +1267,11 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native 
           usage := usage.add receipt.frames machine (1000 * (done - started))
           if done - written >= 30000000 then
             written := done
-            let _ ← Sys.writeFileAtomic usageFile usage.bytes
-            let _ ← Sys.writeFileAtomic (memFileOf usageFile) (← memLine machine).toUTF8
+            let usageOk ← Sys.writeFileAtomic usageFile usage.bytes
+            let memOk ← Sys.writeFileAtomic (memFileOf usageFile) (← memLine machine).toUTF8
+            if !(usageOk && memOk) && !unwritten then
+              unwritten := true
+              IO.eprintln s!"leansol replay: a worker cannot write {if usageOk then memFileOf usageFile else usageFile}: its time by program and its mem line are not reported (said once)"
           -- (each of its accounts is held for the block as it leaves it)
           for hk : k in [0:accounts.size] do
             let a := accounts[k]

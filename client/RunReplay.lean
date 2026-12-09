@@ -2195,7 +2195,10 @@ a copy), else deleted. One that cannot be moved (none there, or `keep` on anothe
 part not yet put together goes. -/
 def dropBlock (blocksDir keep : String) (slot : UInt64) : IO Unit := do
   if keep != "" then
-    let _ ← Sys.rename s!"{blocksDir}/{slot}.block" s!"{keep}/{slot}.block"
+    -- (moved there; where a hard link to it is there already, the rename leaves both names, as rename(2) does
+    -- for two names of one file, and the spool's is taken away. A block that could not be moved stays.)
+    if ← Sys.rename s!"{blocksDir}/{slot}.block" s!"{keep}/{slot}.block" then
+      Sys.unlink s!"{blocksDir}/{slot}.block"
   else
     Sys.unlink s!"{blocksDir}/{slot}.block"
   Sys.unlink s!"{blocksDir}/{slot}.part"
@@ -5633,6 +5636,10 @@ def run (opts : ReplayOptions) : IO Unit := do
     let waiter ← Ipc.Waiter.create
     -- (and one more, which hashes accounts as each block goes: see `step`)
     for wi in [0:workerCount + 1] do
+      -- (an earlier process's files: its usage would be counted as this one's, and its `mem` line shown as
+      -- this worker's until it writes one)
+      Sys.unlink s!"{stateDir}/replay/programs-{wi}.bin"
+      Sys.unlink (Parallel.memFileOf s!"{stateDir}/replay/programs-{wi}.bin")
       let ask ← Ipc.Ring.createLazy (Parallel.slotsOf opts.block.dispatch) (Parallel.messageMost + 4096) (← Ipc.Waiter.create)
       let hear ← Ipc.Ring.createLazy (Parallel.slotsOf opts.block.dispatch) (Parallel.messageMost + 4096) waiter
       let pid ← Sys.fork
@@ -5856,6 +5863,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks
   let mut askFetcher : Array UInt64 := Array.emptyWithCapacity fetchers
+  -- (and each one's process, to see one that has ended: its slots then go to the others)
+  let mut fetcherPid : Array UInt64 := Array.emptyWithCapacity fetchers
   -- (what the fetchers report, each slot as they are through with it: one pipe they all write to)
   let (fetchDone, fetchReports) ← if live then Sys.pipe else pure (0, 0)
   if live then
@@ -5876,6 +5885,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         fail "cannot start a process to fetch blocks"
       Sys.close requests
       askFetcher := askFetcher.push ask
+      fetcherPid := fetcherPid.push pid
     Sys.close fetchReports
     Sys.setNonBlocking fetchDone
   -- (with --live: the accounts the last run was using, read back into the cache before following; once the
@@ -6243,6 +6253,16 @@ def run (opts : ReplayOptions) : IO Unit := do
       if now - looked >= 500 then
         looked := now
         tip := tipAfter tip (← RunBlock.httpGet nodeIp nodePort "/summary.json")
+        -- a fetcher that has ended reports nothing more, and is written to only when it has room: without
+        -- this, the slots in its hand would hold its room for ever (twice a second: one wait4 a fetcher)
+        for hk : k in [0:fetcherPid.size] do
+          if !asking.isGone k then
+            let why ← Parallel.ended fetcherPid[k]
+            if why != "" then
+              asking := asking.ended k
+              IO.println s!"fetch        fetcher {k} {why}: the others take its slots ({asking.left} of {fetcherPid.size} left)"
+        if fetcherPid.size != 0 && asking.left == 0 then
+          fail s!"every one of the {fetcherPid.size} fetchers has ended: no missing block can be fetched"
       if askFetcher.size != 0 then
         asking ← asking.collect fetchDone now
         let (asked, slots, firsts, counted) ← askFetchers asking askFetcher (wantedSlots waiting final.slot missing tip) missing now askSlot askFirst fetch
