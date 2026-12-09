@@ -8,7 +8,12 @@
 #      fails, and says the hole;
 #   3. only the saved state's block gone, after the last `blocks executed` line before a restart: fails;
 #   4. the same check from a listing of keys (as S3 gives them), not a directory: passes, then fails;
-#   5. a log with nothing executed: exit 2.
+#   5. a log with nothing executed: exit 2;
+#   6. a window's last block (the one the line names) gone, the count made up by another file: fails;
+#   7. with --timing's lines (each block's slot), a block made final gone while a fork's block that lost is kept
+#      for another slot of the window: fails, naming it; without them it passes, saying it went by count only;
+#   8. with --timing's lines, a block after the last count and before the state saved gone: fails;
+#   9. with --timing's lines, all kept: passes, by slot.
 #
 #   tests/blocks_check.sh      (needs python3)
 set -u
@@ -90,6 +95,60 @@ if [ $code -eq 2 ]; then
   ok "a log with nothing executed: exit 2"
 else
   bad "a log with nothing executed (exit $code)"; cat $W/none.out
+fi
+
+
+# 6. a window's last block gone, another file making up the count: 101 -> 102 made final, 103 kept (a fork's)
+mkdir -p $W/end
+: > $W/end/101.block; : > $W/end/102.block
+printf '%s\n' 'state        slot 100, bank hash P' 'slot 103: 2 blocks executed, every bank hash matching · 0 slots behind' > $W/end.log
+out=$($C --log $W/end.log --dir $W/end); code=$?
+if [ $code -eq 1 ] && echo "$out" | grep -q "no file for 103)"; then
+  ok "a window's last block gone, the count made up: fails"
+else
+  bad "a window's last block gone (exit $code): $out"
+fi
+
+# 7. 100 -> 101 -> 103 made final; 102 a fork's block, executed and dropped, kept; 101 gone
+mkdir -p $W/fork
+: > $W/fork/102.block; : > $W/fork/103.block
+printf '%s\n' 'state        slot 100, bank hash X' 'slot 103: 2 blocks executed, every bank hash matching' > $W/fork.log
+out=$($C --log $W/fork.log --dir $W/fork); code=$?
+if [ $code -eq 0 ] && echo "$out" | grep -q "by count only"; then
+  ok "a fork's block standing in, no timing lines: passes, saying it went by count only"
+else
+  bad "a fork's block standing in, no timing lines (exit $code): $out"
+fi
+printf '%s\n' 'state        slot 100, bank hash X' 'timing: slot 101: new bank 1 ms' 'timing: slot 102: new bank 1 ms' \
+  'slot 102: executed, but not on the chain made final: dropped' 'timing: slot 103: new bank 1 ms' \
+  'slot 103: 2 blocks executed, every bank hash matching' > $W/fork-t.log
+out=$($C --log $W/fork-t.log --dir $W/fork); code=$?
+if [ $code -eq 1 ] && echo "$out" | grep -q "no file for 101)"; then
+  ok "a fork's block standing in, with timing lines: fails, naming 101"
+else
+  bad "a fork's block standing in, with timing lines (exit $code): $out"
+fi
+
+# 8. 101 counted, then 102 and 103 executed before the save at 103: 102 gone
+mkdir -p $W/tail
+: > $W/tail/101.block; : > $W/tail/103.block
+printf '%s\n' 'state        slot 100, bank hash X' 'timing: slot 101: new bank 1 ms' \
+  'slot 101: 1 blocks executed, every bank hash matching' 'timing: slot 102: new bank 1 ms' 'timing: slot 103: new bank 1 ms' \
+  'state        saved at slot 103, bank hash Y' > $W/tail.log
+out=$($C --log $W/tail.log --dir $W/tail); code=$?
+if [ $code -eq 1 ] && echo "$out" | grep -q "no file for 102)"; then
+  ok "a block after the last count, before the save, gone: fails"
+else
+  bad "a block after the last count (exit $code): $out"
+fi
+
+# 9. timing lines for every block, all kept
+: > $W/tail/102.block
+out=$($C --log $W/tail.log --dir $W/tail); code=$?
+if [ $code -eq 0 ] && echo "$out" | grep -q "1 of them by slot"; then
+  ok "timing lines, all kept: passes, by slot ($(echo "$out" | tail -n 1))"
+else
+  bad "timing lines, all kept (exit $code): $out"
 fi
 
 echo "$pass passed, $fail failed"

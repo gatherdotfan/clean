@@ -5,24 +5,34 @@
     deploy/ec2/blocks-check.py --log replay.log --keys keys.txt            # or a listing of them (S3: any line
                                                                            # naming SLOT.block counts)
 
-`replay --live` says every few seconds `slot S: K blocks executed, ...`, K counted from the state it started from
-(`state        slot N, bank hash ...`, said at each start). Between two such lines, K's growth is the number of
-blocks executed in (the slot before, S]; each of them must be kept, as SLOT.block. A window with fewer files kept
-than blocks executed is short: the blocks of some executed slots are not there. Slots with no block (skipped by
-their leaders) are no matter: only the count is compared, never a slot asked for one by one.
+`replay --live` says every few seconds `slot S: K blocks executed, ...`: S the last block made final, K the blocks
+made final since the state it started from (`state        slot N, bank hash ...`, said at each start). Between two
+such lines, K's growth is the number of blocks made final in (the slot before, S]; each of them must be kept, as
+SLOT.block, and S's among them.
+
+With --timing it also says `timing: slot N: new bank ...` once for each block it executes, and `slot N: executed,
+but not on the chain made final: dropped` for one executed ahead on a fork that lost. The slots executed and not
+dropped are then the blocks made final, one by one: where they are as many as K's growth in a window, each is
+asked for by its slot, and so are those after the last such line up to a state saved (or started from) above it.
+Elsewhere only the count can be compared: a window with fewer files kept than blocks made final is short, but a
+file kept for a slot of a fork that lost could stand in for a block missing, which the last line says.
 
 Prints each hole (the short windows next to one another, with the slots in them that have no file), then a line
 `blocks-check: ...`. Exits 1 if a block executed is missing, 2 if the log says nothing it can check.
 """
 import argparse
+import bisect
 import os
 import re
 import sys
+from collections import Counter
 
 EXECUTED = re.compile(r'^slot (\d+): (\d+) blocks executed')
 START = re.compile(r'^state +slot (\d+), bank hash')
 SAVED = re.compile(r'^state +saved at slot (\d+)')
 BLOCK = re.compile(r'(?:^|/)(\d+)\.block\b')
+TIMED = re.compile(r'^timing: slot (\d+): new bank')
+DROPPED = re.compile(r'^slot (\d+): executed, but not on the chain made final')
 
 
 def kept_slots(args):
@@ -42,24 +52,42 @@ def kept_slots(args):
 
 
 def windows(log):
-    """(first, last, executed) for each window the log accounts for: `executed` blocks in slots first..last; and the
-    slots of the states saved, and of those started from but the first, whose blocks were executed too (those after
-    a run's last `blocks executed` line among them)."""
+    """(first, last, executed) for each window the log accounts for: `executed` blocks made final in slots
+    first..last; (first, last) after each run's last such line, up to the state it saved, or that the next run
+    started from, above it; the slots of the states saved, of those started from but the first, and of every
+    window's last (each a block made final); and the slots executed and not dropped (with --timing, else none)."""
     out = []
+    tails = []
     saved = set()
     starts = []
+    timed = Counter()
+    dropped = Counter()
     prev_slot = None
     prev_count = 0
+    seg_saved = 0
     with open(log, errors='replace') as f:
         for line in f:
+            m = TIMED.match(line)
+            if m:
+                timed[int(m.group(1))] += 1
+                continue
+            m = DROPPED.match(line)
+            if m:
+                dropped[int(m.group(1))] += 1
+                continue
             m = START.match(line)
             if m:
-                prev_slot, prev_count = int(m.group(1)), 0
-                starts.append(prev_slot)
+                slot = int(m.group(1))
+                # (the run before ended at the state this one starts from, or one it saved: its last blocks)
+                if prev_slot is not None and max(seg_saved, slot) > prev_slot:
+                    tails.append((prev_slot + 1, max(seg_saved, slot)))
+                prev_slot, prev_count, seg_saved = slot, 0, 0
+                starts.append(slot)
                 continue
             m = SAVED.match(line)
             if m:
                 saved.add(int(m.group(1)))
+                seg_saved = max(seg_saved, int(m.group(1)))
                 continue
             m = EXECUTED.match(line)
             if not m:
@@ -70,7 +98,15 @@ def windows(log):
                     out.append((prev_slot + 1, slot, count - prev_count))
             # (a count that went down with no start said: a window that cannot be told; the next counts from here)
             prev_slot, prev_count = slot, count
-    return out, saved | set(starts[1:])
+    if prev_slot is not None and seg_saved > prev_slot:
+        tails.append((prev_slot + 1, seg_saved))
+    final = sorted(s for s, n in timed.items() if n > dropped[s])
+    return out, tails, saved | set(starts[1:]) | {b for _, b, _ in out}, final
+
+
+def within(final, a, b):
+    """The slots of `final` (sorted) in a..b."""
+    return final[bisect.bisect_left(final, a):bisect.bisect_right(final, b)]
 
 
 def main():
@@ -83,12 +119,22 @@ def main():
     args = p.parse_args()
 
     kept = kept_slots(args)
-    ws, musts = windows(args.log)
+    ws, tails, musts, final = windows(args.log)
     if not ws:
         print('blocks-check: replay.log says no blocks executed: nothing to check')
         return 2
     executed = sum(w[2] for w in ws)
-    short = [(a, b, n, sum(1 for s in range(a, b + 1) if s in kept)) for a, b, n in ws]
+    # each window's blocks by slot, where the log names as many as it counts; else by count only
+    by_slot = []
+    counted = []
+    for a, b, n in ws:
+        t = within(final, a, b)
+        if len(t) == n:
+            by_slot.extend(t)
+        else:
+            counted.append((a, b, n))
+    named_after = [s for a, b in tails for s in within(final, a, b)]
+    short = [(a, b, n, sum(1 for s in range(a, b + 1) if s in kept)) for a, b, n in counted]
     short = [w for w in short if w[3] < w[2]]
     # (short windows next to one another, or with only slots with no file between them, are one hole)
     holes = []
@@ -98,8 +144,9 @@ def main():
             holes[-1] = (h[0], b, h[2] + n - k)
         else:
             holes.append((a, b, n - k))
-    # (a saved state's block, executed, is kept too: one outside every hole is a hole of its own)
-    for s in sorted(musts):
+    # (a block named by its slot and not kept is a hole of its own, as is a block made final that the log names
+    # (a saved state's, a window's last) outside every hole)
+    for s in sorted(set(by_slot) | set(named_after) | musts):
         if s not in kept and not any(a <= s <= b for a, b, _ in holes):
             holes.append((s, s, 1))
     holes.sort()
@@ -121,7 +168,18 @@ def main():
         print(f'blocks-check: MISSING {missing} of the {executed} blocks executed in slots {first}-{last}, in {len(holes)} holes '
               f'({len(kept)} block files kept)')
         return 1
-    print(f'blocks-check: every one of the {executed} blocks executed in slots {first}-{last} is kept ({len(kept)} block files)')
+    how = []
+    if by_slot:
+        how.append(f'{len(by_slot)} of them by slot')
+    if counted:
+        how.append(f'{sum(w[2] for w in counted)} by count only, the log not naming each (a file kept for a slot of a fork '
+                   f'that lost could stand in for a block missing there)')
+    unnamed = [(a, b) for a, b in tails if not within(final, a, b)]
+    if unnamed:
+        how.append('after the last count, up to a state saved, only that state\'s block (the log names none of the others: '
+                   + ', '.join(f'slots {a}-{b}' for a, b in unnamed[:3]) + (' ...' if len(unnamed) > 3 else '') + ')')
+    print(f'blocks-check: every one of the {executed} blocks executed in slots {first}-{last} is kept ({len(kept)} block files): '
+          + '; '.join(how))
     return 0
 
 
