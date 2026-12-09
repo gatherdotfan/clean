@@ -32,6 +32,7 @@
 --genesis plumbing replay the archived mainnet range uses the default mainnet slot time
 --resume plumbing replay selected when the start contains a saved checkpoint
 --timing output replay supplies the TSV timing measurements
+--critical-path output replay prints where each block's critical path went, a timing line for diagnosis
 --json output node node report format
 --metrics output node node metrics endpoint
 --help output node,replay,snapshot prints usage

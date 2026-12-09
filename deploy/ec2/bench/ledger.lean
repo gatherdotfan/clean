@@ -2,7 +2,7 @@ import RunReplay
 
 /-! A ledger of blocks with many transactions, for timing `leansol replay` end to end offline.
 
-    ledger STATE OUT [BLOCKS [TRANSACTIONS [VOTES]]]     (defaults 120 380 0)
+    ledger STATE OUT [BLOCKS [TRANSACTIONS [VOTES [CHECKS [HOT [BUSY]]]]]]     (defaults 120 380 0 1 0 8)
 
 STATE is a store a snapshot was loaded into (`leansol snapshot`), such as tests/snapshots/snapshot-444's;
 it is only read. OUT is a new directory: the blocks go there as `leansol replay --blocks` reads them, one
@@ -19,6 +19,12 @@ leader's execution gave. Replaying them (`leansol replay --state STATE --blocks 
   3,000 others, so that transactions wait for each other as on mainnet, through their payers and the busy
   recipients; and 20 accounts more, read only (of 400, which hold nothing), so that each names about as
   many as mainnet's do.
+
+With CHECKS, each transaction checks that many signatures (one precompile instruction each), not one; with HOT
+(not 0), one that pays a busy recipient checks HOT; and with BUSY, there are that many busy recipients, not 8. So
+the workers' time per transaction, and how long the chains of transactions that wait one on another take, can be
+made about mainnet's, where the transactions on hot accounts take the longest (a transaction larger than a packet
+is not refused here).
 
 With VOTES (not 0), in every VOTES-th block the last transaction also pays 1,000 lamports into a vote account the
 footer credits, and in the block after it the first transaction does: so that the footer's accounts change while
@@ -534,13 +540,16 @@ def main : IO Unit := do
       (if args.size == 7 then (RunBlock.number (RunProgram.part args 6)).toNat else 0)
     return
   if args.size < 3 then
-    IO.println "ledger STATE OUT [BLOCKS [TRANSACTIONS [VOTES]]]  or  ledger voters STATE COUNT  or  ledger stakes STATE VALIDATORS STAKES [SLOTS_PER_EPOCH [SPREAD]]"
+    IO.println "ledger STATE OUT [BLOCKS [TRANSACTIONS [VOTES [CHECKS [HOT [BUSY]]]]]]  or  ledger voters STATE COUNT  or  ledger stakes STATE VALIDATORS STAKES [SLOTS_PER_EPOCH [SPREAD]]"
     return
   let stateDir := RunProgram.part args 1
   let out := RunProgram.part args 2
   let blocks := if args.size > 3 then (RunBlock.number (RunProgram.part args 3)).toNat else 120
   let perBlock := if args.size > 4 then (RunBlock.number (RunProgram.part args 4)).toNat else 380
   let voteEvery := if args.size > 5 then (RunBlock.number (RunProgram.part args 5)).toNat else 0
+  let checks : UInt64 := if args.size > 6 then max 1 (min 64 (RunBlock.number (RunProgram.part args 6))) else 1
+  let hot : UInt64 := if args.size > 7 then min 64 (RunBlock.number (RunProgram.part args 7)) else 0
+  let busyCount : UInt64 := if args.size > 8 then max 1 (min 64 (RunBlock.number (RunProgram.part args 8))) else 8
   Sys.mkdir out
   -- ---- the store, as `leansol replay` opens it from a snapshot (no saved state)
   let state ← Sys.readFile s!"{stateDir}/state.json" 65536
@@ -592,7 +601,7 @@ def main : IO Unit := do
     return
   let payers := keysOf "payer" 256
   let others := keysOf "recipient" 3000
-  let busy := keysOf "busy" 8
+  let busy := keysOf "busy" busyCount.toNat
   let readOnly := keysOf "read" 400
   let leadSeed := Sha256.hash "a ledger for timing".toUTF8
   let leadKey := Ed25519.publicKey leadSeed
@@ -618,7 +627,7 @@ def main : IO Unit := do
           rng := rng ^^^ (rng >>> 7)
           rng := rng ^^^ (rng <<< 17)
           picks := picks.push (if picks.size == 0 then payers[(rng % 256).toNat]!
-            else if rng % 7 == 0 then busy[((rng >>> 8) % 8).toNat]! else others[((rng >>> 8) % 3000).toNat]!)
+            else if rng % 7 == 0 then busy[((rng >>> 8) % busyCount).toNat]! else others[((rng >>> 8) % 3000).toNat]!)
         -- (and as many accounts more, read-only, as mainnet's transactions name: about 20, of 400)
         let mut read : Array ByteArray := Array.emptyWithCapacity 20
         for _ in [0:20] do
@@ -628,7 +637,16 @@ def main : IO Unit := do
           read := read.push readOnly[(rng % 400).toNat]!
         nonce := nonce + 1
         let payer := picks[0]!
-        let mut instructions := #[check, naming (transfer payer picks[1]! (900000 + nonce)) read, transfer payer picks[2]! 900000]
+        -- (CHECKS checks in all; HOT if it pays a busy recipient)
+        let mut paysBusy := false
+        for k in busy do
+          if k == picks[1]! || k == picks[2]! then
+            paysBusy := true
+        let many := if hot != 0 && paysBusy then hot else checks
+        let mut instructions : Array Tx.Instruction := Array.emptyWithCapacity (many.toNat + 3)
+        for _ in [0:many.toNat] do
+          instructions := instructions.push check
+        instructions := (instructions.push (naming (transfer payer picks[1]! (900000 + nonce)) read)).push (transfer payer picks[2]! 900000)
         -- (into a vote account: in the last transaction of every VOTES-th block, the first of the block after)
         let last := txs.size + 1 == perBlock
         if voteEvery != 0 && voters.size != 0 && ((b % voteEvery == 0 && last) || (b % voteEvery == 1 && txs.size == 0)) then

@@ -146,10 +146,10 @@ def putAt (p : UInt64) (b : ByteArray) : IO UInt64 := do
   return p + b.size.toUInt64
 
 /-- Sends `txMessage forget tx blockhash accounts how register drop` on ring `r`, written straight into its slot
-(no copy of it is made first). False if the ring is full, or if the message would come to `messageMost`
-less 64 bytes or more. -/
-def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray)
-    (register drop : Array ByteArray) : IO Bool := do
+(no copy of it is made first), and gives its bytes. 0 if the ring is full, or if the message would come to
+`messageMost` less 64 bytes or more. -/
+def sendTxSized (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray)
+    (register drop : Array ByteArray) : IO UInt64 := do
   -- (its size first, as `txMessage` writes it)
   let mut size : UInt64 := 22 + tx.size.toUInt64 + blockhash.size.toUInt64
   for h : k in [0:accounts.size] do
@@ -161,10 +161,10 @@ def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts :
   for key in drop do
     size := size + key.size.toUInt64
   if size + 64 >= messageMost then
-    return false
+    return 0
   let start ← r.claim size
   if start == 0 then
-    return false
+    return 0
   Mem.store8 start 3
   Mem.store8 (start + 1) (if forget then 1 else 0)
   Mem.store32 (start + 2) tx.size.toUInt64
@@ -193,7 +193,12 @@ def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts :
   for key in drop do
     p ← putAt p key
   r.publish 0 size
-  return true
+  return size
+
+/-- `sendTxSized`: whether it was sent. -/
+def sendTx (r : Ipc.Ring) (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.Account) (how : ByteArray)
+    (register drop : Array ByteArray) : IO Bool := do
+  return (← sendTxSized r forget tx blockhash accounts how register drop) != 0
 
 /-- The version of the program registered at `key` in `m` (its address, from when it is callable, and the size
 of its code), or empty if none is. -/
@@ -1550,6 +1555,26 @@ def firstIdle (list0 : Array Nat) (onWorker : Array Nat) : Nat × Array Nat := I
     if (if ho : x < onWorker.size then onWorker[x] else 0) == idle then
       return (x, list)
   return (idle, list)
+
+/-- Whether transaction `t` waits for `p`, directly or through others (`deps`, `plan`'s: each earlier in the
+block). -/
+def waitsOn (deps : Array (Array Nat)) (t p : Nat) : Bool := Id.run do
+  -- (each pushed once at most: `t`, and those after `p`)
+  let mut seen : Array Bool := Array.replicate deps.size false
+  let mut todo : Array Nat := Array.emptyWithCapacity 16
+  todo := todo.push t
+  for _ in [0:deps.size] do
+    if todo.size == 0 then
+      break
+    let x := if h : todo.size - 1 < todo.size then todo[todo.size - 1] else 0
+    todo := todo.pop
+    for d in (if h : x < deps.size then deps[x] else Array.emptyWithCapacity 0) do
+      if d == p then
+        return true
+      if d > p && !(if h : d < seen.size then seen[d] else true) then
+        seen := if h : d < seen.size then seen.set d true h else seen
+        todo := todo.push d
+  return false
 
 /-- What to send next under `policy`, looking at the workers from `from_` on (of the first `workers`, with
 `inHand` transactions in hand each): to the first that has fewer than its most in hand, one that may follow what

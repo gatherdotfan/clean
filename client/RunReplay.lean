@@ -84,6 +84,10 @@ def usage : String :=
   "                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go\n" ++
   "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3\n" ++
   "                 (default 0: free ones go only to an empty worker, first in the block first)\n" ++
+  "  --critical-path  with --workers: after each block, a `timing` line that follows the chain of what the\n" ++
+  "                 last transaction kept waited on back to the block's start, and splits its time: the\n" ++
+  "                 workers' own, main sending, taking answers in and keeping, answers not read yet, and\n" ++
+  "                 transactions free to go not sent; with how long the longest chain and all the work took\n" ++
   "  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond\n" ++
   "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
   "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
@@ -3015,13 +3019,16 @@ structure Options where
   /-- the stake and vote accounts the epoch's turn reads, kept in memory as blocks are made final (`StakesCache`;
   `--stakes-cache`): the address of its header, 0 for none (the turn reads them from the world) -/
   stakesCache : UInt64 := 0
+  /-- with workers, a `timing` line after each block splitting the time of its last transaction's chain
+  (`CritPath`; `--critical-path`). Only clocks are read: nothing is decided by them -/
+  criticalPath : Bool := false
 
 /-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
 time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
   ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
-    0, false, 0, false, 0⟩
+    0, false, 0, false, 0, false⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -3653,6 +3660,260 @@ def chainThrough (chainUs : Array UInt64) (chainTxs : Array UInt64) (deps : Arra
   let us := if h : t < chainUs.size then chainUs.set t mine h else chainUs
   let txs := if h : t < chainTxs.size then chainTxs.set t (beforeTxs + 1) h else chainTxs
   return (us, txs, mine, beforeTxs + 1)
+
+/-- With workers and `--critical-path`, where a block's time went along its critical path (`step`; its `timing`
+line, `CritPath.line`). For each transaction, the times (`Sys.nowUs`, the same clock in every process) it was
+chosen and its accounts gathered (`gat`), sent (`snt`), begun and finished on its worker (`beg`, `fin`, by its
+answer), its answer read from the worker's ring (`hrd`), taken in (`tkn`) and kept (`kpt`), and the one sent to
+the same worker just before it while that worker still had it in hand (`prevW`; `Parallel.idle` if none);
+the bytes and messages sent; and the spans in which `step`'s loop waited for an answer (`idle`, pairs of
+times), less those in which it worked meanwhile (`busy`: the footer, the next block). Only clocks are read:
+nothing is decided by them. -/
+structure CritPath where
+  on : Bool
+  start : UInt64
+  gat : Array UInt64
+  snt : Array UInt64
+  beg : Array UInt64
+  fin : Array UInt64
+  hrd : Array UInt64
+  tkn : Array UInt64
+  kpt : Array UInt64
+  prevW : Array Nat
+  /-- by its answer (`Parallel.loadsOf`): the µs its worker took registering programs, and its whole time if
+  machine code grew in it (translated as it first ran) -/
+  loadUs : Array UInt64
+  coldUs : Array UInt64
+  bytes : UInt64
+  msgs : UInt64
+  idle : Array UInt64
+  busy : Array UInt64
+
+def CritPath.none : CritPath :=
+  ⟨false, 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0,
+    Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0,
+    Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, 0, 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
+
+/-- For a block of `n` transactions whose loop began at `start`. -/
+def CritPath.create (n : Nat) (start : UInt64) : CritPath :=
+  let z : Array UInt64 := Array.replicate n 0
+  ⟨true, start, z, z, z, z, z, z, z, Array.replicate n Parallel.idle, z, z, 0, 0, Array.emptyWithCapacity 256,
+    Array.emptyWithCapacity 64⟩
+
+def CritPath.setAt (xs : Array UInt64) (k : Nat) (v : UInt64) : Array UInt64 :=
+  if h : k < xs.size then xs.set k v h else xs
+
+def CritPath.valAt (xs : Array UInt64) (k : Nat) : UInt64 := if h : k < xs.size then xs[k] else 0
+
+/-- Transaction `u` gathered from `gathered`, sent at `sent` in a message of `bytes`, behind `prev` on its worker. -/
+def CritPath.sent (cp : CritPath) (u : Nat) (gathered sent bytes : UInt64) (prev : Nat) : CritPath :=
+  if !cp.on then cp else
+  { cp with gat := CritPath.setAt cp.gat u gathered, snt := CritPath.setAt cp.snt u sent,
+            prevW := if h : u < cp.prevW.size then cp.prevW.set u prev h else cp.prevW,
+            bytes := cp.bytes + bytes, msgs := cp.msgs + 1 }
+
+/-- Transaction `v`'s answer read from its worker's ring at `at_`. -/
+def CritPath.heard (cp : CritPath) (v : Nat) (at_ : UInt64) : CritPath :=
+  if !cp.on then cp else { cp with hrd := CritPath.setAt cp.hrd v at_ }
+
+/-- Transaction `t` taken in at `at_` (its answer, or to run here). -/
+def CritPath.taken (cp : CritPath) (t : Nat) (at_ : UInt64) : CritPath :=
+  if !cp.on then cp else { cp with tkn := CritPath.setAt cp.tkn t at_ }
+
+/-- Transaction `t`'s worker times, by its answer `b` (`Parallel.timesOf`, `Parallel.tookOf`). -/
+def CritPath.answered (cp : CritPath) (t : Nat) (b : ByteArray) : CritPath := Id.run do
+  if !cp.on then
+    return cp
+  let (_, _, began) := Parallel.timesOf b
+  if began == 0 then
+    return cp
+  let l := Parallel.loadsOf b
+  return { cp with beg := CritPath.setAt cp.beg t began, fin := CritPath.setAt cp.fin t (began + Parallel.tookOf b),
+                   loadUs := CritPath.setAt cp.loadUs t l.us, coldUs := CritPath.setAt cp.coldUs t l.coldUs }
+
+/-- Transaction `t` kept at `at_`. -/
+def CritPath.kept (cp : CritPath) (t : Nat) (at_ : UInt64) : CritPath :=
+  if !cp.on then cp else { cp with kpt := CritPath.setAt cp.kpt t at_ }
+
+/-- The loop waited for an answer from `a` to `b`. -/
+def CritPath.waited (cp : CritPath) (a b : UInt64) : CritPath :=
+  if !cp.on || b <= a then cp else { cp with idle := (cp.idle.push a).push b }
+
+/-- It worked from `a` to `b` while waiting (the footer, the next block). -/
+def CritPath.worked (cp : CritPath) (a b : UInt64) : CritPath :=
+  if !cp.on || b <= a then cp else { cp with busy := (cp.busy.push a).push b }
+
+/-- How much of `[a, b]` the spans `xs` (pairs) cover. -/
+def CritPath.overlap (xs : Array UInt64) (a b : UInt64) : UInt64 := Id.run do
+  let mut t : UInt64 := 0
+  for k in [0:xs.size / 2] do
+    let x := CritPath.valAt xs (2 * k)
+    let y := CritPath.valAt xs (2 * k + 1)
+    let lo := max x a
+    let hi := min y b
+    if hi > lo then
+      t := t + (hi - lo)
+  return t
+
+/-- Of `[a, b]`, the time the loop waited and did nothing else. -/
+def CritPath.idleIn (cp : CritPath) (a b : UInt64) : UInt64 :=
+  if b <= a then 0 else
+  let w := CritPath.overlap cp.idle a b
+  let x := CritPath.overlap cp.busy a b
+  if w >= x then w - x else 0
+
+def CritPath.gap (a b : UInt64) : UInt64 := if b >= a then b - a else 0
+
+/-- The `timing` line of block `slot`: from the last transaction kept, back to the loop's start, following at
+each step what it waited on, and the time split into (µs):
+- `worker`: on the workers, by their clocks (from taking a message to sending the answer); of it, registering
+  programs, and the whole of the transactions in which machine code grew (`Parallel.Loads`);
+- `after previous`: a worker from finishing the one before it in hand to beginning this one;
+- `to start`: from being sent to its worker beginning it (the worker waking, or still busy unseen);
+- `unread idle`/`unread busy`: an answer in its ring not read yet, the loop waiting (looking, or asleep) or
+  busy (sending, keeping, working ahead);
+- `behind answers`: read, while answers read before it were taken in;
+- `keep`: taken in and kept (and run here, for one that was not sent);
+- `send`: its accounts gathered and its message written;
+- `chosen idle`/`chosen busy`: free to go (or to follow on its worker) but not chosen yet, the loop waiting
+  (no worker with room) or busy.
+How many on the path, those reached through a keep (`via main`), sent ahead behind one (`sent ahead`) or after
+one on the same worker (`on worker`; of these, those after one it did not wait for, and their workers' time). Then the bounds: the longest chain by the workers' times (`deps`), all the
+workers' time over the `workers` that run transactions, the messages and bytes sent, and the loop's wait. -/
+def CritPath.line (cp : CritPath) (slot : UInt64) (deps : Array (Array Nat)) (workers : Nat) (waited : UInt64) : String := Id.run do
+  let n := cp.kpt.size
+  -- the last kept
+  let mut last := n
+  let mut lastK : UInt64 := 0
+  for k in [0:n] do
+    let v := CritPath.valAt cp.kpt k
+    if v > lastK then
+      lastK := v
+      last := k
+  if last == n then
+    return s!"timing: slot {slot}: critical path: none"
+  let mut worker : UInt64 := 0
+  let mut afterPrev : UInt64 := 0
+  let mut toStart : UInt64 := 0
+  let mut unreadIdle : UInt64 := 0
+  let mut unreadBusy : UInt64 := 0
+  let mut behind : UInt64 := 0
+  let mut keep : UInt64 := 0
+  let mut send : UInt64 := 0
+  let mut chosenIdle : UInt64 := 0
+  let mut chosenBusy : UInt64 := 0
+  let mut links : UInt64 := 1
+  let mut viaMain : UInt64 := 0
+  let mut ahead : UInt64 := 0
+  let mut onWorker : UInt64 := 0
+  let mut unrelated : UInt64 := 0
+  let mut loads : UInt64 := 0
+  let mut cold : UInt64 := 0
+  let mut unrelatedUs : UInt64 := 0
+  -- (mode 0: at the node's keep; 1: at its beginning on the worker; 2: at its sending; 3: at when it was chosen
+  -- (`pt`), or taken in, for one run here)
+  let mut node := last
+  let mut mode : Nat := 0
+  let mut pt : UInt64 := lastK
+  for _ in [0:4 * n + 8] do
+    if mode == 0 then
+      let t := CritPath.valAt cp.tkn node
+      keep := keep + CritPath.gap t pt
+      pt := min t pt
+      let b := CritPath.valAt cp.beg node
+      if b == 0 then
+        mode := 3
+      else
+        let h := CritPath.valAt cp.hrd node
+        let f := CritPath.valAt cp.fin node
+        behind := behind + CritPath.gap h pt
+        let h2 := min h pt
+        let i := cp.idleIn f h2
+        let u := CritPath.gap f h2
+        unreadIdle := unreadIdle + min i u
+        unreadBusy := unreadBusy + (u - min i u)
+        worker := worker + CritPath.gap b (min f h2)
+        loads := loads + CritPath.valAt cp.loadUs node
+        cold := cold + CritPath.valAt cp.coldUs node
+        pt := min b (min f h2)
+        mode := 1
+    else if mode == 1 then
+      let s := CritPath.valAt cp.snt node
+      let p := if h : node < cp.prevW.size then cp.prevW[node] else Parallel.idle
+      let pf := CritPath.valAt cp.fin p
+      if p < n && pf > s && pf <= pt && CritPath.valAt cp.beg p != 0 then
+        afterPrev := afterPrev + CritPath.gap pf pt
+        let pb := CritPath.valAt cp.beg p
+        worker := worker + CritPath.gap pb pf
+        loads := loads + CritPath.valAt cp.loadUs p
+        cold := cold + CritPath.valAt cp.coldUs p
+        -- (one it did not wait for, ahead of it on its worker)
+        if !Parallel.waitsOn deps node p then
+          unrelated := unrelated + 1
+          unrelatedUs := unrelatedUs + CritPath.gap pb pf
+        pt := min pb pf
+        node := p
+        links := links + 1
+        onWorker := onWorker + 1
+      else
+        toStart := toStart + CritPath.gap s pt
+        pt := min s pt
+        mode := 2
+    else if mode == 2 then
+      let g := CritPath.valAt cp.gat node
+      send := send + CritPath.gap g pt
+      pt := min g pt
+      mode := 3
+    else
+      -- what it was free to go after: the latest of those it waits for, kept (or, not kept yet, sent)
+      let mut r := cp.start
+      let mut by_ := n
+      let mut kind : Nat := 0
+      for d in (if h : node < deps.size then deps[node] else Array.emptyWithCapacity 0) do
+        let k := CritPath.valAt cp.kpt d
+        let e := if k != 0 && k <= pt then k else CritPath.valAt cp.snt d
+        if e != 0 && e <= pt && e >= r then
+          r := e
+          by_ := d
+          kind := if k != 0 && k <= pt then 1 else 2
+      let i := cp.idleIn r pt
+      let u := CritPath.gap r pt
+      chosenIdle := chosenIdle + min i u
+      chosenBusy := chosenBusy + (u - min i u)
+      pt := min r pt
+      if kind == 0 then
+        break
+      node := by_
+      links := links + 1
+      if kind == 1 then
+        viaMain := viaMain + 1
+        mode := 0
+      else
+        ahead := ahead + 1
+        mode := 2
+  -- the bounds: the longest chain by the workers' times (one run here: its keep), and all of it
+  let mut chain : Array UInt64 := Array.replicate n 0
+  let mut longest : UInt64 := 0
+  let mut all : UInt64 := 0
+  for k in [0:n] do
+    let b := CritPath.valAt cp.beg k
+    let took := if b != 0 then CritPath.gap b (CritPath.valAt cp.fin k)
+      else CritPath.gap (CritPath.valAt cp.tkn k) (CritPath.valAt cp.kpt k)
+    all := all + took
+    let mut before : UInt64 := 0
+    for d in (if h : k < deps.size then deps[k] else Array.emptyWithCapacity 0) do
+      let c := CritPath.valAt chain d
+      if c > before then
+        before := c
+    chain := CritPath.setAt chain k (before + took)
+    longest := max longest (before + took)
+  let span := CritPath.gap cp.start lastK
+  let counted := worker + afterPrev + toStart + unreadIdle + unreadBusy + behind + keep + send + chosenIdle + chosenBusy
+  return s!"timing: slot {slot}: critical path: {span} us over {links} transactions ({viaMain} via main, {ahead} sent ahead, {onWorker} on worker, of them {unrelated} it did not wait for, {unrelatedUs} us): " ++
+    s!"worker {worker} (of it registering programs {loads}, in transactions whose machine code grew {cold}), after previous {afterPrev}, to start {toStart}, unread idle {unreadIdle}, unread busy {unreadBusy}, " ++
+    s!"behind answers {behind}, keep {keep}, send {send}, chosen idle {chosenIdle}, chosen busy {chosenBusy}, other {CritPath.gap counted span}, over {CritPath.gap span counted}; " ++
+    s!"longest chain by workers' time {longest} us, all {all} us over {workers} workers {if workers == 0 then 0 else all / workers.toUInt64} us; " ++
+    s!"sent {cp.msgs} messages, {cp.bytes} bytes; waited {waited} us"
 
 /-- The major page faults of processes `pids` so far, in all (`Sys.majorFaultsOf`): the workers', read once an
 interval, as they do not say it themselves. -/
@@ -4778,6 +5039,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (where the time reading accounts went beyond the phases, for the `timing` line that splits it: `Reads`)
   let mut reads := Reads.none
   us ← Phase.lap us Phase.plan
+  -- (with --critical-path: where the time went along the block's critical path, `CritPath`)
+  let mut cp := if parallel && o.criticalPath then CritPath.create block.transactions.size (Phase.at_ us Phase.mark) else CritPath.none
   -- (how many each waits for still, those free to go (in order), those whose answer came, and those too large
   -- to send; which workers hold each account as the last sent that may change it leaves it (a bit each), where
   -- each went (`Parallel.idle`, ...), and for each worker those that may follow what it has in hand)
@@ -4891,6 +5154,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           t := tooLarge[0]
           tooLarge := Parallel.removeAt tooLarge 0
           here := true
+          if cp.on then
+            cp := cp.taken t (← Sys.nowUs)
           break
         if ha : 0 < arrived.size then
           -- (the earliest that came)
@@ -4902,6 +5167,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           answered := if hs : t < answers.size then answers[t] else ByteArray.empty
           arrived := Parallel.removeAt arrived best
           answers := if hs : t < answers.size then answers.set t ByteArray.empty hs else answers
+          if cp.on then
+            cp := cp.taken t (← Sys.nowUs)
           break
         -- to each worker: one that may follow what it has in hand (`Parallel.follows`), while it has fewer than
         -- `Parallel.depth`; or, when it has none, the earliest free to go (`Parallel.choose`, by `--dispatch`)
@@ -4959,8 +5226,11 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             if Parallel.mayGo early mine owns holds pending lacking.size then
               let (worker, out, how, drop) := pool[wi].request machine sending (named2.toUInt64 + keys2.size.toUInt64).toNat lacking holds
                 o.programCache slot
-              let pushed ← Parallel.sendTx worker.ask pool[wi].forget other.serialize
+              let bytes ← Parallel.sendTxSized worker.ask pool[wi].forget other.serialize
                 (if known2 then other.message.blockhash else latest) out how lacking drop
+              let pushed := bytes != 0
+              -- (the one it follows on its worker, for `CritPath`)
+              let prevOnWorker := if hq : 0 < worker.queue.size then worker.queue[worker.queue.size - 1] else Parallel.idle
               if pushed then
                 -- (of those it was told to forget, those changed came first: `Worker.dropFirst`)
                 reads := { reads with evicted := reads.evicted + (drop.size - min drop.size pool[wi].dropFirst.size).toUInt64 }
@@ -4974,6 +5244,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 if hr : u < registeredWith.size then
                   registeredWith := registeredWith.set u lacking hr
                 let sent ← Sys.nowUs
+                cp := cp.sent u gathering sent bytes prevOnWorker
                 if hs : u < sentAt.size then
                   sentAt := sentAt.set u (if inHand != 0 then sent ||| Phase.behind else sent) hs
                 unsent := unsent - 1
@@ -4986,6 +5257,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
                 holders := holders2
                 unsent := unsent - 1
         us ← Phase.lap us Phase.send
+        let waitFrom := Phase.at_ us Phase.mark
         -- (what this wait is for: `Phase.waitSeen`)
         let mut empty : UInt64 := 0
         for wi in [0:txWorkers] do
@@ -4995,6 +5267,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         let waitedBefore := Phase.at_ us Phase.wait
         waits := waits + 1
         let mut heard := false
+        let polled ← if cp.on then Sys.nowUs else pure 0
         for wi in [0:pool.size] do
           if hw : wi < pool.size then
             let x := pool[wi]
@@ -5003,6 +5276,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               | none => pure ()
               | some m =>
                 let v := x.queue[0]
+                cp := cp.heard v polled
                 answers := if ha : v < answers.size then answers.set v m.data ha else answers
                 arrived := arrived.push v
                 pool := if hp : wi < pool.size then pool.set wi { x with queue := Parallel.removeAt x.queue 0 } hp else pool
@@ -5029,17 +5303,23 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
               if footing && footerSpec.pending then
                 let working ← Sys.nowUs
                 footerSpec ← footerSpec.work world earlyCerts manifest leaderVotes slot epoch block.producedAt 4
-                reads := { reads with footerUs := reads.footerUs + ((← Sys.nowUs) - working) }
+                let worked ← Sys.nowUs
+                reads := { reads with footerUs := reads.footerUs + (worked - working) }
+                cp := cp.worked working worked
               else if footing && hashing && footerSpec.sent < footerSpec.written.size && aside.sentIdx.size - aside.next < 2 then
                 let working ← Sys.nowUs
                 let (f, a) ← footerSpec.toAside aside pool
                 footerSpec := f
                 aside := a
-                reads := { reads with footerUs := reads.footerUs + ((← Sys.nowUs) - working) }
+                let worked ← Sys.nowUs
+                reads := { reads with footerUs := reads.footerUs + (worked - working) }
+                cp := cp.worked working worked
               else if ahead.pending o.snapshot then
                 let working ← Sys.nowUs
                 ahead ← ahead.work world o.snapshot
-                reads := { reads with aheadUs := reads.aheadUs + ((← Sys.nowUs) - working) }
+                let worked ← Sys.nowUs
+                reads := { reads with aheadUs := reads.aheadUs + (worked - working) }
+                cp := cp.worked working worked
               else
                 Mem.pause
         if !heard && tooLarge.size == 0 then
@@ -5060,6 +5340,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             else
               waiter.cancel
         us ← Phase.lap us Phase.wait
+        cp := cp.waited waitFrom (Phase.at_ us Phase.mark)
         us := Phase.waitSeen us empty (unsent - blocked) blocked (Phase.at_ us Phase.wait - waitedBefore)
     let tx := if h : t < candidates.size then candidates[t] else Tx.failed ""
     let raw := if h : t < stream.offered.size then stream.offered[t] else ByteArray.empty
@@ -5141,6 +5422,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         if mine > slowest.chainUs then
           slowest := { slowest with chainUs := mine, chainTxs := txs, chainLast := t }
     if fromWorker then
+      cp := cp.answered t answered
       reads := reads.answer answered t
       us := Phase.add (Phase.add us Phase.onWorkers 1) Phase.workerUs (Parallel.tookOf answered)
       us := Phase.answerSeen us (if ho : t < onWorker.size then onWorker[t] else Parallel.idle)
@@ -5251,6 +5533,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
           let cleared : Array ByteArray := Array.emptyWithCapacity 0
           pool := pool.set wi { pool[wi].withPrograms (Array.emptyWithCapacity 64) with held := Array.emptyWithCapacity 64, forget := true, dropFirst := cleared } hw
     us ← Phase.lap us Phase.keep
+    cp := cp.kept t (Phase.at_ us Phase.mark)
     if o.lines then
       IO.println s!"tx {t} {Base58.encode (if hs : tx.signatures.size ≠ 0 then tx.signatures[0]'(by omega) else ByteArray.empty)} err={if receipt.error == "" then "-" else receipt.error} charged={receipt.charged} fee={receipt.fee} cu={receipt.units} bal={balances}"
       for line in receipt.logs do
@@ -5324,6 +5607,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- (the hashes still to come back)
   if hashing then
     aside ← aside.drain pool o.stopFile slot
+  if cp.on then
+    IO.println (cp.line slot deps txWorkers (Phase.at_ us Phase.wait))
   -- (with workers and --timing: how far the block's transactions could go at once, for the time waited)
   if o.timing && parallel then
     let longest := Parallel.longestChain (if rank.size != 0 then rank else Parallel.chainLengths unlocks)
@@ -5794,6 +6079,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut cacheCheck := false
   let mut storeHints := false
   let mut stakesCache := false
+  let mut criticalPath := false
   -- with --live: how many addresses of accounts in use a clean stop writes down, for the next start to read back
   -- into the cache before it follows (`warm`; 0: neither)
   let mut warmMost : UInt64 := 2000000
@@ -5833,6 +6119,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--stakes-cache" then
       stakesCache := true
+      i := i + 1
+    else if a == "--critical-path" then
+      criticalPath := true
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
@@ -5980,7 +6269,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
     dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers, checkCodes := checkCodes,
-    blake3 := blake3, storeHints := storeHints }
+    blake3 := blake3, storeHints := storeHints, criticalPath := criticalPath }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,

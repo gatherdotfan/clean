@@ -38,6 +38,10 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  may wait behind others in a worker's ring when no worker is empty; 2, those free to go go
                  longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3
                  (default 0: free ones go only to an empty worker, first in the block first)
+  --critical-path  with --workers: after each block, a `timing` line that follows the chain of what the
+                 last transaction kept waited on back to the block's start, and splits its time: the
+                 workers' own, main sending, taking answers in and keeping, answers not read yet, and
+                 transactions free to go not sent; with how long the longest chain and all the work took
   --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond
                  it, those called there least lately are forgotten, and read and verified again when next called.
                  Approximate: a program counts as its program data account's size; the memory it holds
