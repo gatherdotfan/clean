@@ -5927,8 +5927,6 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut askFirst : Vector UInt64 4096 := Vector.replicate 4096 0
   let mut fetch : Fetch := {}
   let mut looked : UInt64 := 0
-  -- (when the fetchers were last looked at for one that has ended)
-  let mut reaped : UInt64 := 0
   -- the slot whose state is saved, and when it was
   let mut savedSlot := slot
   -- (a save going on in slices, with --save-slices: `Saving`)
@@ -6243,19 +6241,17 @@ def run (opts : ReplayOptions) : IO Unit := do
       if now - looked >= 500 then
         looked := now
         tip := tipAfter tip (← RunBlock.httpGet nodeIp nodePort "/summary.json")
-      if askFetcher.size != 0 then
         -- a fetcher that has ended reports nothing more, and is written to only when it has room: without
-        -- this, the slots in its hand would hold its room for ever (once a second: one wait4 a fetcher)
-        if now - reaped >= 1000 then
-          reaped := now
-          for hk : k in [0:fetcherPid.size] do
-            if !asking.isGone k then
-              let why ← Parallel.ended fetcherPid[k]
-              if why != "" then
-                asking := asking.ended k
-                IO.println s!"fetch        fetcher {k} {why}: the others take its slots ({asking.left} of {fetcherPid.size} left)"
-          if asking.left == 0 then
-            fail s!"every one of the {fetcherPid.size} fetchers has ended: no missing block can be fetched"
+        -- this, the slots in its hand would hold its room for ever (twice a second: one wait4 a fetcher)
+        for hk : k in [0:fetcherPid.size] do
+          if !asking.isGone k then
+            let why ← Parallel.ended fetcherPid[k]
+            if why != "" then
+              asking := asking.ended k
+              IO.println s!"fetch        fetcher {k} {why}: the others take its slots ({asking.left} of {fetcherPid.size} left)"
+        if fetcherPid.size != 0 && asking.left == 0 then
+          fail s!"every one of the {fetcherPid.size} fetchers has ended: no missing block can be fetched"
+      if askFetcher.size != 0 then
         asking ← asking.collect fetchDone now
         let (asked, slots, firsts, counted) ← askFetchers asking askFetcher (wantedSlots waiting final.slot missing tip) missing now askSlot askFirst fetch
         asking := asked
