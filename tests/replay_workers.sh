@@ -47,6 +47,8 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --work
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --verified-record --signatures 0 > $W/w3v2.out 2>&1
 # (and with the programs sent to workers registered here only as versions: `--main-program-stubs`, `Bank.withProgramStubs`)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --main-program-stubs --signatures 0 > $W/w3p.out 2>&1
+# (and with the programs' machine code shared by the processes: `--shared-code`, `Sbpf.Program.translatedAs`)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --shared-code --signatures 0 > $W/w3s.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -79,6 +81,8 @@ check "and those with --verified-record, twice" [ "$(hashes $W/w3v.out)" = "$(ha
 check "its record begins as one: $(head -c 16 $W/store/replay/verified.bin | od -An -c | tr -s ' ')" \
   [ "$(head -c 8 $W/store/replay/verified.bin)" = "LSVERIF1" ]
 check "and those with --main-program-stubs" [ "$(hashes $W/w3p.out)" = "$(hashes $W/w0.out)" ]
+check "and those with --shared-code" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
+check "which did not say it could not share" sh -c "! grep -q 'cannot share machine code' $W/w3s.out"
 check "with --timing, each block says its longest run of transactions waiting one on another" \
   [ "$(grep -cE '^timing: slot [0-9]+: dispatch 15: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)

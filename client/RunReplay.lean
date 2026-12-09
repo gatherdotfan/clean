@@ -87,6 +87,8 @@ def usage : String :=
   "  --verified-record  with --workers: the versions of programs that passed the verifier are written down\n" ++
   "                 (STATE/replay/verified.bin, kept from run to run), and a worker sent one of them registers it\n" ++
   "                 without verifying it again. Default: each worker verifies each program it reads\n" ++
+  "  --shared-code  with --workers: the programs' machine code is shared by this process and the workers: what\n" ++
+  "                 one translates the others run. Default: each translates each program it runs itself\n" ++
   "  --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go\n" ++
   "                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go\n" ++
   "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one\n" ++
@@ -6338,6 +6340,9 @@ structure ReplayOptions where
   passOverThird : Bool := false
   /-- `--verified-record`: the workers' record of the programs that passed the verifier (`Verified`) -/
   verifiedRecord : Bool := false
+  /-- `--shared-code`: the programs' machine code shared by this process and the workers (`Fast.codeShare`,
+  `Sbpf.Program.translatedAs`) -/
+  sharedCode : Bool := false
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -6387,6 +6392,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut storeHints := false
   let mut stakesCache := false
   let mut verifiedRecord := false
+  let mut sharedCode := false
   let mut criticalPath := false
   let mut conflicts := false
   let mut mainStubs := false
@@ -6435,6 +6441,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--verified-record" then
       verifiedRecord := true
+      i := i + 1
+    else if a == "--shared-code" then
+      sharedCode := true
       i := i + 1
     else if a == "--critical-path" then
       criticalPath := true
@@ -6620,7 +6629,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
     keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird,
-    verifiedRecord := verifiedRecord }
+    verifiedRecord := verifiedRecord, sharedCode := sharedCode }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6735,6 +6744,10 @@ def run (opts : ReplayOptions) : IO Unit := do
     else pure false
   if workerCount != 0 && opts.verifiedRecord && !recording then
     IO.eprintln s!"leansol replay: cannot write {recordFile}: the workers verify every program they read"
+  -- (with --shared-code, the memory for machine code made now, so that the workers forked below share it, and
+  -- with it the programs' code: `Sbpf.Program.translatedAs`)
+  if workerCount != 0 && opts.sharedCode && Fast.codeShare Jit.sharedEntries == 0 then
+    IO.eprintln "leansol replay: cannot share machine code here: each process translates the programs it runs"
   if workerCount != 0 then
     -- (every answer ring wakes the one waiter the executor sleeps on)
     let waiter ← Ipc.Waiter.create

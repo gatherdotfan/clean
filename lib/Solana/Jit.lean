@@ -431,6 +431,17 @@ def traceMost : Nat := 512
 /-- Where the way in, and the table, begin in a program's stretch. -/
 def entryAt : Nat := 16
 def tableAt : Nat := 4096
+/-- A word just before the table: not 0 if the stretch is shared by processes (`Sbpf.Program.translatedAs`).
+Such a stretch is only ever added to (`Sbpf.Program.extendShared`): no jump in it is pointed elsewhere, and
+it is never given back (`empty`). -/
+def sharedAt : Nat := tableAt - 8
+/-- How many programs' code processes can share (`Fast.codeShare`), and how many bytes of machine code the
+shared stretches may take before a program's is no longer shared (each process then makes its own). -/
+def sharedEntries : UInt64 := 65536
+def sharedMost : UInt64 := 0x100000000
+/-- How many times a process looks at a shared program's entry that another is making before it makes code
+of its own (`Sbpf.Program.translatedAs`): about a millisecond, many times what making it takes. -/
+def sharedLooks : Nat := 200000
 /-- Where translated runs begin, for a program of `count` instructions. -/
 def pendingAt (count : Nat) : Nat := (tableAt.toUInt64 + 4 * (count.toUInt64 + 1)).toNat
 def startOf (count : Nat) : Nat := ((tableAt.toUInt64 + 8 * (count.toUInt64 + 1) + 63) / 64 * 64).toNat
@@ -1075,7 +1086,7 @@ def held (base : UInt64) (count : Nat) : UInt64 :=
 /-- Gives back the memory of a program's translated runs and table, leaving the way in: the program is
 translated again as it runs. True if that was done. -/
 def empty (base : UInt64) (count : Nat) : Bool :=
-  Fast.codeDiscard (base + tableAt.toUInt64) (sizeOf count - tableAt) != 0
+  Fast.codeRead (base + sharedAt.toUInt64) == 0 && Fast.codeDiscard (base + tableAt.toUInt64) (sizeOf count - tableAt) != 0
     && Fast.codeWrite base (Fast.push64 (Fast.push64 ByteArray.empty (startOf count).toUInt64) (coldOf count).toUInt64) != 0
 
 /-- Says in `cpu` that of region `r` the `size` bytes from its first mapped offset can be read, and written

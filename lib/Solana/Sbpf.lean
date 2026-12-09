@@ -440,7 +440,7 @@ partial def runProgram (m : Machine) (st0 : State) (loaded : Program) (programId
           if hq : pc < count then
             have hqc : pc < code.size ∧ pc < p.syscalls.size ∧ pc < p.calls.size := by omega
             if Jit.classOf (code[pc]'hqc.1) pc count (p.syscalls[pc]'hqc.2.1) (p.calls[pc]'hqc.2.2) p.version.toUInt64 < 2 then
-              if pc != translatedAt && p.extend pc then
+              if pc != translatedAt && p.extendAny pc then
                 translatedAt := pc
                 continue
               -- (no room, or refused: the rest of this run is the interpreter's)

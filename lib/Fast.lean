@@ -176,6 +176,18 @@ def codeWrite (_at : UInt64) (bytes : ByteArray) : UInt64 := if bytes.size == 0 
 /-- The eight bytes at `at_`, inside what `codeReserve` set aside. -/
 def codeRead (at_ : UInt64) : UInt64 := if at_ == 0 then 0 else 0
 
+/-- `lock cmpxchg` on the eight bytes at `at_` (a multiple of 8, inside what `codeReserve` set aside): if they
+are `expected` they become `new`. Returns what they were (not `expected` if it could not). -/
+def codeSwap (at_ expected new : UInt64) : UInt64 := if at_ == 0 then expected ^^^ 1 else (expected ^^^ 1) ||| (new &&& 0)
+
+/-- Makes the memory for machine code now, with a directory of `entries` programs' code in it, so that the
+processes forked from here on share it (`Sbpf.Program.translatedAs`): the directory's address, or 0 if this
+machine will not run code made here. -/
+def codeShare (entries : UInt64) : UInt64 := if entries == 0 then 0 else 0
+
+/-- The directory `codeShare` made, or 0 if there is none (`_for` only keeps the call where it is made). -/
+def codeShared (_for : UInt64) : UInt64 := if _for == 0 then 0 else 0
+
 /-- Gives back the memory behind `size` bytes at `_at` (a whole number of pages, inside what `codeReserve`
 set aside), which then read as zeros again. Returns `_at`, or 0 if it could not. -/
 def codeDiscard (_at : UInt64) (size : Nat) : UInt64 := if size == 0 then 0 else 0

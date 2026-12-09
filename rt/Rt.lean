@@ -681,12 +681,18 @@ def codeReserve (size : UInt64) : IO UInt64 := do
     Mem.store64 write fd
     Mem.store64 (write + 8) 4096
   let write ← Mem.load64 (codeArena + 8)
-  let used ← Mem.load64 (write + 8)
   let len := (size + 4095) &&& errorFloor
-  if size == 0 || used + len > codeArenaSize then
-    return 0
-  Mem.store64 (write + 8) (used + len)
-  return run + used
+  -- (taken with `lock cmpxchg`: processes forked after the file was made share it, and with it what is handed
+  -- out, `Fast.codeShare`)
+  let mut used ← Mem.load64 (write + 8)
+  for _ in [0:1000000] do
+    if size == 0 || used + len > codeArenaSize then
+      return 0
+    let was ← Mem.cas64 (write + 8) used (used + len)
+    if was == used then
+      return run + used
+    used := was
+  return 0
 
 /-- `Fast.codeWrite`: copies an array's bytes to `at_`, through the writable mapping; `at_`, or 0 if `at_`
 is not machine code's. -/
@@ -700,6 +706,42 @@ def codeWrite (at_ code : UInt64) : IO UInt64 := do
 
 /-- `Fast.codeRead`: the eight bytes at `at_`. -/
 def codeRead (at_ : UInt64) : IO UInt64 := Mem.load64 at_
+
+/-- `Fast.codeSwap`: `lock cmpxchg` on the eight bytes at `at_` (a multiple of 8, inside what `codeReserve` set
+aside), through the writable mapping: if they are `expected` they become `new`. What they were, or not
+`expected` if `at_` is not machine code's. -/
+def codeSwap (at_ expected new : UInt64) : IO UInt64 := do
+  let run ← Mem.load64 codeArena
+  if run == 0 || at_ < run + 4096 || at_ + 8 > run + codeArenaSize || at_ &&& 7 != 0 then
+    return expected ^^^ 1
+  Mem.cas64 (at_ - run + (← Mem.load64 (codeArena + 8))) expected new
+
+/-- `Fast.codeShare`: makes the memory file for machine code now, if it is not made yet, with a directory of
+`entries` programs' code in it (64 bytes each) for processes forked from here on to share: its address
+(written in the file's first page, after the descriptor and what is handed out), or 0 if there can be none. -/
+def codeShare (entries : UInt64) : IO UInt64 := do
+  let _ ← codeReserve 0
+  let run ← Mem.load64 codeArena
+  if run == 0 || entries == 0 then
+    return 0
+  let write ← Mem.load64 (codeArena + 8)
+  let had ← Mem.load64 (write + 16)
+  if had != 0 then
+    return had
+  let at_ ← codeReserve (64 * entries)
+  if at_ == 0 then
+    return 0
+  Mem.store64 (write + 24) entries
+  Mem.store64 (write + 16) at_
+  return at_
+
+/-- `Fast.codeShared`: the directory `codeShare` made (its address, then (8 bytes on, through `codeRead`) how
+many entries it has), or 0 if there is none here. `_for` only keeps the call where it is made. -/
+def codeShared (_for : UInt64) : IO UInt64 := do
+  let run ← Mem.load64 codeArena
+  if run == 0 then
+    return 0
+  Mem.load64 ((← Mem.load64 (codeArena + 8)) + 16)
 
 /-- `Fast.codeDiscard`: the memory behind pages of machine code goes back to the system (a hole punched
 in the file), and they read as zeros again; the addresses stay set aside. -/

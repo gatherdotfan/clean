@@ -1054,14 +1054,19 @@ def curveBytes (written : UInt64) (p : Ed25519.Point) : ByteArray :=
 
 def settled : Nat := 0xFFFFFFFF
 
+/-- Whether `translated` can give `p` machine code: on a processor that has what the translation uses, for the
+versions whose instructions it knows (0, 2 and 3), never under the official Lean toolchain. -/
+def Program.translatable (p : Program) : Bool :=
+  !(!Fast.compiled || !Fast.anyShift || p.error != "" || !p.tidy || (p.version != 0 && p.version != 2 && p.version != 3)
+      || p.count == 0 || p.count > 0x1000000 || (p.version != 2 && !(Jit.frameSafe p.code)))
+
 /-- Gives a program a stretch of addresses for its machine code (`Solana.Jit`), with the way in written
 and nothing translated yet: its parts are translated as they first run. Only on a processor that has what
 the translation uses, for the versions whose instructions it knows (0, 2 and 3), and never under the
 official Lean toolchain, where `Fast.codeReserve` declines. The program is otherwise unchanged, and
 means the same either way. -/
 def Program.translated (p : Program) : Program :=
-  if !Fast.compiled || !Fast.anyShift || p.error != "" || !p.tidy || (p.version != 0 && p.version != 2 && p.version != 3)
-      || p.count == 0 || p.count > 0x1000000 || (p.version != 2 && !(Jit.frameSafe p.code)) then
+  if !p.translatable then
     { p with uses := settled }
   else
     let base := Fast.codeReserve (Jit.sizeOf p.count)
@@ -1103,6 +1108,166 @@ def Program.extend (p : Program) (pc : Nat) : Bool := Id.run do
     let at_ := waiting[2 * w + 1]'(by omega)
     ok := ok && Fast.codeWrite (base + pending + 4 * target) (Fast.push32 ByteArray.empty at_) != 0
   return ok
+
+/-- A step of the hashes `shareKeys` makes. -/
+@[inline] def shareMix (h w : UInt64) : UInt64 :=
+  let x := (h ^^^ w) * 0x9E3779B97F4A7C15
+  x ^^^ (x >>> 29)
+
+/-- The two words by which processes find `p`'s shared machine code (`translatedAs`): of its version (`id`, the
+address it is registered at, with `since` and `holderSize`: one version has one code, as the loader will not
+change a program in the slot it was deployed in), never 0; and of what is translated (its file's size, where
+its code is and how much, its entry, version and constants' region, and 64 words spread over its file). -/
+def Program.shareKeys (p : Program) (id : ByteArray) : UInt64 × UInt64 := Id.run do
+  let mut h : UInt64 := 0x51A3ED
+  for i in [0:id.size / 8] do
+    h := shareMix h (Wire.u64 id (8 * i))
+  h := shareMix (shareMix (shareMix h id.size.toUInt64) p.since) p.holderSize.toUInt64
+  let mut c : UInt64 := 0xC0DE
+  for v in #[p.elf.size.toUInt64, p.textOff.toUInt64, p.count.toUInt64, p.entry.toUInt64, p.version.toUInt64, p.roRegion, p.textAddr] do
+    c := shareMix c v
+  let n := (p.elf.size / 8).toUInt64
+  if n != 0 then
+    for k in [0:64] do
+      c := shareMix c (Wire.u64 p.elf (8 * (k.toUInt64 * n / 64)).toNat)
+  return (if h == 0 then 1 else h, c)
+
+/-- `translated`, sharing the machine code with the processes forked after `Fast.codeShare` made a directory
+for it (`replay --shared-code`), if it did: the first of them to need a version's code (`shareKeys`) makes
+its stretch, marked shared (`Jit.sharedAt`), and notes it in the directory; the others find it there, and
+add to it as its parts first run in each (`extendShared`). A program whose entry is being made by another,
+or was left half made (by one that stopped), or that finds the directory full or the shared code at
+`Jit.sharedMost`, has a stretch of its own, as without a directory. The directory's first entry counts the
+bytes of shared code made; each other is a version's: its two keys, then its stretch (0 until made). -/
+def Program.translatedAs (p : Program) (id : ByteArray) : Program := Id.run do
+  let dir := Fast.codeShared p.count.toUInt64
+  if dir == 0 || !p.translatable then
+    return p.translated
+  let (h1, h2) := p.shareKeys id
+  -- (made before an entry is taken, so that one is half made for as short a time as can be)
+  let head := Jit.withSpares (Jit.entry p.count p.roRegion).1
+  if head.size > Jit.sharedAt then
+    return p.translated
+  let mut i := h1 % (Jit.sharedEntries - 1) + 1
+  for _ in [0:64] do
+    let e := dir + 64 * i
+    let w := Fast.codeRead e
+    if w == h1 then
+      -- (one being made is waited for, a while: its maker has only to write the code's start; past that,
+      -- it is taken to have stopped)
+      let mut w2 := Fast.codeRead (e + 8)
+      let mut base := Fast.codeRead (e + 16)
+      let mut looks : Nat := 0
+      while (w2 == 0 || (w2 == h2 && base == 0)) && looks < Jit.sharedLooks do
+        w2 := Fast.codeRead (e + 8)
+        base := Fast.codeRead (e + 16)
+        looks := looks + 1
+      if w2 == h2 then
+        if base == 0 then
+          return p.translated
+        return { p with native := base + Jit.entryAt.toUInt64, starts := Jit.starts p.code p.syscalls p.calls p.count p.version.toUInt64 }
+      if w2 == 0 then
+        return p.translated
+      i := i % (Jit.sharedEntries - 1) + 1
+    else if w == 0 then
+      if Fast.codeRead dir >= Jit.sharedMost then
+        return p.translated
+      -- (taken by another meanwhile: looked at again)
+      if Fast.codeSwap e 0 h1 == 0 then
+        let base := Fast.codeReserve (Jit.sizeOf p.count)
+        if base == 0 || Fast.codeWrite base head == 0
+            || Fast.codeWrite (base + Jit.sharedAt.toUInt64) (Fast.push64 ByteArray.empty 1) == 0 then
+          return { p with uses := settled }
+        if Fast.codeSwap (e + 8) 0 h2 != 0 || Fast.codeSwap (e + 16) 0 base != 0 then
+          return { p with uses := settled }
+        return { p with native := base + Jit.entryAt.toUInt64, starts := Jit.starts p.code p.syscalls p.calls p.count p.version.toUInt64 }
+    else
+      i := i % (Jit.sharedEntries - 1) + 1
+  return p.translated
+
+/-- `extend` for a stretch processes share (`translatedAs`), which any of them may be running and adding to
+at once: nothing in it is ever changed, only added to. The run's place, and its rarely run code's, are taken
+from what is handed out (`Fast.codeSwap` on the stretch's first two words: when another took them first, the
+run is traced again where they now end); then it is written there, where no code has run; and only then is
+its place noted in the table (`Fast.codeSwap`), which is what makes it found: by the dispatch, and by runs
+traced after. If another process noted the run first, this one's copy is left unused. A jump waiting for a
+run is never pointed at it: its stub goes through the table each time, and finds it there. True if the run
+is in the table (this process's or another's), false if it does not fit. -/
+def Program.extendShared (p : Program) (pc : Nat) : Bool := Id.run do
+  let base := p.native - Jit.entryAt.toUInt64
+  let slot := base + Jit.tableAt.toUInt64 + 4 * pc.toUInt64
+  let word := slot &&& 0xFFFFFFFFFFFFFFF8
+  let shift := (slot &&& 4) * 8
+  if (Fast.codeRead word >>> shift) &&& 0xFFFFFFFF != 0 then
+    return true
+  let (_, dispatch, leave) := Jit.entry p.count p.roRegion
+  let hotEnd := (Jit.coldOf p.count).toUInt64
+  let coldEnd := (Jit.sizeOf p.count).toUInt64
+  let mut fill := Fast.codeRead base
+  let mut coldFill := Fast.codeRead (base + 8)
+  -- 0: the run's place not taken yet; 1: taken, its rarely run code's not; 2: both
+  let mut stage : Nat := 0
+  let mut hotSize : Nat := 0
+  let mut run := ByteArray.empty
+  let mut cold := ByteArray.empty
+  for _ in [0:64] do
+    if stage < 2 then
+      let (r, c, _) := Jit.trace p.code p.syscalls p.calls p.starts p.count pc p.version.toUInt64 p.textAddr base
+        fill.toNat coldFill.toNat dispatch leave
+      if stage == 0 then
+        let next := (fill + r.size.toUInt64 + 15) / 16 * 16
+        if next > hotEnd then
+          return false
+        let was := Fast.codeSwap base fill next
+        if was == fill then
+          stage := 1
+          hotSize := r.size
+        else
+          fill := was
+      if stage == 1 then
+        let coldNext := coldFill + c.size.toUInt64
+        if r.size != hotSize || coldNext > coldEnd then
+          return false
+        let was := Fast.codeSwap (base + 8) coldFill coldNext
+        if was == coldFill then
+          stage := 2
+          run := r
+          cold := c
+        else
+          coldFill := was
+  if stage != 2 || Fast.codeWrite (base + fill) run == 0 || Fast.codeWrite (base + coldFill) cold == 0 then
+    return false
+  -- found from here on: its place in the table (four bytes of an aligned eight, the other four perhaps another run's)
+  let at_ := fill - Jit.tableAt.toUInt64
+  for _ in [0:64] do
+    let old := Fast.codeRead word
+    if (old >>> shift) &&& 0xFFFFFFFF != 0 then
+      return true
+    if Fast.codeSwap word old (old ||| (at_ <<< shift)) == old then
+      -- (the bytes of shared code made, for `Jit.sharedMost`)
+      let dir := Fast.codeShared base
+      let mut total := if dir == 0 then 0 else Fast.codeRead dir
+      let mut added := dir == 0
+      for _ in [0:64] do
+        if !added then
+          let was := Fast.codeSwap dir total (total + run.size.toUInt64 + cold.size.toUInt64)
+          if was == total then
+            added := true
+          else
+            total := was
+      return added || total != 0xFFFFFFFFFFFFFFFF
+  return false
+
+/-- `extend`, or `extendShared` for a stretch processes share. -/
+def Program.extendAny (p : Program) (pc : Nat) : Bool :=
+  if Fast.codeRead (p.native - Jit.entryAt.toUInt64 + Jit.sharedAt.toUInt64) != 0 then p.extendShared pc else p.extend pc
+
+/-- `used`, for the program registered at `id`: the first time, its stretch for machine code is the one
+processes share, if they do (`translatedAs`). -/
+def Program.usedAs (p : Program) (id : ByteArray) : Program :=
+  if p.uses == settled then p
+  else if p.native == 0 then p.translatedAs id
+  else { p with uses := if p.uses < 0xFFFFFFF0 then p.uses + 1 else p.uses }
 
 /-- Notes that a program has run once more; the first time, gives it its stretch for machine code. -/
 def Program.used (p : Program) : Program :=
