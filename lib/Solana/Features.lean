@@ -87,9 +87,11 @@ def bit (i : Nat) : UInt64 := (1 : UInt64) <<< i.toUInt64
 def has (set : UInt64) (i : Nat) : Bool := (set >>> i.toUInt64) &&& 1 == 1
 
 /-- Rules this client does not have yet. Should the chain turn one of them on, the executor stops and says
-which, rather than go on to a bank hash that differs. (The ones no key exists for cannot be turned on.) -/
+which, rather than go on to a bank hash that differs. (The ones no key exists for cannot be turned on.)
+Rent going back up to 6,960 is among them: then Agave tops up every sysvar it rewrites to the new minimum,
+and books that to the supply (`Bank::adjust_sysvar_balance_for_rent`), which this client does not do. -/
 def missing : UInt64 :=
-  bit revenueSharing
+  bit revenueSharing ||| bit rent6960
     ||| bit 26 ||| bit 30 ||| bit 16
 
 def program : ByteArray := Base58.decode "Feature111111111111111111111111111111111111"

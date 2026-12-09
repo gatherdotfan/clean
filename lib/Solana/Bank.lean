@@ -904,7 +904,9 @@ def Bank.processGiven (bank : Bank) (tx : Tx.Transaction) (verify : Bool) (preco
   -- From here on the fee is paid, whatever happens. First, what the transaction loads must fit in what it
   -- allowed itself: 8248 bytes for every address table, then for every account that exists 64 bytes and
   -- its data; a program whose code is kept in a second account is charged for that one too (once, and
-  -- not if the transaction names it itself).
+  -- not if the transaction names it itself): 64 bytes and its data, at least the 45 bytes of its header,
+  -- even if the program was closed and the account is gone (Agave's `loaderv3_programdata_size_floor`,
+  -- on on mainnet).
   let mut loadError := ""
   let mut loaded : UInt64 := 8248 * msg.lookups.size.toUInt64
   let mut holders : Array ByteArray := Array.emptyWithCapacity 4
@@ -930,8 +932,7 @@ def Bank.processGiven (bank : Bank) (tx : Tx.Transaction) (verify : Bool) (preco
               let known := bank.machine.find key
               if h : known < bank.machine.programs.size then
                 size := bank.machine.programs[known].holderSize
-            if size != 0 then
-              loaded := loaded + 64 + size.toUInt64
+            loaded := loaded + 64 + (max size 45).toUInt64
       if loaded > loadedLimit then
         loadError := "MaxLoadedAccountsDataSizeExceeded"
   -- and every program named must exist

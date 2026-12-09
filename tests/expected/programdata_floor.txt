@@ -1,0 +1,5 @@
+no program: success, 0 bytes more than with none
+a closed program: success, 209 bytes more than with none
+a closed program and its missing data account: success, 100 bytes more than with none
+a live program: success, 309 bytes more than with none
+a live program and its data account: success, 309 bytes more than with none

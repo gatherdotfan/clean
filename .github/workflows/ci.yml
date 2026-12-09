@@ -99,6 +99,8 @@ jobs:
         run: tests/replay_save_order.sh
       - name: a hard fork the manifest registers changes the bank hash and the LastRestartSlot sysvar from its slot on, as Agave's do
         run: tests/replay_hard_fork.sh
+      - name: replay keeps the supply equal to what the accounts hold, the nanosecond clock account included
+        run: tests/replay_supply.sh
       - name: incremental snapshots apply to a store, or put it back, both ways
         run: tests/snapshot_incremental.sh && tests/snapshot_incremental.sh --one-process
       - name: an update that cannot start its processes leaves the store as it was
