@@ -67,6 +67,9 @@ def usage : String :=
   "                 its leader, execute and check it, and say so; nothing is sent or kept. Without --live:\n" ++
   "                 make every Nth block again from its own transactions as this node would lead it, and say\n" ++
   "                 whether all went in and left the accounts as the block did\n" ++
+  "  --pass-over-third  with --identity, for a local cluster only: as leader, pass over the third slot of each\n" ++
+  "                 window, and make the fourth at once on the second (a test of fast leader handover: a next\n" ++
+  "                 leader that starts on the fourth must then switch to the second, with an UpdateParent marker)\n" ++
   "  --transactions FILE  with --live: take the transactions the node's TPU passes on in the ring kept in FILE\n" ++
   "                 (the node's --transactions), and put those that may go in the blocks this node leads\n" ++
   "  --until SLOT   with --live: save the state and stop once this slot is reached\n" ++
@@ -968,7 +971,8 @@ def savedBlock (blocksDir : String) (slot : UInt64) : IO Waiting := do
     shreds := shreds.push (file.extract (104 + Shred.dataPayload * k) (104 + Shred.dataPayload * (k + 1)))
   let block := Block.contents shreds
   let first := Shred.parse (file.extract 104 (104 + Shred.dataPayload))
-  let parent := slot - first.parentOffset
+  -- (with fast leader handover's `UpdateParent` marker, the parent it names: in the block's id too)
+  let parent := Block.parentOf shreds block
   return ⟨slot, parent, Block.id shreds parent block.parentId, first.version, Alpenglow.parse block.certificates, false, block, false⟩
 
 /-- Position in `waiting` of the block for `slot`, or `Sbpf.notFound`. -/
@@ -5068,6 +5072,13 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
       manifest := { manifest with regimes := ← slotRegimes o.genesis world manifest }
       let next := SlotTime.at_ manifest.regimes (slot + manifest.slotsPerEpoch)
       IO.println s!"slot {slot}: turned on {timeWrites.size} slot-time feature(s): from slot {next.from_}, slots last {next.ns / 1000000} ms"
+  -- Fast leader handover (`Solana.Block`): a block with an `UpdateParent` marker is what follows the marker,
+  -- built on the parent it names (here `c`: `savedBlock`), and is valid only with the feature on, as of this
+  -- block (one turned on in its epoch's first block counts there); without it Agave finds it dead
+  -- (`SpuriousUpdateParent`)
+  if block.update != 0 && !Features.handover machine.features then
+    return ⟨c, "it has an UpdateParent marker, and fast leader handover is not on (SpuriousUpdateParent)", 0, 0,
+      Array.emptyWithCapacity 0, noStream, pool, us, Ahead.none⟩
   -- (what an account must hold is asked of the machine below: it needs the chain's rent from the start)
   let rent ← world.get Sbpf.rentSysvar
   machine := { machine with sysvars := { machine.sysvars with rent := rent.data } }
@@ -6031,7 +6042,7 @@ def lead (world : World) (c : Chain) (o0 : Options) (stream0 : Stream) (chained 
     low := parentNs + 1, high := parentNs + 2 * SlotTime.span c.manifest.regimes (c.slot + 1) stream0.slot }
   let s1 ← s0.cut (Block.header c.slot c.id) 0 false
   let block : Block.Contents := ⟨"", offered, Sha256.hash c.latest, ByteArray.empty, (if at_ != 0 then max s0.low (min at_ s0.high) else 0),
-    certs, c.id⟩
+    certs, c.id, 0, 0⟩
   let w0 : Waiting := ⟨stream0.slot, c.slot, ByteArray.empty, stream0.version, Alpenglow.parse certs, true, block, true⟩
   let r ← step world c w0 o false (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0) s1 (Array.emptyWithCapacity 0) Ahead.none none true
   -- then the footer, with the bank hash, and the tick that ends the slot
@@ -6201,6 +6212,8 @@ structure ReplayOptions where
   giveBack : UInt64
   /-- `--stakes-cache`: the stake and vote accounts the epoch's turn reads kept in memory (`StakesCache`) -/
   stakesCache : Bool := false
+  /-- `--pass-over-third`: as leader, the third slot of each window is passed over, the fourth made at once -/
+  passOverThird : Bool := false
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -6218,6 +6231,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   -- later blocks read of it (the slot hashes) is right and their transactions can still be compared (offline
   -- only: a run with --live must never build on a block whose bank hash differs)
   let mut follow := false
+  let mut passOverThird := false
   -- say where each block's time went
   let mut timing := false
   let mut interpret := false
@@ -6262,6 +6276,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--follow" then
       follow := true
+      i := i + 1
+    else if a == "--pass-over-third" then
+      passOverThird := true
       i := i + 1
     else if a == "--timing" then
       timing := true
@@ -6457,7 +6474,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
-    keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache }
+    keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6493,6 +6510,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut workerCount := opts.workerCount
   let identityFile := opts.identityFile
   let shadow := opts.shadow
+  -- (`--pass-over-third`: whether the block to make next is the fourth of a window whose third is passed over)
+  let mut passing := false
   let transactions := opts.transactions
   let genesisFile := opts.genesisFile
   let cacheMost := opts.cacheMost
@@ -7037,7 +7056,9 @@ def run (opts : ReplayOptions) : IO Unit := do
         else { start with
           live := true, sock := shredSock, nodes := nodes, me := me, book := book,
           next := addressOf book (LeaderSchedule.leaderAt leaders (target + 4)), intake := (if ready then intake else noStream.intake),
-          deadline := leadWindow + SlotTime.span final.manifest.regimes (target - target % 4) target / 1000000 - 56 }
+          deadline := if passing then started + 100
+            else leadWindow + SlotTime.span final.manifest.regimes (target - target % 4) target / 1000000 - 56 }
+      passing := false
       -- (the footer rewards those who voted eight slots before, as the vote service finds them by the end of
       -- the slot; in shadow, waited for 100 ms at most)
       signers := signersFor final.manifest signers (target - 8)
@@ -7078,7 +7099,9 @@ def run (opts : ReplayOptions) : IO Unit := do
           pool := p
           poolAt := pa
         if (target + 1) % 4 != 0 then
-          leadNext := target + 1
+          -- (with --pass-over-third, after the second slot of a window, the fourth: made at once, on the second)
+          passing := opts.passOverThird && target % 4 == 1
+          leadNext := if passing then target + 2 else target + 1
           leadChain := r.chain
           leadRoot := if hd : 0 < data.size then Block.rootOf data[data.size - 1] else ByteArray.empty
           leadAt := 0
