@@ -6,6 +6,7 @@ Buf map_out;
 const char *opt_map;
 bool opt_regalloc;
 int opt_ra_lo, opt_ra_hi = 1 << 30;
+bool opt_ra_dump;
 
 static const char *include_dirs[32];
 static int ninclude;
@@ -86,6 +87,7 @@ static int real_main(int argc, char **argv) {
     else if (intern(a) == intern("--kernel") && i + 1 < argc && nopt_kernel < 16) opt_kernel[nopt_kernel++] = argv[++i];
     else if (intern(a) == intern("--whole")) opt_whole = true;
     else if (intern(a) == intern("--regalloc")) opt_regalloc = true;
+    else if (intern(a) == intern("--regalloc-dump")) opt_regalloc = opt_ra_dump = true;
     else if (intern(a) == intern("--regalloc-only") && i + 1 < argc) {
       const char *r = argv[++i];
       opt_regalloc = true;

@@ -38,7 +38,7 @@ for name in $names; do
   # (what differs from run to run on stderr: process ids, in scratch directories' names and in messages, and
   # how many times a reader got round while writers ran)
   for side in old new; do
-    sed -e 's|-[0-9][0-9][0-9]*/|-PID/|g' -e 's/pid [0-9][0-9]*/pid PID/g' -e 's/reads [0-9][0-9]*,/reads N,/g' \
+    sed -e 's|-[0-9][0-9][0-9]*\([/:]\)|-PID\1|g' -e 's/pid [0-9][0-9]*/pid PID/g' -e 's/reads [0-9][0-9]*,/reads N,/g' \
       $D/$side/$name.stderr > $D/$side/$name.stderr.n
   done
   if cmp -s $D/old/$name.out $D/new/$name.out && cmp -s $D/old/$name.stderr.n $D/new/$name.stderr.n &&

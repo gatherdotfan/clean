@@ -49,6 +49,13 @@ int rt_label(const char *name);
 u64 global_addr(Global *g);
 bool emits_check(Expr *e);
 
+u64 str_addr(int id);
+u64 tag_addr(int tag);
+int drop_label(Type *t);
+u64 free_list(u32 size); // the head of the allocator's free list for blocks of this size
+#define SMALL_MOST 1024u // the largest request with a free list of its own
+void emit_blob(int which);
+
 // ra.c: whether it compiles this function, and its code for it (the same calling convention as gen.c's)
 bool ra_supports(Func *f);
 void ra_gen_func(Func *f);

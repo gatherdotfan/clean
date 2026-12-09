@@ -199,7 +199,7 @@ static void truncate(int reg, int bits) {
 }
 
 // ------------------------------------------------------------- data section
-static u64 str_addr(int id) {
+u64 str_addr(int id) {
   StrLit *s = &strlits[id];
   if (!s->addr) {
     while (data.len & 7) buf_u8(&data, 0);
@@ -215,7 +215,7 @@ static u64 str_addr(int id) {
 
 // Nullary constructors of boxed types are shared immortal objects: {rc, tag}.
 static u64 tag_obj[256];
-static u64 tag_addr(int tag) {
+u64 tag_addr(int tag) {
   if (tag >= 256) fatal("too many constructors");
   if (!tag_obj[tag]) {
     while (data.len & 7) buf_u8(&data, 0);
@@ -308,7 +308,7 @@ static void check_if(Expr *e, int cc, int kind) {
 static Type **drop_queue;
 static int ndrop, capdrop;
 
-static int drop_label(Type *t) {
+int drop_label(Type *t) {
   t = ty_strip(t);
   if (!t->drop_label) {
     t->drop_label = new_label();
@@ -710,9 +710,8 @@ static void release_temps(Expr **args, int n, bool *temps) {
 // first; for a size known here it is emitted in place (six instructions, not a call), and the call is left for
 // the rest: an empty list, a larger block, a size known only when the code runs.
 #define FREE_LISTS (BSS_BASE + 0x100) // `Rt.freeLists`
-#define SMALL_MOST 1024u              // the largest request with a 16-byte class
 
-static u64 free_list(u32 size) { return FREE_LISTS + (((u64)size + 15) >> 4 << 3); }
+u64 free_list(u32 size) { return FREE_LISTS + (((u64)size + 15) >> 4 << 3); }
 
 // rax <- a block of `size` bytes (a constant), as `Rt.alloc size` gives it. Clobbers rcx and rdx.
 static void alloc_const(u32 size) {
@@ -2093,6 +2092,16 @@ static void gen_intrin(Expr *e) {
     return;
   }
   fatal("internal: unknown intrinsic %d", which);
+}
+
+// The machine code of an intrinsic that runs on fixed registers (ra.c sets them up): IN_MOVE (rdi, rsi, rcx),
+// IN_ZERORUN and IN_PLAINRUN (rsi, rcx; the count in rax), IN_SHA256 (rdi, rsi, rcx).
+void emit_blob(int which) {
+  if (which == IN_MOVE) buf_put(&code, code_move, sizeof code_move);
+  else if (which == IN_ZERORUN) buf_put(&code, code_zerorun, sizeof code_zerorun);
+  else if (which == IN_PLAINRUN) buf_put(&code, code_plainrun, sizeof code_plainrun);
+  else if (which == IN_SHA256) gen_sha256();
+  else fatal("internal: emit_blob %d", which);
 }
 
 static void gen_op(Expr *e) {
