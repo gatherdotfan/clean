@@ -2149,8 +2149,9 @@ block is: the accounts held (those with a lattice hash counted in one of every 6
 the accounts they changed, the account cache (as it counts itself, and its bound), the log's index (its entries, and the
 memory of its table, and of the one before while it doubles), the stake accounts changed since the snapshot, the
 blocks waiting, the chains executed ahead, the layers of the last final block, and the status cache. Each about every
-minute (`memEvery`), with what working them out took. -/
-def memLines (world : World) (final : Chain) (waiting : Array Waiting) (tree : Array Chain) : IO Unit := do
+minute (`memEvery`), with what working them out took; and each worker's, as it last wrote it (`Parallel.memLine`, each
+half minute). -/
+def memLines (world : World) (final : Chain) (waiting : Array Waiting) (tree : Array Chain) (workerFiles : Array String) : IO Unit := do
   let started ← Sys.nowUs
   let alloc ← Alloc.line memWalk
   let held := world.held
@@ -2174,6 +2175,9 @@ def memLines (world : World) (final : Chain) (waiting : Array Waiting) (tree : A
   let took := (← Sys.nowUs) - started
   IO.println s!"mem          main: {alloc} · {took} us"
   IO.println s!"mem          held {Fmt.thousands held.accounts.size.toUInt64} accounts ({if sampled == 0 then 0 else 100 * hashed / sampled}% with a lattice hash, by 1 in 64), {held.bytes / 1048576} MB of data; below {world.below.size} blocks, {Fmt.thousands belowAccounts} accounts; cache {Fmt.thousands world.cache.count} accounts, {world.cache.bytes / 1048576} MB counted of {world.cache.most / 1048576}; log index {Fmt.thousands logEntries} entries in {logBytes / 1048576} MB; stake keys {Fmt.thousands (world.stakeKeys.size / 32).toUInt64}; waiting {waiting.size}, tree {tree.size}, layers {final.layers.size}; status cache {final.processed.size} blocks, {Fmt.thousands processed} words"
+  let lines ← Parallel.memLines workerFiles
+  for hi : i in [0:lines.size] do
+    IO.println s!"mem          worker {i}: {lines[i]'hi.upper}"
 
 /-- What becomes of the file of the block of `slot` once a save has passed it (`--keep-blocks`): moved into `keep` if
 that is not "" (where it stays for what keeps the run's blocks: a move, so that nothing is lost between the save and
@@ -5910,6 +5914,9 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut savedAt ← Sys.monoMs
   -- (the last `mem` lines, `memLines`: the first about a minute in)
   let mut memAt ← Sys.monoMs
+  let mut memFiles : Array String := Array.emptyWithCapacity workerCount
+  for wi in [0:workerCount] do
+    memFiles := memFiles.push s!"{stateDir}/replay/programs-{wi}.bin"
   let mut reported ← Sys.monoMs
   let mut reportedAt : UInt64 := 0
   let mut waiting : Array Waiting := Array.emptyWithCapacity 256
@@ -6437,7 +6444,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           IO.println (Phase.workersLine phases)
         if now - memAt >= memEvery then
           memAt := now
-          memLines world final waiting tree
+          memLines world final waiting tree memFiles
         fetch := {}
         reported := now
         reportedAt := n
@@ -6451,7 +6458,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           IO.println (Phase.workersLine phases)
         if now - memAt >= memEvery then
           memAt := now
-          memLines world final waiting tree
+          memLines world final waiting tree memFiles
         workerFaultsAt := wf
         since := Phase.at_ phases Phase.mark
         phases := Phase.restart phases
@@ -6524,7 +6531,7 @@ def run (opts : ReplayOptions) : IO Unit := do
           IO.println (Phase.workersLine phases)
         if now - memAt >= memEvery then
           memAt := now
-          memLines world final waiting tree
+          memLines world final waiting tree memFiles
         fetch := {}
         reported := now
         reportedAt := n
@@ -6556,7 +6563,7 @@ def run (opts : ReplayOptions) : IO Unit := do
       IO.println (fetch.line (Fetch.sample askSlot askFirst final.slot (← Sys.monoMs) askFetcher.size.toUInt64 asking.busy waiting).1)
     if workers.size != 0 then
       IO.println (Phase.workersLine phases)
-    memLines world final waiting tree
+    memLines world final waiting tree memFiles
   if live then
     let saved ← checkpoint world dir blocksDir opts.keepBlocks savedSlot final
     -- (and the accounts in use, for the next start: `warm`)

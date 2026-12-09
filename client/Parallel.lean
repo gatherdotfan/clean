@@ -2,6 +2,7 @@ import Ipc
 import Encoding.Json
 import Solana.Bank
 import Crypto.Blake3Native
+import Alloc
 
 /-!
 # Executing a block's transactions on several cores
@@ -1059,6 +1060,35 @@ def Usage.merge (u : Usage) (b : ByteArray) : Usage := Id.run do
     about := if h : found < about.size then about.set found (max about[found] (Wire.u64 b (o + 72))) h else about
   return ⟨keys, slots, calls, units, hot, cold, fill, about, txs + Wire.u64 b 0, ns + Wire.u64 b 8⟩
 
+/-- Where a worker's `mem` line goes, beside its usage file (`programs-N.bin`: `programs-N.mem`). -/
+def memFileOf (usageFile : String) : String :=
+  let b := usageFile.toUTF8
+  if b.size >= 4 && b.extract (b.size - 4) b.size == ".bin".toUTF8 then String.fromUTF8! (b.extract 0 (b.size - 4)) ++ ".mem"
+  else usageFile ++ ".mem"
+
+/-- A worker's `mem` line: what its allocator holds (`Alloc.line`), and the programs it has registered: how many, the
+bytes of their files and of the instructions read from them (`Sbpf.Program.elf`, `code`, `syscalls`, `calls`), and of
+the machine code they hold (`Jit.held`, memory of its own: not the allocator's). -/
+def memLine (m : Sbpf.Machine) : IO String := do
+  let started ← Sys.nowUs
+  let alloc ← Alloc.line 65536
+  let mut bytes : UInt64 := 0
+  let mut code : UInt64 := 0
+  for p in m.programs do
+    bytes := bytes + p.elf.size.toUInt64 + 8 * (p.code.size.toUInt64 + p.syscalls.size.toUInt64 + p.calls.size.toUInt64)
+    if p.native != 0 then
+      code := code + Jit.held (p.native - Jit.entryAt.toUInt64) p.count
+  return s!"{alloc}; programs {m.programs.size} registered, {bytes / 1048576} MB of files and instructions, {code / 1048576} MB of machine code · {(← Sys.nowUs) - started} us"
+
+/-- The workers' `mem` lines (`memLine`, in `memFileOf` each usage file), as they last wrote them ("-" for one that
+has not). -/
+def memLines (files : Array String) : IO (Array String) := do
+  let mut out : Array String := Array.emptyWithCapacity files.size
+  for f in files do
+    let b ← Sys.readFile (memFileOf f) 65536
+    out := out.push (if b.size == 0 then "-" else String.fromUTF8! b)
+  return out
+
 /-- The workers' files added up, as JSON: the `most` programs that took the most time, most first. -/
 def usageJson (files : Array String) (since now : UInt64) (most : Nat) : IO String := do
   let mut u := Usage.empty
@@ -1086,7 +1116,11 @@ def usageJson (files : Array String) (since now : UInt64) (most : Nat) : IO Stri
         s!"\"hot_us\": {valueAt u.hot best / 1000}, \"cold_us\": {valueAt u.cold best / 1000}, \"calls\": {valueAt u.calls best}, \"cu\": {units}, " ++
         s!"\"ns_per_cu\": {if units == 0 then 0 else bestNs / units}, \"compiled\": {about &&& 1 == 1}, \"sbpf\": {(about >>> 8) &&& 0xFF}, " ++
         s!"\"instructions\": {about >>> 16}, \"machine_code_bytes\": {valueAt u.fill best}}"
-  return out ++ "\n ]}\n"
+  -- (and each worker's memory, as its `mem` line last said: `memLine`)
+  let mut memory := ""
+  for line in ← memLines files do
+    memory := memory ++ s!"{if memory == "" then "" else ","}\n  {Json.quote line}"
+  return out ++ "\n ],\n \"memory\": [" ++ memory ++ "\n ]}\n"
 
 /-- How a worker waits for its next message by default: it looks `spinTries` times, as fast as it can, and
 then sleeps (a few milliseconds of a core after every message). -/
@@ -1232,6 +1266,7 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native 
           if done - written >= 30000000 then
             written := done
             let _ ← Sys.writeFileAtomic usageFile usage.bytes
+            let _ ← Sys.writeFileAtomic (memFileOf usageFile) (← memLine machine).toUTF8
           -- (each of its accounts is held for the block as it leaves it)
           for hk : k in [0:accounts.size] do
             let a := accounts[k]
