@@ -82,7 +82,9 @@ def usage : String :=
   "                 2,000,000 times, a few milliseconds, as fast as it can\n" ++
   "  --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go\n" ++
   "                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go\n" ++
-  "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3\n" ++
+  "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one\n" ++
+  "                 follows on a worker only behind those it waits for, not behind others it would wait for\n" ++
+  "                 for nothing\n" ++
   "                 (default 0: free ones go only to an empty worker, first in the block first)\n" ++
   "  --critical-path  with --workers: after each block, a `timing` line that follows the chain of what the\n" ++
   "                 last transaction kept waited on back to the block's start, and splits its time: the\n" ++
@@ -5175,9 +5177,13 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
         let mut cursor := 0
         repeat
           let mut hands : Array Nat := Array.emptyWithCapacity pool.size
+          -- (and with `--dispatch 8`, what each has in hand: `Parallel.behindOwn`)
+          let mut queues : Array (Array Nat) := Array.emptyWithCapacity pool.size
           for x in pool do
             hands := hands.push x.queue.size
-          let (wi, u, chained2, ready2) := Parallel.choose o.dispatch cursor txWorkers hands chained ready onWorker
+            if o.dispatch &&& Parallel.behindOwn != 0 then
+              queues := queues.push x.queue
+          let (wi, u, chained2, ready2) := Parallel.chooseBy o.dispatch cursor txWorkers hands chained ready onWorker queues deps
           chained := chained2
           ready := ready2
           if u == Parallel.idle then
@@ -6160,12 +6166,12 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       else if a == "--dispatch" then
         match RunProgram.number v with
         | some n =>
-          if n > 7 then
-            fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
+          if n > 15 then
+            fail s!"--dispatch takes 0 to 15 (a sum of 1, 2, 4 and 8), not {v}"
             return none
           dispatch := n.toNat
         | none =>
-          fail s!"--dispatch takes 0 to 7 (a sum of 1, 2 and 4), not {v}"
+          fail s!"--dispatch takes 0 to 15 (a sum of 1, 2, 4 and 8), not {v}"
           return none
       else if a == "--blake3" then
         if v == "native" then

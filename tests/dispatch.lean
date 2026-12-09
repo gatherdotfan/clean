@@ -18,7 +18,7 @@ answer at seeded random times, each policy against the transactions run one afte
 Each block is played as it is, and again with some of its transactions too large to send, some whose accounts are
 not as planned (no worker is then known to hold any account: `Parallel.noteHolders`), and some that need a
 program's code a worker lacks (it goes with the transaction; one sent ahead must need none). For each, each policy
-(0 to 7), 3 and 7 workers and three seeds: every transaction must be kept once, see the numbers it sees one after
+(0 to 15), 3 and 7 workers and three seeds: every transaction must be kept once, see the numbers it sees one after
 another, and the accounts must end the block as they do then. Under policy 0 the sends must also be, one for one,
 those of the loop `step` had before `Parallel.choose` (`oldRound`, kept here).
 
@@ -269,9 +269,14 @@ def newRound (p : Planned) (s0 : Sim) (workers policy : Nat) : Sim := Id.run do
   let mut cursor := 0
   for _ in [0:100000] do
     let mut hands : Array Nat := Array.emptyWithCapacity s.queues.size
+    let mut inHand : Array (Array Nat) := Array.emptyWithCapacity s.queues.size
     for q in s.queues do
       hands := hands.push q.size
-    let (wi, u, chained, ready) := Parallel.choose policy cursor workers hands s.chained s.ready s.onWorker
+      let mut mine : Array Nat := Array.emptyWithCapacity q.size
+      for e in q do
+        mine := mine.push e.1
+      inHand := inHand.push mine
+    let (wi, u, chained, ready) := Parallel.chooseBy policy cursor workers hands s.chained s.ready s.onWorker inHand p.deps
     s := { s with chained := chained, ready := ready }
     if u == Parallel.idle then
       break
@@ -470,7 +475,7 @@ def check (name : String) (uses : Array (Array (ByteArray × Bool))) (lookups : 
     for workers in #[3, 7] do
       for seed in #[1, 2, 3] do
         let before := play p workers 0 seed.toUInt64 true
-        for policy in [0:8] do
+        for policy in [0:16] do
           let s := play p workers policy seed.toUInt64 false
           runs := runs + 1
           let what := s!"{if odd == 1 then "with some too large, not as planned and needing code, " else ""}policy {policy}, {workers} workers, seed {seed}"

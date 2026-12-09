@@ -18,7 +18,7 @@ capture() {
 }
 {
   capture help --help
-  capture dispatch --dispatch 8
+  capture dispatch --dispatch 16
   capture spin --worker-spin-us invalid
   capture cache --program-cache invalid
   capture blake3 --blake3 invalid
