@@ -80,7 +80,7 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  STATE/replay, deleting no block files). For benchmarks and tests of saving
   --give-back MB  after each save, epoch turn and last block of an epoch's payout, give the system back the
                  memory of the allocator's free blocks of 8 KiB to 64 MiB past MB MiB in each class (`Alloc.giveBack`;
-                 default 8; off: never). Said in a `mem` line with --live or --timing
+                 8 is a good reserve; default off: never). Said in a `mem` line with --live or --timing
   --keep-blocks DIR  with --live: move the file of each block a save passes into DIR (made if it is not there; on
                  the file system of --blocks), rather than delete it: every block the run executed, kept
   --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted

@@ -125,7 +125,7 @@ def usage : String :=
   "                 STATE/replay, deleting no block files). For benchmarks and tests of saving\n" ++
   "  --give-back MB  after each save, epoch turn and last block of an epoch's payout, give the system back the\n" ++
   "                 memory of the allocator's free blocks of 8 KiB to 64 MiB past MB MiB in each class (`Alloc.giveBack`;\n" ++
-  "                 default 8; off: never). Said in a `mem` line with --live or --timing\n" ++
+  "                 8 is a good reserve; default off: never). Said in a `mem` line with --live or --timing\n" ++
   "  --keep-blocks DIR  with --live: move the file of each block a save passes into DIR (made if it is not there; on\n" ++
   "                 the file system of --blocks), rather than delete it: every block the run executed, kept\n" ++
   "  --genesis FILE the cluster's genesis (genesis.bin in an Agave ledger), for how long its slots lasted\n" ++
@@ -2250,11 +2250,8 @@ def memLines (world : World) (final : Chain) (waiting : Array Waiting) (tree : A
   for hi : i in [0:lines.size] do
     IO.println s!"mem          worker {i}: {lines[i]'hi.upper}"
 
-/-- `--give-back`'s default: each of the allocator's larger classes keeps 8 MiB of free blocks as they are when memory
-is given back (`Alloc.giveBack`), what the next requests of that class take. -/
-def giveBackDefault : UInt64 := 8 * 1048576
-
-/-- `--give-back off`: memory is never given back. -/
+/-- `--give-back off`, and the default: memory is never given back (`--give-back 8`, a reserve of 8 MiB in each of
+the allocator's larger classes, is the one measured). -/
 def giveBackOff : UInt64 := 0xFFFFFFFFFFFFFFFF
 
 /-- When `due`, and `reserve` is not `giveBackOff`: `Alloc.giveBack reserve`, said in a `mem` line if `say`. -/
@@ -5471,7 +5468,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut saveSlices : UInt64 := 0
   let mut saveEvery : UInt64 := 0
   let mut keepBlocks := ""
-  let mut giveBack := giveBackDefault
+  let mut giveBack := giveBackOff
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i

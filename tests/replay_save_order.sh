@@ -9,9 +9,10 @@
 # first time is held, and so written, in the order its transaction is sent or its answer kept: those of accounts
 # held already keep their place), are replayed three times, each saving after the 3rd and the 6th block
 # (`--save-every 3`, to STATE/replay): with no workers, with two, and with two saving in slices (`--save-slices`);
-# and twice more, as to the memory given back after each save (`--give-back`, `Alloc.giveBack`): with none given back
-# and no workers, and with every free block given back (no reserve) and two workers saving in slices, which must
-# say what it gave back in a `mem` line after its first save (with --timing). Of the five saves:
+# those three with no memory given back after a save (`--give-back`, `Alloc.giveBack`: off by default, and said so
+# with two workers); and twice more with memory given back: with a reserve of 8 MiB a class and no workers, and with
+# every free block given back (no reserve) and two workers saving in slices, which must say what it gave back in a
+# `mem` line after its first save (with --timing). Of the five saves:
 #  - bank.bin is the same, byte for byte: the slot, the log's length (the same records, whatever their order), the
 #    bank hash, the lattice hash, the supply and the rest;
 #  - the log holds the same records: for each save, the same addresses, each with the same bytes (the log is read
@@ -98,12 +99,12 @@ EOF
 }
 
 # ---- the three saves
-for mode in w0 w2 w2s w0off w2sg0; do
+for mode in w0 w2 w2s w0g8 w2sg0; do
   case $mode in
     w0) flags= ;;
-    w2) flags="--workers 2" ;;
+    w2) flags="--workers 2 --give-back off" ;;
     w2s) flags="--workers 2 --save-slices 50" ;;
-    w0off) flags="--give-back off" ;;
+    w0g8) flags="--give-back 8" ;;
     w2sg0) flags="--workers 2 --save-slices 50 --give-back 0 --timing" ;;
   esac
   rm -rf $W/store/replay
@@ -120,7 +121,7 @@ for mode in w0 w2 w2s w0off w2sg0; do
 done
 check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/w2.out)" = "$(hashes $W/w0.out)" ]
 check "and with workers saving in slices too" [ "$(hashes $W/w2s.out)" = "$(hashes $W/w0.out)" ]
-check "and with no memory given back, or all of it" [ "$(hashes $W/w0off.out)" = "$(hashes $W/w0.out)" -a "$(hashes $W/w2sg0.out)" = "$(hashes $W/w0.out)" ]
+check "and with memory given back past a reserve, or all of it" [ "$(hashes $W/w0g8.out)" = "$(hashes $W/w0.out)" -a "$(hashes $W/w2sg0.out)" = "$(hashes $W/w0.out)" ]
 check "with --timing, what was given back is said after the first save, done while blocks were executed ($(grep -c '^mem          gave back' $W/w2sg0.out); the last is done as the run ends, with nothing given back)" \
   [ "$(grep -c '^mem          gave back .* MB unmapped .* · [0-9]* us$' $W/w2sg0.out)" -ge 1 ]
 slot=$(python3 -c 'import struct, sys; print(struct.unpack_from("<Q", open(sys.argv[1], "rb").read(), 8)[0])' $W/w0/bank.bin)
@@ -128,7 +129,7 @@ log=$(python3 -c 'import struct, sys; print(struct.unpack_from("<Q", open(sys.ar
 saves=$(cut -d' ' -f1 $W/w0.records | uniq | wc -l)
 check "the save is of the last block executed, its log of two saves ($saves), $(wc -l < $W/w0.records) records, $log bytes" \
   [ -n "$slot" -a "$(grep -cE "^slot $slot: [0-9]+ transactions" $W/w0.out)" = 1 -a "$saves" = 2 ]
-for mode in w2 w2s w0off w2sg0; do
+for mode in w2 w2s w0g8 w2sg0; do
   check "$mode: bank.bin is the one saved without workers, byte for byte (the log's length among it)" cmp -s $W/$mode/bank.bin $W/w0/bank.bin
   check "$mode: the log holds the same records, for each save the same addresses with the same bytes" \
     [ -s $W/w0.records -a "$(cat $W/$mode.records)" = "$(cat $W/w0.records)" ]
@@ -146,7 +147,7 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --sign
 after=$(hashes $W/all.out | tail -n $((BLOCKS - SAVED)))
 check "a run through all $BLOCKS blocks executes them, none failing" \
   [ "$(grep -cE '^slot [0-9]+: [0-9]+ transactions \(0 failed\)' $W/all.out)" = $BLOCKS ]
-for mode in w0 w2 w2s w0off w2sg0; do
+for mode in w0 w2 w2s w0g8 w2sg0; do
   rm -rf $W/store/live $W/store/replay
   mkdir $W/store/live
   cp $W/$mode/* $W/store/live/
