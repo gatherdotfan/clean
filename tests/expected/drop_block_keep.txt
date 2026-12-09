@@ -1,0 +1,4 @@
+41, not kept yet: in the spool false, in the archive true
+42 linked into the archive: true
+42, kept as a link: in the spool false, in the archive true ('block 42')
+43, no archive to move it to: in the spool true

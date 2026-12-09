@@ -2195,7 +2195,10 @@ a copy), else deleted. One that cannot be moved (none there, or `keep` on anothe
 part not yet put together goes. -/
 def dropBlock (blocksDir keep : String) (slot : UInt64) : IO Unit := do
   if keep != "" then
-    let _ ← Sys.rename s!"{blocksDir}/{slot}.block" s!"{keep}/{slot}.block"
+    -- (moved there; where a hard link to it is there already, the rename leaves both names, as rename(2) does
+    -- for two names of one file, and the spool's is taken away. A block that could not be moved stays.)
+    if ← Sys.rename s!"{blocksDir}/{slot}.block" s!"{keep}/{slot}.block" then
+      Sys.unlink s!"{blocksDir}/{slot}.block"
   else
     Sys.unlink s!"{blocksDir}/{slot}.block"
   Sys.unlink s!"{blocksDir}/{slot}.part"
