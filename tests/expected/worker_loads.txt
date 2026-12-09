@@ -2,7 +2,7 @@ transaction 0 (block 1000, the counter): ran, 50 units; the answer is the execut
   programs loaded 1 (the largest the counter, 1301 bytes: its code as stored), machine code grew: false
   told to forget 0; holds: the counter
 transaction 1 (block 1000, the counter): ran, 50 units; the answer is the executor's own: true
-  programs loaded 0, machine code grew: true (most in the counter)
+  programs loaded 0, machine code grew: true (most in the counter; in all by as many bytes, one program having grown: true)
   told to forget 0; holds: the counter
 transaction 2 (block 1000, the counter): ran, 50 units; the answer is the executor's own: true
   programs loaded 0, machine code grew: false

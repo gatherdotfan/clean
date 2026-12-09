@@ -73,7 +73,7 @@ check "and sent behind others ($behind) or to an empty worker ($empty), some eac
   [ "$((behind + empty))" = "$onWorkers" -a "${behind:-0}" -gt 0 -a "${empty:-0}" -gt 0 ]
 # with workers, each block says where its "accounts read" went (`RunReplay.Reads.line`), after the line that gives it
 K='([1-9A-HJ-NP-Za-km-z]{32,44}|-)'
-READS="^timing: slot $N: accounts read: plan $F ms, sending $F ms \(accounts looked up $F ms; $N programs loaded here in $F ms, the slowest $F ms: $K, $N bytes\), waiting $F ms \(of it the footer worked out ahead $F ms, the next block $F ms\), read here $F ms; on the workers: $N programs loaded in $F ms \(the largest $K, $N bytes\), machine code grew in $N transactions taking $F ms \(most $K, $N bytes\), the longest transaction $F ms \(#$N\); every program forgotten $N times \(last by $K\), $N forgotten for the bound$"
+READS="^timing: slot $N: accounts read: plan $F ms, sending $F ms \(accounts looked up $F ms; $N programs loaded here in $F ms, the slowest $F ms: $K, $N bytes\), waiting $F ms \(of it the footer worked out ahead $F ms, the next block $F ms\), read here $F ms; on the workers: $N programs loaded in $F ms \(the largest $K, $N bytes\), machine code grew in $N transactions taking $F ms \(most $K, $N bytes; $N bytes in all, about $F ms translating them\), the longest transaction $F ms \(#$N\); every program forgotten $N times \(last by $K\), $N forgotten for the bound$"
 reads=$(grep -cE "$READS" $W/w3.out)
 check "every block executed with workers says where its accounts read went ($reads of $(grep -c '^slot' $W/w3.out))" \
   [ "$reads" -gt 0 -a "$reads" = "$(grep -c '^slot' $W/w3.out)" -a "$(grep -c ': accounts read: ' $W/w3.out)" = "$reads" ]

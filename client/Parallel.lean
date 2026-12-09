@@ -487,7 +487,8 @@ decided by them. -/
 /-- A worker's programs, for one transaction: how many it registered (read and verified, `withPrograms`) and in
 how many µs, the largest of them (its code's bytes and its address); and if the machine code of a program it
 ran grew (runs translated as they first ran, `Program.extend`), the µs of the transaction, and the program whose
-code grew most (by how many bytes, and its address). -/
+code grew most (by how many bytes, and its address); and by how many bytes all their machine code grew (`grewAll`:
+translating is a pure function the clock cannot be read inside, so what it made is counted, not its time). -/
 structure Loads where
   count : UInt64
   us : UInt64
@@ -496,8 +497,9 @@ structure Loads where
   coldUs : UInt64
   grew : UInt64
   grewKey : ByteArray
+  grewAll : UInt64
 
-def Loads.none : Loads := ⟨0, 0, 0, ByteArray.empty, 0, 0, ByteArray.empty⟩
+def Loads.none : Loads := ⟨0, 0, 0, ByteArray.empty, 0, 0, ByteArray.empty, 0⟩
 
 /-- `Sys.nowUs`, read once `n` is worked out: pure work is otherwise done where its result is first needed,
 which may be after the clock is read. -/
@@ -507,7 +509,7 @@ def clockAfter (n : Nat) : IO UInt64 := do
   Sys.nowUs
 
 /-- The bytes `Loads` takes in an answer (`withLoads`). -/
-def loadsBytes : Nat := 40 + 64
+def loadsBytes : Nat := 48 + 64
 
 /-- 32 bytes: `key`, or zeros. -/
 def key32 (key : ByteArray) : ByteArray := if key.size == 32 then key else Sbpf.zeros ByteArray.empty 32
@@ -515,7 +517,7 @@ def key32 (key : ByteArray) : ByteArray := if key.size == 32 then key else Sbpf.
 /-- An answer followed by `l` (then `withTimes`: `loadsOf` reads it before those). -/
 def withLoads (b : ByteArray) (l : Loads) : ByteArray :=
   let head := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 b l.count) l.us) l.bytes) l.coldUs ++ key32 l.key
-  Wire.putU64 head l.grew ++ key32 l.grewKey
+  Wire.putU64 (Wire.putU64 head l.grew ++ key32 l.grewKey) l.grewAll
 
 /-- What an answer (`withLoads`, then `withTimes`) says of the programs its worker loaded (`Loads.none` if it
 does not say). -/
@@ -523,7 +525,7 @@ def loadsOf (b : ByteArray) : Loads :=
   if b.size >= 41 + loadsBytes + 32 then
     let o := b.size - 32 - loadsBytes
     ⟨Wire.u64 b o, Wire.u64 b (o + 8), Wire.u64 b (o + 16), b.extract (o + 32) (o + 64), Wire.u64 b (o + 24),
-      Wire.u64 b (o + 64), b.extract (o + 72) (o + 104)⟩
+      Wire.u64 b (o + 64), b.extract (o + 72) (o + 104), Wire.u64 b (o + 104)⟩
   else Loads.none
 
 /-- What registering took (`us`) on a machine that had `from_` programs registered and now is `m`: the programs
@@ -559,7 +561,7 @@ def Loads.grown (l : Loads) (accounts : Array Sbpf.Account) (before after : Arra
     let b := if h : k < before.size then before[k] else 0
     let a := if h : k < after.size then after[k] else 0
     if a > b then
-      out := { out with coldUs := us }
+      out := { out with coldUs := us, grewAll := out.grewAll + (a - b) }
       if a - b > out.grew then
         out := { out with grew := a - b, grewKey := accounts[k].key }
   return out
