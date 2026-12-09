@@ -42,6 +42,8 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  without verifying it again. Default: each worker verifies each program it reads
   --shared-code  with --workers: the programs' machine code is shared by this process and the workers: what
                  one translates the others run. Default: each translates each program it runs itself
+  --shared-code-most N  with --shared-code: once N MB of shared machine code are made (default 4,096), the
+                 programs met since have code of their own in each process; those shared go on adding to theirs
   --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go
                  may wait behind others in a worker's ring when no worker is empty; 2, those free to go go
                  longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one

@@ -21,6 +21,7 @@ capture() {
   capture dispatch --dispatch 16
   capture spin --worker-spin-us invalid
   capture cache --program-cache invalid
+  capture sharedmost --shared-code-most 0
   capture blake3 --blake3 invalid
   capture giveback --give-back invalid
   capture unknown --unknown value
