@@ -36,6 +36,8 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --timi
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --worker-spin-us 0 --signatures 0 > $W/w3s.out 2>&1
 # (and with every way of picking what to send next turned on: `--dispatch 7`)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --dispatch 7 --timing --signatures 0 > $W/w3d.out 2>&1
+# (and with where each block's critical path went said: `--critical-path`, `RunReplay.CritPath`)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --critical-path --signatures 0 > $W/w3c.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -50,6 +52,7 @@ check "each worker's mem line is this run's, not an earlier process's: $(grep '^
 check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/w3.out)" = "$(hashes $W/w0.out)" ]
 check "and so are those with workers that sleep at once (--worker-spin-us 0)" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
 check "and those with --dispatch 7" [ "$(hashes $W/w3d.out)" = "$(hashes $W/w0.out)" ]
+check "and those with --critical-path" [ "$(hashes $W/w3c.out)" = "$(hashes $W/w0.out)" ]
 check "with --timing, each block says its longest run of transactions waiting one on another" \
   [ "$(grep -cE '^timing: slot [0-9]+: dispatch 7: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)
@@ -81,6 +84,14 @@ AHEAD="^timing: slot $N: footer worked out ahead (yes|no: $WHY) \($N of its $N a
 ahead=$(grep -cE "$AHEAD" $W/w3.out)
 check "every block says whether its footer was worked out ahead, and if not why ($ahead of $(grep -c ': footer worked out ahead ' $W/w3.out); $(grep -c 'worked out ahead no' $W/w3.out) not)" \
   [ "$ahead" -gt 0 -a "$ahead" = "$(grep -c ': footer worked out ahead ' $W/w3.out)" -a "$ahead" = "$(grep -c '^slot' $W/w3.out)" ]
+# with --critical-path, each block splits its critical path, the parts adding up to the whole (nothing left over)
+CRIT="^timing: slot $N: critical path: ($N) us over $N transactions \($N via main, $N sent ahead, $N on worker, of them $N it did not wait for, $N us\): worker ($N) \(of it registering programs $N, in transactions whose machine code grew $N\), after previous ($N), to start ($N), unread idle ($N), unread busy ($N), behind answers ($N), keep ($N), send ($N), chosen idle ($N), chosen busy ($N), other 0, over 0; longest chain by workers' time $N us, all $N us over 3 workers $N us; sent $N messages, $N bytes; waited $N us$"
+crit=$(grep -cE "$CRIT" $W/w3c.out)
+check "with --critical-path every block splits its critical path, the parts adding up ($crit of $(grep -c '^slot' $W/w3c.out))" \
+  [ "$crit" = $BLOCKS -a "$(grep -c ': critical path: ' $W/w3c.out)" = $BLOCKS ]
+span=$(grep -E "$CRIT" $W/w3c.out | tail -n 1 | sed -E "s/$CRIT/\1/")
+check "and a block's critical path takes time ($span us)" [ "${span:-0}" -gt 0 ]
+check "and without it, no such line" [ "$(grep -c ': critical path: ' $W/w3.out)" = 0 ]
 # without workers there is no such line
 check "no workers line without workers" [ "$(grep -c '^workers ' $W/w0.out)" = 0 ]
 # a value these options do not take is refused, before anything is read
