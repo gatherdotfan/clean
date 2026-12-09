@@ -4298,7 +4298,18 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     supply := supply + created
     owing := owingNow
     owingFrom := owingFromNow
-  let openingAll := (opening.push newHashes).push newClock
+  -- the last restart slot: the last hard fork at or below this slot, written when that changes, after the clock
+  -- (`Bank::update_last_restart_slot`; an account that is missing or does not parse is written too, with at least
+  -- the lamports its rent asks for, and the supply grows by what it gained). Never, on mainnet's blocks since its
+  -- last restart.
+  let oldRestart ← world.get Sbpf.lastRestartSlotSysvar
+  let restartSlot := Snapshot.lastRestart manifest.hardForks slot
+  let restartRead := oldRestart.lamports != 0 && oldRestart.data.size >= 8
+  let mut openingAll := (opening.push newHashes).push newClock
+  if !restartRead || Wire.u64 oldRestart.data 0 != restartSlot then
+    let lamports := max (if oldRestart.lamports != 0 then oldRestart.lamports else 1) (machine.rentMinimum 8)
+    supply := supply - oldRestart.lamports + lamports
+    openingAll := openingAll.push ⟨Sbpf.lastRestartSlotSysvar, Sbpf.sysvarOwner, lamports, u64 restartSlot, false⟩
   for h : i in [0:openingAll.size] do
     let a := openingAll[i]'h.upper
     -- (a stake account a payout found is as it found it still, unless one before it here changed it)
@@ -5035,7 +5046,8 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   if o.timing && parallel then
     IO.println (reads.line slot us)
   let inner := Sha256.hash (c.bankHash ++ u64 signatures ++ block.blockhash)
-  let bankHash := Sha256.hash (inner ++ LtHash.bytes sum)
+  -- (and the hard forks between the parent and this slot, if any: none on mainnet's blocks since its last restart)
+  let bankHash := Snapshot.withForks (Sha256.hash (inner ++ LtHash.bytes sum)) manifest.hardForks parent slot
   -- what the signature checkers found
   us ← Phase.lap us Phase.close
   let mut bad : UInt64 := 0

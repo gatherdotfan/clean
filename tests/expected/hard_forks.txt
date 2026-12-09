@@ -1,0 +1,10 @@
+no forks: 0
+parent 444, slot 445 (the fork at the parent is not crossed): 2
+parent 443, slot 445 (both crossed): 3
+parent 443, slot 444: 1
+parent 445, slot 446 (none above the parent): 0
+parent 440, slot 443 (none up to the slot): 0
+no fork crossed, the hash as it was: true
+two crossed, hashed again with 2: true
+last restart at 443: 0, at 444: 444, at 445: 445, at 900: 445
+last restart with no forks: 0

@@ -44,16 +44,8 @@ namespace SnapshotCheck
 /-- The bank hash of the manifest's bank, from its parts (`Bank::hash_internal_state`). -/
 def bankHash (m : Snapshot.Manifest) : ByteArray := Id.run do
   let inner := Sha256.hash (m.parentHash ++ Wire.putU64 (ByteArray.emptyWithCapacity 8) m.signatureCount ++ m.blockhash)
-  let mut h := Sha256.hash (inner ++ m.ltHash)
-  -- (`HardForks::get_hash_data`: the forks at a slot after the parent's, up to this one)
-  let mut forks : UInt64 := 0
-  for i in [0:m.hardForks.size / 16] do
-    let at_ := Wire.u64 m.hardForks (16 * i)
-    if m.parentSlot < at_ && m.slot >= at_ then
-      forks := forks + Wire.u64 m.hardForks (16 * i + 8)
-  if forks > 0 then
-    h := Sha256.hash (h ++ Wire.putU64 (ByteArray.emptyWithCapacity 8) forks)
-  return h
+  -- (`HardForks::get_hash_data`: the forks at a slot after the parent's, up to this one; replay does the same)
+  return Snapshot.withForks (Sha256.hash (inner ++ m.ltHash)) m.hardForks m.parentSlot m.slot
 
 /-- What is wrong with the manifest's bank hash ("" if nothing): it must be the one its parts give. -/
 def checkBankHash (m : Snapshot.Manifest) : String :=
