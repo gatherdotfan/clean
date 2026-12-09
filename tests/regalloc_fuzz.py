@@ -315,6 +315,7 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--keep", default="build/regalloc-fuzz")
     ap.add_argument("--timeout", type=int, default=600, help="seconds a program may run (with --run's waiting, if it waits)")
+    ap.add_argument("--flags", default="--regalloc", help="the new side's leanc flags")
     ap.add_argument("--pointers", action="store_true", help="heap values too: arrays, byte arrays, structures, options, strings")
     a = ap.parse_args()
     os.makedirs(a.keep, exist_ok=True)
@@ -327,7 +328,7 @@ def main():
         with open(base + ".lean", "w") as f:
             f.write(src)
         res = {}
-        for side, flags in (("old", []), ("new", ["--regalloc", "-v"])):
+        for side, flags in (("old", []), ("new", a.flags.split() + ["-v"])):
             c = run(pre + [a.leanc] + flags + ["-I", "rt", "-I", "lib", "-o", f"{base}.{side}", base + ".lean"])
             if c.returncode != 0:
                 res[side] = None
