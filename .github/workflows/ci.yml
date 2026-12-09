@@ -191,6 +191,10 @@ jobs:
           tests/checkpoint_durable.sh
       - name: a restart that cannot cut the log of changes back to what bank.bin counts refuses, rather than write after a killed save's bytes
         run: tests/reopen_cut.sh
+      - name: a run killed in a save, an epoch's turn or a block restarts to the bank hashes of one never stopped, or refuses
+        run: |
+          command -v strace > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace > /dev/null; }
+          tests/crash_points.py --quick
       - name: a loaded snapshot is on the disk before state.json says so, and one the disk refuses fails the load
         run: |
           command -v strace > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace > /dev/null; }

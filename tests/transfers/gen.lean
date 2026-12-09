@@ -5,13 +5,19 @@ import Sys
 
 /-! Blocks of transfers on top of a loaded store (see tests/replay_workers.sh, tests/replay_save_order.sh):
 
-    gen STORE OUT BLOCKS TRANSACTIONS [FRESH]
+    gen STORE OUT BLOCKS TRANSACTIONS [FRESH [RECENT [FOOTERS]]]
 
 writes OUT/SLOT.block for the BLOCKS slots after the store's, the first funding the accounts, each of the
-others with TRANSACTIONS transfers among them; with FRESH, every FRESHth of those instead makes a new account
-(1,000,000 lamports to an address no block names before). Nothing is signed. -/
+others with TRANSACTIONS transfers among them; with FRESH (0: none), every FRESHth of those instead makes a new
+account (1,000,000 lamports to an address no block names before). Nothing is signed. The transactions name the
+snapshot's blockhash, which a block more than 150 after it no longer takes: with RECENT 1, each names its block's
+parent's instead, for as many blocks as wanted (tests/crash_points.py). Each footer states a bank hash of zeros;
+with FOOTERS, a file of 32 bytes for each block in order, that bank hash instead (as `replay --live` checks it). -/
 
 def account (i : Nat) : ByteArray := Ed25519.publicKey (Sha256.hash s!"replay-workers {i}".toUTF8)
+
+/-- `account i`, from those worked out once. -/
+def keyAt (keys : Array ByteArray) (i : Nat) : ByteArray := if h : i < keys.size then keys[i] else account i
 
 def transfer (from_ to : ByteArray) (lamports : UInt64) (blockhash : ByteArray) : ByteArray :=
   let ix : Tx.Instruction := ⟨Sbpf.systemProgram, #[⟨from_, true, true⟩, ⟨to, false, true⟩],
@@ -37,6 +43,9 @@ def main : IO Unit := do
   let blocks := number (← Sys.arg 3)
   let count := number (← Sys.arg 4)
   let fresh := if (← Sys.argc) > 5 then number (← Sys.arg 5) else 0
+  let argc ← Sys.argc
+  let recent := if argc > 6 then number (← Sys.arg 6) == 1 else false
+  let footers ← if argc > 7 then Sys.readFile (← Sys.arg 7) 0x10000000 else pure ByteArray.empty
   let manifest := Snapshot.parse (← Sys.readFile s!"{store}/manifest.bin" 0x10000000)
   if manifest.error != "" || manifest.blockhash.size != 32 || manifest.leader.size != 32 then
     IO.println s!"{store}/manifest.bin: {manifest.error}"
@@ -50,12 +59,17 @@ def main : IO Unit := do
   let mut root := zeros
   let mut r : UInt64 := 7
   let mut sent : UInt64 := 0
+  -- (the 64 accounts' addresses, worked out once)
+  let mut keys : Array ByteArray := Array.emptyWithCapacity 64
+  for i in [0:64] do
+    keys := keys.push (account i)
   for b in [1:blocks + 1] do
     let slot := manifest.slot + b.toUInt64
+    let named := if recent then hash else manifest.blockhash
     let mut txs : Array ByteArray := Array.emptyWithCapacity count
     if b == 1 then
       for i in [0:64] do
-        txs := txs.push (transfer manifest.leader (account i) 100000000 manifest.blockhash)
+        txs := txs.push (transfer manifest.leader (keyAt keys i) 100000000 manifest.blockhash)
     else
       for _ in [0:count] do
         r := mix r
@@ -66,9 +80,9 @@ def main : IO Unit := do
         let to := if q == p then (p + 1) % 64 else q
         sent := sent + 1
         if fresh != 0 && sent.toNat % fresh == 0 then
-          txs := txs.push (transfer (account p) (account (64 + sent.toNat)) 1000000 manifest.blockhash)
+          txs := txs.push (transfer (keyAt keys p) (account (64 + sent.toNat)) 1000000 named)
         else
-          txs := txs.push (transfer (account p) (account to) sent manifest.blockhash)
+          txs := txs.push (transfer (keyAt keys p) (keyAt keys to) sent named)
     let mut groups : Array (Array ByteArray) := Array.emptyWithCapacity (txs.size / 64 + 1)
     for h : k in [0:txs.size] do
       if k % 64 == 0 then
@@ -76,7 +90,8 @@ def main : IO Unit := do
       if hg : 0 < groups.size then
         groups := groups.set (groups.size - 1) ((groups[groups.size - 1]'(by omega)).push txs[k]) (by omega)
     let (batch, last) := Block.entries hash groups
-    let footer := Block.footer zeros (1800000000000000000 + 400000000 * slot) "replay-workers".toUTF8 ((ByteArray.empty.push 0 |>.push 0).push 0)
+    let stated := if footers.size >= 32 * b then footers.extract (32 * (b - 1)) (32 * b) else zeros
+    let footer := Block.footer stated (1800000000000000000 + 400000000 * slot) "replay-workers".toUTF8 ((ByteArray.empty.push 0 |>.push 0).push 0)
     let (shreds, blockhash) := Block.make seed key slot parent 1 root last #[Block.header parent parentId, batch, footer]
     let mut data : Array ByteArray := Array.emptyWithCapacity shreds.size
     for s in shreds do
