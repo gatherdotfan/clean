@@ -258,6 +258,20 @@ def tidyWords (code : Array UInt64) : Bool := Id.run do
 def Program.failed (elf : ByteArray) (why : String) : Program :=
   ⟨elf, 0, 0, 0, 0, 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, why, 32768, 0, 0, 0, 1, 0, false, 0, Array.emptyWithCapacity 0, false, 0, ByteArray.empty, 0, 0⟩
 
+/-- What a program registered without its code being read (`Program.deferred`) says as its error. -/
+def deferredError : String := "deferred: not read yet"
+
+/-- A program registered only as far as which version it is (`since`, `holderSize`: what the executor tells
+its workers' code apart by, `Parallel.versionOf`), its code not read, parsed nor verified: the executor's, when
+its workers run the transactions (`Bank.withProgramStubs`). It is read before a transaction run here calls it
+(`Bank.readStubs`). -/
+def Program.deferred (since : UInt64) (holderSize : Nat) (packed : Bool) : Program :=
+  { Program.failed ByteArray.empty deferredError with since := since, holderSize := holderSize, packed := packed }
+
+/-- Whether `p` was registered only as a version (`Program.deferred`). A program with code is not: only one
+without is asked its error. -/
+def Program.isDeferred (p : Program) : Bool := p.code.size == 0 && p.error == deferredError
+
 -- ----------------------------------------------------------------- the verifier
 --
 -- Before a program is deployed, and whenever one is loaded from its account,

@@ -193,6 +193,45 @@ def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank
           out := { out with machine := out.machine.add key { program with since := Wire.u64 code 4 + 1, holderSize := code.size } }
   return out
 
+/-- `withPrograms` (`all` unset), each program registered only as its version (`Sbpf.Program.deferred`): its
+code is not parsed nor verified. For an executor whose workers run the transactions, and read and verify their
+programs themselves: what it needs of them is which version each is. Where its code is at hand, the version is
+the one `withPrograms` would give, unless the code fails to verify (then `withPrograms` gives it no slot to be
+called from; here, the slot after it was deployed: the workers' code is told apart all the same, and each
+worker refuses it as `withPrograms` would). -/
+def Bank.withProgramStubs (bank : Bank) (keys : Array ByteArray) : Bank := Id.run do
+  let mut out := bank
+  for key in keys do
+    let at_ := find out.accounts key
+    if h : at_ < out.accounts.size then
+      let account := out.accounts[at_]
+      if (account.owner == loaderV2 || account.owner == loaderV1) && account.executable && !(hasProgram out key) then
+        out := { out with machine := out.machine.add key (Sbpf.Program.deferred 0 0 (account.owner == loaderV1)) }
+      else if account.owner == Sbpf.loaderId && Sbpf.loaderKind account == 2 && !(hasProgram out key) then
+        let holder := find out.accounts (account.data.extract 4 36)
+        let code := if h : holder < out.accounts.size then out.accounts[holder].data else ByteArray.empty
+        let since := if code.size > 45 && Wire.u32 code 0 == 3 then Wire.u64 code 4 + 1 else 0xFFFFFFFFFFFFFFFF
+        out := { out with machine := out.machine.add key (Sbpf.Program.deferred since code.size false) }
+  return out
+
+/-- Whether the program registered under `id` was registered only as a version (`Sbpf.Program.deferred`). -/
+def isStub (bank : Bank) (id : ByteArray) : Bool :=
+  let at_ := bank.machine.find id
+  if h : at_ < bank.machine.programs.size then (bank.machine.programs[at_]'h).isDeferred else false
+
+/-- The programs among `keys` registered only as a version (`Sbpf.Program.deferred`) read now, as `withPrograms`
+reads them again (`all`: their code must be among the accounts, as `RunReplay.gather` with `all` gives them):
+before the executor runs a transaction itself on a machine holding such stubs (`--main-program-stubs`). Those
+registered in full are left alone. -/
+def Bank.readStubs (bank : Bank) (keys : Array ByteArray) : Bank := Id.run do
+  let mut deferred : Array ByteArray := Array.emptyWithCapacity 2
+  for key in keys do
+    if isStub bank key then
+      deferred := deferred.push key
+  if deferred.size == 0 then
+    return bank
+  return bank.withPrograms deferred true
+
 -- ------------------------------------------------------------------- sysvars
 
 /-- A sysvar account: one lamport, owned by the sysvar address, holding the

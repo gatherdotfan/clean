@@ -101,6 +101,9 @@ def usage : String :=
   "                 before changed (by a vote account, another, only the fee payer, only sysvars), how many more\n" ++
   "                 wait on those in the block, and how many of them are left, which could have started before the\n" ++
   "                 block before ended. Only counted (each transaction's uses worked out once more)\n" ++
+  "  --main-program-stubs  with --workers: the programs of the transactions sent to them are registered here only\n" ++
+  "                 as far as which version each is (the workers read and verify them themselves), and read\n" ++
+  "                 here when one is first to run here (default: read and verified here too)\n" ++
   "  --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond\n" ++
   "                 it, those called there least lately are forgotten, and read and verified again when next called.\n" ++
   "                 Approximate: a program counts as its program data account's size; the memory it holds\n" ++
@@ -3081,13 +3084,17 @@ structure Options where
   /-- a `conflicts` line after each block: how many of its transactions could have started before the block before
   it ended (`Conflicts`; `--conflicts`). Only counted: nothing is run differently -/
   conflicts : Bool := false
+  /-- with workers, the programs of the transactions sent to them registered here only as far as which version each
+  is, not read, parsed nor verified (`Bank.withProgramStubs`): read when one is first to run here
+  (`--main-program-stubs`) -/
+  mainStubs : Bool := false
 
 /-- Options with nothing asked for: nothing printed or traced, no stop file, an empty status cache, the legacy slot
 time, no workers' settings but the default program cache, the Lean code for BLAKE3. What the benchmarks in
 deploy/ec2/bench run blocks with (a field added to `Options` is added here, and they need not change). -/
 def Options.plain : Options :=
   ⟨false, false, false, false, Sbpf.notFound, 0, 0, false, false, false, "", StatusCache.empty, SlotTime.legacy, 0, Parallel.programCacheDefault,
-    0, false, 0, false, 0, false, false⟩
+    0, false, 0, false, 0, false, false, false⟩
 
 def addressOf (book : Array (ByteArray × UInt64)) (id : ByteArray) : UInt64 := Id.run do
   for x in book do
@@ -5216,6 +5223,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     else pure none
   -- (with workers: each is told of the block, and which transaction waits for which is planned now)
   let parallel := pool.size != 0 && !o.choose && !o.lines && o.trace == Sbpf.notFound
+  -- (with --main-program-stubs: the programs sent to workers registered here only as versions, `Bank.withProgramStubs`;
+  -- one is read when a transaction run here calls it, its code gathered with the transaction's: `Bank.readStubs`)
+  let stubbing := parallel && o.mainStubs
   if parallel then
     let message := Parallel.blockMessage machine
     for x in pool do
@@ -5442,7 +5452,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
             let gathered ← Sys.nowUs
             -- (the programs whose code was read are registered here too, which versions the code workers hold)
             let programsBefore := machine.ids.size
-            machine := ((⟨machine, accounts2, latest, c.lamportsPerSignature⟩ : Bank.Bank).withPrograms keys2 false).machine
+            -- (with --main-program-stubs, only as far as which version each is: `Bank.withProgramStubs`)
+            machine := if stubbing then ((⟨machine, accounts2, latest, c.lamportsPerSignature⟩ : Bank.Bank).withProgramStubs keys2).machine
+              else ((⟨machine, accounts2, latest, c.lamportsPerSignature⟩ : Bank.Bank).withPrograms keys2 false).machine
             let registered ← Parallel.clockAfter machine.ids.size
             reads := reads.loaded programsBefore machine (registered - gathered)
             reads := { reads with lookups := reads.lookups + (gathered - gathering) }
@@ -5597,7 +5609,7 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     let fromWorker := answered.size != 0
     let (fresh, keys, accounts, named, known) ← if fromWorker then
         pure ((Array.emptyWithCapacity 0 : Array Sbpf.Account), msg.keys, (Array.emptyWithCapacity 0 : Array Sbpf.Account), 0, knownIn c.recent msg.blockhash)
-      else gather world machine latest c.recent tx false
+      else gather world machine latest c.recent tx stubbing
     for a in fresh do
       world := world.keep a false
     if o.lines then
@@ -5605,7 +5617,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     us ← Phase.lap us Phase.load
     let traced := t == o.trace && (if o.traceSlot == 0 then firstBlock else slot == o.traceSlot)
     let capped := if traced then o.cap else 0
-    let bank : Bank.Bank := ⟨{ machine with cap := capped }, accounts, (if known then msg.blockhash else latest), c.lamportsPerSignature⟩
+    let bank0 : Bank.Bank := ⟨{ machine with cap := capped }, accounts, (if known then msg.blockhash else latest), c.lamportsPerSignature⟩
+    -- (with --main-program-stubs, a transaction run here has its programs that were registered only as versions read
+    -- first: `Bank.readStubs`, their code gathered with it)
+    let bank := if stubbing && !fromWorker then bank0.readStubs keys else bank0
     -- (as a leader: at most 64 accounts, not processed before, and room for its entry)
     let pair := if hp : t < pairs.size then pairs[t] else Leader.keys tx
     let key := pair.1
@@ -6374,6 +6389,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut verifiedRecord := false
   let mut criticalPath := false
   let mut conflicts := false
+  let mut mainStubs := false
   -- with --live: how many addresses of accounts in use a clean stop writes down, for the next start to read back
   -- into the cache before it follows (`warm`; 0: neither)
   let mut warmMost : UInt64 := 2000000
@@ -6425,6 +6441,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--conflicts" then
       conflicts := true
+      i := i + 1
+    else if a == "--main-program-stubs" then
+      mainStubs := true
       i := i + 1
     else if a == "--certs-aside" then
       certsAside := true
@@ -6592,7 +6611,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     stopFile := if live then s!"{blocksDir}/replay.json" else "",
     snapshot := StatusCache.empty, genesis := SlotTime.legacy,
     dispatch := dispatch, programCache := programCache, rewardWorkers := rewardWorkers, checkCodes := checkCodes,
-    blake3 := blake3, storeHints := storeHints, criticalPath := criticalPath, conflicts := conflicts }
+    blake3 := blake3, storeHints := storeHints, criticalPath := criticalPath, conflicts := conflicts, mainStubs := mainStubs }
   let replay : ReplayOptions := {
     block := block, stateDir := stateDir, blocksDir := blocksDir, count := count,
     resume := resume, until_ := until_, node := node, fetchers := fetchers, votes := votes,
