@@ -5624,8 +5624,21 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     keepBlocks := keepBlocks }
   return some replay
 
--- (the loop is long: official Lean's compiler needs more than the default heartbeats for it)
+/-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
+renames to STATE/replay/children once every process that stays is started: "main PID", then "PID ROLE" for each,
+as it is started (s0... the signature checkers, w0... the workers, hash the one hashing accounts aside, prover the
+one checking certificates, f0... the fetchers), for what samples or profiles them by role
+(deploy/ec2/step2-follow.sh). Nothing depends on it here: a file that cannot be written is left out. -/
+def noteChild (stateDir line : String) (first : Bool) : IO Unit := do
+  let fd ← Sys.openFile s!"{stateDir}/replay/children.tmp" (if first then 0x241 else 0x441)
+  if !(Sys.isErr fd) then
+    let _ ← Sys.writeFully fd s!"{line}\n".toUTF8
+    Sys.close fd
+
+-- (the loop is long: official Lean's compiler needs more than the default heartbeats for it, and more than the
+-- default depth of recursion for its last decisions)
 set_option maxHeartbeats 400000 in
+set_option maxRecDepth 1024 in
 /-- Open the state and execute the requested blocks with the parsed replay flags. -/
 def run (opts : ReplayOptions) : IO Unit := do
   let live := opts.block.live
@@ -5674,6 +5687,10 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- stop sent to the process group is this process's to act on; a second one, during the save, waits)
   if live then
     Sys.holdStopSignals
+  -- (with --live, each process started below that stays is written down as it is started: `noteChild`)
+  if live then
+    Sys.mkdir s!"{stateDir}/replay"
+    noteChild stateDir s!"main {← Sys.getpid}" true
   -- ---- the processes that check signatures, started before there is much to copy
   let mut askChecker : Array UInt64 := Array.emptyWithCapacity checkers
   let mut hearChecker : Array UInt64 := Array.emptyWithCapacity checkers
@@ -5697,6 +5714,8 @@ def run (opts : ReplayOptions) : IO Unit := do
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to check signatures"
+      if live then
+        noteChild stateDir s!"{pid} s{w}" false
       Sys.close requests
       Sys.close answers
       askChecker := askChecker.push ask
@@ -5729,6 +5748,8 @@ def run (opts : ReplayOptions) : IO Unit := do
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"
+      if live then
+        noteChild stateDir s!"{pid} {if wi == workerCount then "hash" else s!"w{wi}"}" false
       workerPids := workerPids.push pid
       workers := workers.push ⟨ask, hear, Array.emptyWithCapacity 64, Parallel.indexOf (Array.emptyWithCapacity 0), Array.emptyWithCapacity 64,
         Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
@@ -5739,6 +5760,8 @@ def run (opts : ReplayOptions) : IO Unit := do
     prover ← Prover.start 16777216
     if !prover.on then
       fail "cannot start a process to check certificates"
+    if live then
+      noteChild stateDir s!"{prover.pid} prover" false
   let mut signaturesChecked : UInt64 := 0
   -- (the certificates whose check decided: the process's answers taken, and those checked here)
   let mut certsByProcess : UInt64 := 0
@@ -5961,6 +5984,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to fetch blocks"
+      noteChild stateDir s!"{pid} f{k}" false
       Sys.close requests
       askFetcher := askFetcher.push ask
       fetcherPid := fetcherPid.push pid
@@ -5989,6 +6013,8 @@ def run (opts : ReplayOptions) : IO Unit := do
       fail s!"cannot make {stateDir}/replay (errno {Sys.errno d})"
     else
       Sys.close d
+  if live then
+    let _ ← Sys.rename s!"{stateDir}/replay/children.tmp" s!"{stateDir}/replay/children"
   if votes != 0 then
     -- (the vote service counts its deadlines in slots as long as these)
     let _ ← Sys.writeFileAtomic s!"{stateDir}/replay/slot-ms.bin" (u64 (SlotTime.nsAt manifest.regimes slot / 1000000))

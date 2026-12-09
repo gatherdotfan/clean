@@ -14,7 +14,7 @@ STUB
 # setsid: the node is a process that lives a few seconds; the executor only says how it was started.
 cat > "$tmp/bin/setsid" <<STUB
 #!/bin/sh
-if [ "\$2" = replay ]; then shift; echo "REPLAY \$*" >> "\$STUB_LOG"; exit 0; fi
+if [ "\$2" = replay ]; then shift; echo "REPLAY \$*" >> "\$STUB_LOG"; printf '<%s>' "\$@" >> "\$STUB_LOG.args"; echo >> "\$STUB_LOG.args"; exit 0; fi
 echo "NODE" >> "\$STUB_LOG"
 exec $real_sleep 5
 STUB
@@ -79,6 +79,22 @@ for flags in '--worker-spin-us 0 --blake3 native --store-hints' ''; do
   if [ -n "$flags" ]; then grep -F "executor with 7 workers, TIMING=1, $flags" "$DATA/step2/watch.log" >/dev/null; fi
 done
 
+# ---- D006: flags over several lines all reach the executor, each line's words checked; Q050: the archive's
+# directory, under a $DATA holding spaces, is one argument
+rm -rf "$DATA/step2"
+mkdir -p "$DATA/step2"
+: > "$STUB_LOG"; : > "$STUB_LOG.args"
+rc=0; ARCHIVE=1 FETCHERS=96 REPLAY_FLAGS='--store-hints
+--lattice-deltas' "$step2" run > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 2 ] || { echo "run returned $rc with flags over two lines"; cat "$tmp/out"; exit 1; }
+want="<replay><--state><$DATA/state><--blocks><$DATA/spool><--live><--node><127.0.0.1:9184><--workers><8><--fetchers><96><--timing><--keep-blocks><$DATA/step2/blocks><--store-hints><--lattice-deltas>"
+[ "$(cat "$STUB_LOG.args")" = "$want" ] || { echo "executor's arguments:"; cat "$STUB_LOG.args"; echo "wanted:"; echo "$want"; exit 1; }
+rm -rf "$DATA/step2"; mkdir -p "$DATA/step2"; : > "$STUB_LOG"
+if REPLAY_FLAGS='--store-hints
+--workers 3' "$step2" run > "$tmp/out" 2>&1; then echo "run accepted --workers on a second line"; exit 1; fi
+grep -F 'REPLAY_FLAGS may not give --workers' "$tmp/out" >/dev/null && [ ! -s "$STUB_LOG" ] || { cat "$tmp/out"; exit 1; }
+echo "ok    D006, Q050: every line's flags, checked; the archive directory one argument"
+
 # ---- what the script gives itself is refused, before anything starts; and so is what only a shell would make
 # sense of (the flags are split at whitespace, nothing more): quotes, a backslash, a $ or a backtick
 for bad in 'REPLAY_FLAGS=--workers 3' 'REPLAY_FLAGS=--blake3 native --state /elsewhere' 'SNAPSHOT_FLAGS=--accounts /elsewhere' \
@@ -118,27 +134,41 @@ done
 
 # ---- procs.log: each process's memory, its own, of files mapped, of shared memory (RssShmem) and its own shared
 # out (Pss_Anon), for the executor's main process, each worker and the workers together (on Linux only: /proc)
+# Q046: the roles are those the executor wrote down in STATE/replay/children (a signature checker first, as replay
+# starts them), not guessed from the order its children started in; a list of another executor's is not used
 if [ -r /proc/self/smaps_rollup ]; then
   $real_sleep 30 &
-  child=$!
-  RUN="$tmp/procs" CHILD=$child REAL_SLEEP=$real_sleep bash -c '
+  checker=$!
+  $real_sleep 30 &
+  worker=$!
+  RUN="$tmp/procs" STATE="$tmp/procs-state" KIDS="$checker $worker" REAL_SLEEP=$real_sleep bash -c '
     set -eu
-    eval "$(sed -n "/^proc_raw() {/,/^}/p; /^machine_raw() {/,/^}/p; /^machine_sample() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^proc_raw() {/,/^}/p; /^child_roles() {/,/^}/p; /^machine_raw() {/,/^}/p; /^machine_sample() {/,/^}/p" "$1")"
     DEVICES="" CLK_TCK=100 OWN_REPLAY=$$
     running() { kill -0 "$1" 2>/dev/null; }
-    run_workers() { echo 1; }
-    children_by_start() { echo "$CHILD"; }
-    role_of() { echo "w$1"; }
-    mkdir -p "$RUN"
-    machine_sample; "$REAL_SLEEP" 1.2; machine_sample' _ "$step2"
-  kill "$child" 2>/dev/null || true
+    pgrep() { printf "%s\n" $KIDS; }
+    children_by_start() { printf "%s\n" $KIDS; }
+    mkdir -p "$RUN" "$STATE/replay"
+    set -- $KIDS
+    printf "%s\n" "main $$" "$1 s0" "999999999 s1" "$2 w0" > "$STATE/replay/children"
+    machine_sample; "$REAL_SLEEP" 1.2; machine_sample
+    printf "%s\n" "main 1" "$1 w0" > "$STATE/replay/children"
+    child_roles $$ > "$RUN/stale"' _ "$step2"
+  kill "$checker" "$worker" 2>/dev/null || true
   procs="$tmp/procs/procs.log"
   [ "$(head -n 1 "$procs")" = "time role pid %cpu majflt/s %io_wait %runq_wait rss_own_MB rss_files_MB rss_shmem_MB pss_own_MB" ] \
     || { echo "procs.log header:"; head -n 1 "$procs"; exit 1; }
-  for role in main w0 'workers(1)'; do
+  for role in main s0 w0 'workers(1)' 'checkers(1)'; do
     awk -v r="$role" '$2 == r && NF == 11 && $10 ~ /^(-|[0-9]+)$/ && $11 ~ /^[0-9]+$/ {ok = 1} END {exit !ok}' "$procs" \
       || { echo "procs.log has no 11-column line for $role:"; cat "$procs"; exit 1; }
   done
+  awk -v c="$checker" -v w="$worker" '($2 == "s0" && $3 != c) || ($2 == "w0" && $3 != w) || $2 == "s1" {bad = 1} END {exit bad}' "$procs" \
+    || { echo "Q046: roles not as written down:"; cat "$procs"; exit 1; }
+  grep -F 'busiest w0' "$tmp/procs/machine.last" >/dev/null && grep -F '1 signature checkers' "$tmp/procs/machine.last" >/dev/null \
+    || { echo "Q046: machine.last:"; cat "$tmp/procs/machine.last"; exit 1; }
+  [ "$(cat "$tmp/procs/stale")" = "$(printf '%s\n' "$checker c0" "$worker c1")" ] \
+    || { echo "Q046: another executor's list was used:"; cat "$tmp/procs/stale"; exit 1; }
+  echo "ok    Q046: processes sampled by the roles the executor wrote down"
 else
   echo "(no /proc/self/smaps_rollup here: procs.log's memory columns not checked)"
 fi

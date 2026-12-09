@@ -78,7 +78,7 @@ the store (disk), computing, or waiting for the workers or for blocks. Three sou
    |---|---|---|
    | `disk.log` | per device of the data disk (the RAID and each NVMe in it): reads a second, kB read a second, `r_await_ms` (ms a read takes), writes the same, queue length, `%util` | `iostat -x`, from the same `/proc/diskstats` counters. On `md0` the time columns read 0 (the kernel does not time a RAID's requests); its members' are the real ones. |
    | `vm.log` | major page faults a second, kB paged in, swap in/out, CPU % user, system, iowait, idle, steal | `vmstat`. A major fault is a read from disk of the memory-mapped store; with readahead one fault can bring in many pages, so kB paged in is the volume and faults are the count of waits. |
-   | `procs.log` | the executor's main process (`main`), each worker (`w0`…, and `hash`, the one hashing accounts aside), each fetcher (`f0`…): % CPU, major faults a second, `%io_wait` (time waiting on disk, page-fault reads included), `%runq_wait` (time ready but without a CPU); then a line summing each group | `top` and `pidstat`, per process. The roles follow the order replay starts its processes in. `%io_wait` needs `kernel.task_delayacct = 1` (setup.sh sets it); the watcher says so when it is off. |
+   | `procs.log` | the executor's main process (`main`), each signature checker (`s0`…), each worker (`w0`…, and `hash`, the one hashing accounts aside), each fetcher (`f0`…): % CPU, major faults a second, `%io_wait` (time waiting on disk, page-fault reads included), `%runq_wait` (time ready but without a CPU); then a line summing each group | `top` and `pidstat`, per process. The roles are those replay writes down as it starts each process (`$STATE/replay/children`); an executor built before it did shows its children as `c0`… instead. `%io_wait` needs `kernel.task_delayacct = 1` (setup.sh sets it); the watcher says so when it is off. |
    | `machine.last` | the latest sample summed up in one line, also in `watch.log` and printed by `status` | |
 
 3. **`deploy/ec2/step2-follow.sh profile [SECONDS]`** (60 by default): `perf` records the executor's
@@ -144,9 +144,10 @@ about $4.50.
    `leansol replay --state /var/lib/leansol/state --blocks /var/lib/leansol/spool --resume --lines`
    and compare its lines with a public RPC's record of that block.
 2. The executor or the node exits on its own: the tail of its log says why.
-3. Egress passes `EGRESS_CAP_GB`.
-4. The disk passes `DISK_MAX_PCT` (90%).
-5. `MAX_HOURS` pass (12 by default).
+3. Egress passes `EGRESS_CAP_GB`, or cannot be read for 3 samples in a row. It is counted on the default
+   route's interface; if the route moves to another interface, counting goes on from that one's reading.
+4. The disk passes `DISK_MAX_PCT` (90%), or its use cannot be read (`df`) for 3 samples in a row.
+5. `MAX_HOURS` pass (12 by default), by the clock since boot, which a correction of the wall clock does not move.
 
 Stop it by hand too if any of these happens:
 
@@ -182,7 +183,8 @@ or not, once the slot is passed or the executor stops. `copy-state` refuses whil
 saves its state as it stops), and writes `$DATA/state-NAME.part` first, renamed when whole: on the i4i's ext4
 RAID there is no reflink, so 210 GB takes minutes. `upload` also refuses while anything runs, since what it
 sends leaves by the network interface and would count against `EGRESS_CAP_GB`; it sends `$DATA/step2` (logs,
-samples, profiles, the blocks kept), and each `$DATA/state-*` copy. Under `state-final/` it stores
+samples, profiles, the blocks kept), and each `$DATA/state-*` copy (`copy-state` refuses the name `final`, and
+`upload` refuses to start while a `$DATA/state-final` is there). Under `state-final/` it stores
 `live/` (the saved bank, stakes and rewards), `replay/` (including the program cache), and `state.json`.
 It needs the AWS CLI (`sudo snap install aws-cli --classic`)
 and an instance role allowed to put objects in the bucket. It reports the bytes successfully uploaded,

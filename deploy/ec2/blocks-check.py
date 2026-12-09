@@ -18,7 +18,8 @@ Elsewhere only the count can be compared: a window with fewer files kept than bl
 file kept for a slot of a fork that lost could stand in for a block missing, which the last line says.
 
 Prints each hole (the short windows next to one another, with the slots in them that have no file), then a line
-`blocks-check: ...`. Exits 1 if a block executed is missing, 2 if the log says nothing it can check.
+`blocks-check: ...`. Exits 1 if a block executed is missing, 2 if the log says nothing it can check (no count of
+blocks executed, and no block named: a state saved, or one executed with --timing).
 """
 import argparse
 import bisect
@@ -101,7 +102,9 @@ def windows(log):
     if prev_slot is not None and seg_saved > prev_slot:
         tails.append((prev_slot + 1, seg_saved))
     final = sorted(s for s, n in timed.items() if n > dropped[s])
-    return out, tails, saved | set(starts[1:]) | {b for _, b, _ in out}, final
+    # (a start from the first's slot again, after a run that saved nothing, is the snapshot's: no block executed)
+    restarts = {s for s in starts[1:] if s != starts[0]}
+    return out, tails, saved | restarts | {b for _, b, _ in out}, final
 
 
 def within(final, a, b):
@@ -120,10 +123,19 @@ def main():
 
     kept = kept_slots(args)
     ws, tails, musts, final = windows(args.log)
-    if not ws:
-        print('blocks-check: replay.log says no blocks executed: nothing to check')
-        return 2
-    executed = sum(w[2] for w in ws)
+    named_after = [s for a, b in tails for s in within(final, a, b)]
+    # (with no count said yet, a run that stopped early: the blocks it names, a state saved and those it timed after
+    # its start, are still each to be kept)
+    if ws:
+        executed = sum(w[2] for w in ws)
+        first, last = ws[0][0], ws[-1][1]
+    else:
+        named = sorted(set(named_after) | musts)
+        if not named:
+            print('blocks-check: replay.log says no blocks executed: nothing to check')
+            return 2
+        executed = len(named)
+        first, last = named[0], named[-1]
     # each window's blocks by slot, where the log names as many as it counts; else by count only
     by_slot = []
     counted = []
@@ -133,7 +145,6 @@ def main():
             by_slot.extend(t)
         else:
             counted.append((a, b, n))
-    named_after = [s for a, b in tails for s in within(final, a, b)]
     short = [(a, b, n, sum(1 for s in range(a, b + 1) if s in kept)) for a, b, n in counted]
     short = [w for w in short if w[3] < w[2]]
     # (short windows next to one another, or with only slots with no file between them, are one hole)
@@ -163,7 +174,6 @@ def main():
         print(f'hole: slots {a}-{b}: {n} blocks executed and not kept (no file for {said})')
     if len(holes) > args.most:
         print(f'... and {len(holes) - args.most} more holes')
-    first, last = ws[0][0], ws[-1][1]
     if missing:
         print(f'blocks-check: MISSING {missing} of the {executed} blocks executed in slots {first}-{last}, in {len(holes)} holes '
               f'({len(kept)} block files kept)')
@@ -178,6 +188,8 @@ def main():
     if unnamed:
         how.append('after the last count, up to a state saved, only that state\'s block (the log names none of the others: '
                    + ', '.join(f'slots {a}-{b}' for a, b in unnamed[:3]) + (' ...' if len(unnamed) > 3 else '') + ')')
+    if not ws:
+        how.append('no count said yet: only the blocks the log names')
     print(f'blocks-check: every one of the {executed} blocks executed in slots {first}-{last} is kept ({len(kept)} block files): '
           + '; '.join(how))
     return 0

@@ -213,8 +213,10 @@ jobs:
         run: tests/step2_flags.sh
       - name: step2 snapshot loads over a stopped load, tries the next source, keeps one incremental copy
         run: tests/step2_snapshot_retry.sh
-      - name: step2 run ignores an earlier run's mismatch, stops what it started on a signal, copies state anew
+      - name: step2 run ignores an earlier run's mismatch, stops what it started on a signal, copies state anew, keeps its limits
         run: tests/step2_run_safety.sh
+      - name: replay --live writes down each process it starts by role, for step2's samples and profiles
+        run: tests/replay_children.sh
       - name: saved profiles use the matching client binary to name self time
         run: tests/name_profile.sh
       - name: the checked-in compiler matches its source

@@ -1,0 +1,51 @@
+status cache 10 keys under 5 blockhashes, from the snapshot
+account cache 0 MB at most
+inflation    counted from slot 0
+state        slot 444, bank hash DedcPYRTwKQw6oZMizNEYAB1JiP413DP8GpVb1iyFCeo
+timing: slot 445: dispatch 0: the longest run of transactions that wait one on another is 64 of 64
+timing: slot 445: the longest transaction 29.5 ms (#0, program 11111111111111111111111111111111, signature 1111111111111111111111111111111111111111111111111111111111111111); the longest chain of transactions that wait one on another took 40.4 ms (64 transactions, the last #63); 136 ms from the new bank to the last transaction
+timing: slot 445: footer worked out ahead yes (0 of its 0 accounts sent to be hashed then), 42 hashed at the end
+timing: slot 445: new bank 5 ms, accounts read 113 ms, transactions run 8 ms, changes kept 9 ms, footer and closing 14 ms, lattice hash 53 ms
+timing: slot 445: accounts read: plan 13.0 ms, sending 16.5 ms (accounts looked up 2.8 ms; 0 programs loaded here in 0.0 ms, the slowest 0.0 ms: -, 0 bytes), waiting 77.2 ms (of it the footer worked out ahead 5.9 ms, the next block 17.0 ms), read here 1.6 ms; on the workers: 0 programs loaded in 0.0 ms (the largest -, 0 bytes), machine code grew in 0 transactions taking 0.0 ms (most -, 0 bytes), the longest transaction 29.5 ms (#0); every program forgotten 0 times (last by -), 0 forgotten for the bound
+timing: slot 445: accounts not held 84: from the cache 0, from the store 84 (a log 0, the snapshot 19, none 65) in 2760 us; the cache holds 0 accounts, 0 MB of 0
+slot 445: 64 transactions (0 failed), 64 signatures, 9,600 compute units, 70 accounts changed (0 vote accounts by the footer), fees 320000 · 204 ms
+  bank hash  8Mz5AuTHmXFrQHU3PAvb5iHD8AZM2FCQvobD5wgq6pGy
+  the block's 11111111111111111111111111111111  (differs)
+timing: slot 446: dispatch 0: the longest run of transactions that wait one on another is 11 of 64
+timing: slot 446: the longest transaction 35.9 ms (#4, program 11111111111111111111111111111111, signature 1111111111111111111111111111111111111111111111111111111111111111); the longest chain of transactions that wait one on another took 36.0 ms (2 transactions, the last #58); 50 ms from the new bank to the last transaction
+timing: slot 446: footer worked out ahead yes (0 of its 0 accounts sent to be hashed then), 20 hashed at the end
+timing: slot 446: new bank 0 ms, accounts read 47 ms, transactions run 1 ms, changes kept 1 ms, footer and closing 1 ms, lattice hash 33 ms
+timing: slot 446: accounts read: plan 2.3 ms, sending 4.2 ms (accounts looked up 1.5 ms; 0 programs loaded here in 0.0 ms, the slowest 0.0 ms: -, 0 bytes), waiting 38.2 ms (of it the footer worked out ahead 0.0 ms, the next block 7.0 ms), read here 1.4 ms; on the workers: 0 programs loaded in 0.0 ms (the largest -, 0 bytes), machine code grew in 0 transactions taking 0.0 ms (most -, 0 bytes), the longest transaction 35.9 ms (#4); every program forgotten 0 times (last by -), 0 forgotten for the bound
+timing: slot 446: accounts not held 9: from the cache 0, from the store 9 (a log 0, the snapshot 8, none 1) in 195 us; the cache holds 0 accounts, 0 MB of 0
+slot 446: 64 transactions (0 failed), 64 signatures, 9,600 compute units, 58 accounts changed (0 vote accounts by the footer), fees 320000 · 86 ms
+  bank hash  2wsp3kadPG6YbAxgTqMxAWBe7DCepW1tG6sCjoXgHXsQ
+  the block's 11111111111111111111111111111111  (differs)
+timing: slot 447: dispatch 0: the longest run of transactions that wait one on another is 11 of 64
+timing: slot 447: the longest transaction 3.0 ms (#43, program 11111111111111111111111111111111, signature 1111111111111111111111111111111111111111111111111111111111111111); the longest chain of transactions that wait one on another took 3.4 ms (9 transactions, the last #63); 12 ms from the new bank to the last transaction
+timing: slot 447: footer worked out ahead yes (0 of its 0 accounts sent to be hashed then), 37 hashed at the end
+timing: slot 447: new bank 0 ms, accounts read 8 ms, transactions run 0 ms, changes kept 0 ms, footer and closing 2 ms, lattice hash 37 ms
+timing: slot 447: accounts read: plan 1.0 ms, sending 2.1 ms (accounts looked up 0.9 ms; 0 programs loaded here in 0.0 ms, the slowest 0.0 ms: -, 0 bytes), waiting 4.2 ms (of it the footer worked out ahead 0.0 ms, the next block 3.6 ms), read here 1.0 ms; on the workers: 0 programs loaded in 0.0 ms (the largest -, 0 bytes), machine code grew in 0 transactions taking 0.0 ms (most -, 0 bytes), the longest transaction 3.0 ms (#43); every program forgotten 0 times (last by -), 0 forgotten for the bound
+timing: slot 447: accounts not held 9: from the cache 0, from the store 9 (a log 0, the snapshot 8, none 1) in 125 us; the cache holds 0 accounts, 0 MB of 0
+slot 447: 64 transactions (0 failed), 64 signatures, 9,600 compute units, 63 accounts changed (0 vote accounts by the footer), fees 320000 · 52 ms
+  bank hash  6Znbqbj2VF5gAMx1RqGyDi9kw7efpvMM9untgfDGcEEW
+  the block's 11111111111111111111111111111111  (differs)
+timing: slot 448: dispatch 0: the longest run of transactions that wait one on another is 8 of 64
+timing: slot 448: the longest transaction 0.1 ms (#8, program 11111111111111111111111111111111, signature 1111111111111111111111111111111111111111111111111111111111111111); the longest chain of transactions that wait one on another took 0.4 ms (8 transactions, the last #63); 15 ms from the new bank to the last transaction
+timing: slot 448: footer worked out ahead yes (0 of its 0 accounts sent to be hashed then), 31 hashed at the end
+timing: slot 448: new bank 0 ms, accounts read 8 ms, transactions run 0 ms, changes kept 1 ms, footer and closing 4 ms, lattice hash 63 ms
+timing: slot 448: accounts read: plan 1.0 ms, sending 2.9 ms (accounts looked up 1.4 ms; 0 programs loaded here in 0.0 ms, the slowest 0.0 ms: -, 0 bytes), waiting 3.0 ms (of it the footer worked out ahead 0.0 ms, the next block 0.0 ms), read here 1.3 ms; on the workers: 0 programs loaded in 0.0 ms (the largest -, 0 bytes), machine code grew in 0 transactions taking 0.0 ms (most -, 0 bytes), the longest transaction 0.1 ms (#8); every program forgotten 0 times (last by -), 0 forgotten for the bound
+timing: slot 448: accounts not held 9: from the cache 0, from the store 9 (a log 0, the snapshot 8, none 1) in 137 us; the cache holds 0 accounts, 0 MB of 0
+slot 448: 64 transactions (0 failed), 64 signatures, 9,600 compute units, 61 accounts changed (0 vote accounts by the footer), fees 320000 · 86 ms
+  bank hash  AHcMmjvwEYCHFY1ecrmvoif9Xfprkr9d5pRG7yS1ik2
+  the block's 11111111111111111111111111111111  (differs)
+phases       489 ms, 4 blocks final, 4 executed: cache 10 bank 6 plan 17 send 25 wait 122 load 5 run 0 take 11 keep 13 drain 11 footer 11 lattice 188 checks 0 close 19 blocks 38 certs 0 ask 0 settle 3 save 0 lead 0 sleep 0 loop 2 (ms; 0 transactions run here, 256 on the workers, who took 239 ms); major faults 3 cache 1 wait 1 close 1, the workers' 1
+workers      at 226 waits for an answer, on average: 3.2 empty, 1.0 ready, 24.1 blocked (by the time waited: 4.4, 0.3, 40.7); sent behind others 197, waited 599541 us (most 42462); sent to an empty worker 59, waited 59831 us (most 4105); by worker, answers: after answering us/most, next already there: count, answer to start us/most: w0 111: 6270/5436, 58: 6758/5872 w1 28: 5323/5042, 9: 5676/5450 w2 24: 5955/5624, 11: 6391/6065 w3 32: 5355/5084, 10: 5738/5519 w4 14: 5376/5213, 3: 30/15 w5 28: 2132/1822, 11: 2592/2319 w6 19: 5865/5592, 8: 6414/6144
+mem          main: mapped 50 MB: small classes 0 MB carved, 0 MB free (5508 blocks walked); larger classes 47 MB carved, 3 MB free; chunk end 2 MB; in use 44 MB; most held: 33554432 B 32 MB (0 free), 2097152 B 6 MB (0 free), 4194304 B 4 MB (0 free), 65536 B 1 MB (0 free), 262144 B 1 MB (0 free) · 1304 us
+mem          held 71 accounts (100% with a lattice hash, by 1 in 64), 0 MB of data; below 0 blocks, 0 accounts; cache 0 accounts, 0 MB counted of 0; log index 0 entries in 0 MB; stake keys 0; waiting 0, tree 0, layers 0; status cache 4 blocks, 512 words
+mem          worker 0: no sample yet
+mem          worker 1: no sample yet
+mem          worker 2: no sample yet
+mem          worker 3: no sample yet
+mem          worker 4: no sample yet
+mem          worker 5: no sample yet
+mem          worker 6: no sample yet

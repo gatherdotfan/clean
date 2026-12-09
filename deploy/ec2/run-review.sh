@@ -32,15 +32,17 @@ phases = re.compile(
     r"^timing: slot (\d+): new bank \d+ ms, accounts read (\d+) ms, "
     r"transactions run (\d+) ms, changes kept (\d+) ms, footer and closing (\d+) ms, lattice hash (\d+) ms$"
 )
+# Replay prints these times to a tenth of a ms (RunReplay.msOf); older logs have whole ms.
+MS = r"\d+(?:\.\d+)?"
 reads = re.compile(
-    r"^timing: slot (?P<slot>\d+): accounts read: plan (?P<plan>\d+) ms, sending (?P<send>\d+) ms "
-    r"\(accounts looked up (?P<lookups>\d+) ms; (?P<loads>\d+) programs loaded here in (?P<load_ms>\d+) ms, "
-    r"the slowest [^)]*\), waiting (?P<wait>\d+) ms \(of it the footer worked out ahead (?P<footer>\d+) ms, "
-    r"the next block (?P<ahead>\d+) ms\), read here (?P<here>\d+) ms; on the workers: "
-    r"(?P<worker_loads>\d+) programs loaded in (?P<worker_ms>\d+) ms \(the largest [^)]*\), "
-    r"machine code grew in (?P<cold>\d+) transactions taking (?P<cold_ms>\d+) ms \(most [^)]*\), "
-    r"the longest transaction (?P<longest>\d+) ms \(#\d+\); every program forgotten (?P<flush>\d+) times "
-    r"\(last by [^)]*\), (?P<evicted>\d+) forgotten for the bound$"
+    rf"^timing: slot (?P<slot>\d+): accounts read: plan (?P<plan>{MS}) ms, sending (?P<send>{MS}) ms "
+    rf"\(accounts looked up (?P<lookups>{MS}) ms; (?P<loads>\d+) programs loaded here in (?P<load_ms>{MS}) ms, "
+    rf"the slowest [^)]*\), waiting (?P<wait>{MS}) ms \(of it the footer worked out ahead (?P<footer>{MS}) ms, "
+    rf"the next block (?P<ahead>{MS}) ms\), read here (?P<here>{MS}) ms; on the workers: "
+    rf"(?P<worker_loads>\d+) programs loaded in (?P<worker_ms>{MS}) ms \(the largest [^)]*\), "
+    rf"machine code grew in (?P<cold>\d+) transactions taking (?P<cold_ms>{MS}) ms \(most [^)]*\), "
+    rf"the longest transaction (?P<longest>{MS}) ms \(#\d+\); every program forgotten (?P<flush>\d+) times "
+    rf"\(last by [^)]*\), (?P<evicted>\d+) forgotten for the bound$"
 )
 details = re.compile(
     r"^(?:timing: )?slot (\d+): (\d+) transactions \(\d+ failed\), \d+ signatures, "
@@ -297,7 +299,7 @@ def memory_report(path):
             own = int(fields[7])
         except ValueError:
             continue
-        if pid.isdigit() and re.fullmatch(r"main|hash|[wf]\d+", role):
+        if pid.isdigit() and re.fullmatch(r"main|hash|prover|[wfsc]\d+", role):
             process = current.get(role)
             if not process or pid != process.pid or now < process.samples[-1][0]:
                 process = ProcessMemory(role, pid)
@@ -308,7 +310,7 @@ def memory_report(path):
                 samples[-1] = (now, own)
             else:
                 samples.append((now, own))
-        if not re.fullmatch(r"main|(?:workers|fetchers)\(\d+\)", role):
+        if not re.fullmatch(r"main|(?:workers|fetchers|checkers|others)\(\d+\)", role):
             continue
         group = role.split("(")[0]
         last = previous.get(group)

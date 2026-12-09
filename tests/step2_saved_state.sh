@@ -35,4 +35,23 @@ cmp "$DATA/state/live/bank.bin" "$DATA/state-post/live/bank.bin"
 rm "$DATA/state/live/bank.bin" "$DATA/step2/replay.log"
 "$step2" status > "$tmp/out"
 grep -F 'no executor save recorded' "$tmp/out" >/dev/null
+
+# Q056: a newer snapshot loaded where an earlier store ran: the earlier store's save in replay.log, then this
+# store's first run, is not this store's checkpoint
+echo '{"slot": 956}' > "$DATA/state/state.json"
+printf '%s\n' 'state        saved at slot 520, bank hash 11111111111111111111111111111115' \
+  'state        slot 956, bank hash 11111111111111111111111111111116' > "$DATA/step2/replay.log"
+"$step2" status > "$tmp/out"
+grep -F 'no executor save recorded on this store (its snapshot: slot 956)' "$tmp/out" >/dev/null ||
+  { echo "Q056: status reported another store's save"; cat "$tmp/out"; exit 1; }
+# (and with no start said, a save below the snapshot's slot is not this store's either)
+printf '%s\n' 'state        saved at slot 520, bank hash 11111111111111111111111111111115' > "$DATA/step2/replay.log"
+"$step2" status > "$tmp/out"
+grep -F 'no executor save recorded on this store' "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
+# (a save of this store's after its first run is)
+printf '%s\n' 'state        saved at slot 520, bank hash 11111111111111111111111111111115' \
+  'state        slot 956, bank hash 11111111111111111111111111111116' \
+  'state        saved at slot 990, bank hash 11111111111111111111111111111117' > "$DATA/step2/replay.log"
+"$step2" status > "$tmp/out"
+grep -F 'saved at slot 990, bank hash 11111111111111111111111111111117' "$tmp/out" >/dev/null || { cat "$tmp/out"; exit 1; }
 echo 'shell checks passed'
