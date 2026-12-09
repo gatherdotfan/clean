@@ -106,7 +106,8 @@ def took (a0 : Asking) (r : ByteArray) (now : UInt64) : Asking := Id.run do
     let k := (w >>> 8).toNat
     let ix := sl.toNat % 4096
     have hx : ix < 4096 := Nat.mod_lt _ (by decide)
-    if k < a.fetchers && a.loadOf k != 0 then
+    -- (a fetcher that is gone keeps its mark: a late report of one does not take it back below `depth`)
+    if k < a.fetchers && a.loadOf k != 0 && a.loadOf k < gone_ then
       a := a.withLoad k (a.loadOf k - 1)
     -- (in no hand now, unless another fetcher was asked for it since, this one having held it too long)
     if a.flying[ix] == sl && a.flyingBy[ix] == w >>> 8 then
@@ -165,11 +166,31 @@ def pick (a0 : Asking) (wanted : Array UInt64) (missing now : UInt64) : Array (U
       sends := sends.push (want, k)
   return (sends, a)
 
-/-- `a` with fetcher `k` gone (its pipe cannot be written to), and `want`, just given to it, in no hand. -/
-def gone (a : Asking) (k : Nat) (want : UInt64) : Asking :=
-  let ix := want.toNat % 4096
-  have hx : ix < 4096 := Nat.mod_lt _ (by decide)
-  let b := a.withLoad k gone_
-  { b with flying := if b.flying[ix] == want && b.flyingBy[ix] == k.toUInt64 then b.flying.set ix 0 hx else b.flying }
+/-- `a` with fetcher `k` gone (it has ended, or its pipe cannot be written to): it is given nothing more, and
+every slot in its hand is in no hand, to be asked of another at once. -/
+def ended (a : Asking) (k : Nat) : Asking := Id.run do
+  let mut b := a.withLoad k gone_
+  for h : ix in [0:4096] do
+    have hx : ix < 4096 := h.upper
+    if b.flying[ix] != 0 && b.flyingBy[ix] == k.toUInt64 then
+      b := { b with flying := b.flying.set ix 0 hx }
+  return b
+
+/-- `a` with fetcher `k` gone (its pipe cannot be written to), and `want`, just given to it, in no hand: as
+`ended`. -/
+def gone (a : Asking) (k : Nat) (_want : UInt64) : Asking :=
+  a.ended k
+
+/-- Whether fetcher `k` is gone. -/
+def isGone (a : Asking) (k : Nat) : Bool :=
+  a.loadOf k >= gone_
+
+/-- How many fetchers are not gone. -/
+def left (a : Asking) : Nat := Id.run do
+  let mut n := 0
+  for k in [0:a.fetchers] do
+    if !a.isGone k then
+      n := n + 1
+  return n
 
 end Asking

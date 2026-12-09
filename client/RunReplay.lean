@@ -5844,6 +5844,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks
   let mut askFetcher : Array UInt64 := Array.emptyWithCapacity fetchers
+  -- (and each one's process, to see one that has ended: its slots then go to the others)
+  let mut fetcherPid : Array UInt64 := Array.emptyWithCapacity fetchers
   -- (what the fetchers report, each slot as they are through with it: one pipe they all write to)
   let (fetchDone, fetchReports) ← if live then Sys.pipe else pure (0, 0)
   if live then
@@ -5864,6 +5866,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         fail "cannot start a process to fetch blocks"
       Sys.close requests
       askFetcher := askFetcher.push ask
+      fetcherPid := fetcherPid.push pid
     Sys.close fetchReports
     Sys.setNonBlocking fetchDone
   -- (with --live: the accounts the last run was using, read back into the cache before following; once the
@@ -5917,6 +5920,8 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut askFirst : Vector UInt64 4096 := Vector.replicate 4096 0
   let mut fetch : Fetch := {}
   let mut looked : UInt64 := 0
+  -- (when the fetchers were last looked at for one that has ended)
+  let mut reaped : UInt64 := 0
   -- the slot whose state is saved, and when it was
   let mut savedSlot := slot
   -- (a save going on in slices, with --save-slices: `Saving`)
@@ -6232,6 +6237,18 @@ def run (opts : ReplayOptions) : IO Unit := do
         looked := now
         tip := tipAfter tip (← RunBlock.httpGet nodeIp nodePort "/summary.json")
       if askFetcher.size != 0 then
+        -- a fetcher that has ended reports nothing more, and is written to only when it has room: without
+        -- this, the slots in its hand would hold its room for ever (once a second: one wait4 a fetcher)
+        if now - reaped >= 1000 then
+          reaped := now
+          for hk : k in [0:fetcherPid.size] do
+            if !asking.isGone k then
+              let why ← Parallel.ended fetcherPid[k]
+              if why != "" then
+                asking := asking.ended k
+                IO.println s!"fetch        fetcher {k} {why}: the others take its slots ({asking.left} of {fetcherPid.size} left)"
+          if asking.left == 0 then
+            fail s!"every one of the {fetcherPid.size} fetchers has ended: no missing block can be fetched"
         asking ← asking.collect fetchDone now
         let (asked, slots, firsts, counted) ← askFetchers asking askFetcher (wantedSlots waiting final.slot missing tip) missing now askSlot askFirst fetch
         asking := asked

@@ -10,7 +10,9 @@ Three fetchers, slots wanted from 101 up:
 - reports are 16 bytes, read whole however many come at once;
 - a slot 4096 after another, in the same place, starts its count of asks afresh (its first failure waits
   1 s, not the other's 30 s); a fetcher that held a slot too long and reports it late does not take it out
-  of the hand of the fetcher asked for it since. -/
+  of the hand of the fetcher asked for it since;
+- a fetcher that has ended with its room full (it reports nothing more, and is never written to again) gives
+  its slots to the others at once, and a late report of it does not give it room again. -/
 
 def shown (sends : Array (UInt64 × Nat)) : String := Id.run do
   let mut s := ""
@@ -103,3 +105,14 @@ def main : IO Unit := do
   let (s12, e4) := e3.pick #[300] 0 31000
   let e5 := e4.took (reports #[(300, 1, Asking.fetchedNow)]) 32000
   IO.println s!"300 given:{shown s10}, then held 30 s:{shown s11}; f0 late: in f1's hand {e3.flying[300]'(by decide) == 300}, asked again:{shown s12}; f1's report: in a hand {e5.flying[300]'(by decide) == 300}, load{loads e5}"
+  -- 11. two fetchers, both full; f0 ends: nothing is asked while its slots look in hand (as before this was
+  -- seen, for ever); once it is seen to have ended (here 1 s in), its two slots go to f1 as it makes room, and f0's late
+  -- report changes nothing
+  let (s13, f1) := (Asking.create 2).pick #[401, 402, 403, 404] 0 0
+  let (s14, _) := f1.pick #[401, 402, 403, 404] 0 60000
+  let f2 := f1.ended 0
+  let f3 := f2.took (reports #[(403, 1, Asking.fetchedNow)]) 1000
+  let (s15, f4) := f3.pick #[401, 402, 404] 0 1000
+  let f5 := f4.took (reports #[(402, 0, Asking.fetchedNow)]) 1000
+  IO.println s!"401-404 given:{shown s13}; f0 ends, 60 s on: asked{shown s14} (its slots wait out lostAfter, its room never comes back)"
+  IO.println s!"  seen ended: {f2.left} of 2 left; f1 reports 403:{shown s15}; f0's late report: load{loads f5}, f0 gone {f5.isGone 0}"
