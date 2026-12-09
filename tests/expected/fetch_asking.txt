@@ -15,3 +15,5 @@ a cut report changes nothing: load 2 2 2
 300 given: 300→f0, then held 30 s: 300→f1; f0 late: in f1's hand true, asked again: (none); f1's report: in a hand false, load 0 0
 401-404 given: 401→f1 402→f0 403→f1 404→f0; f0 ends, 60 s on: asked (none) (its slots wait out lostAfter, its room never comes back)
   seen ended: 1 of 2 left; f1 reports 403: 402→f1; f0's late report: load 1000 2, f0 gone true
+501-504 given: 501→f1 502→f0 503→f1 504→f0; f0 stuck, f1 reports: asked 505→f1 506→f1; 30 s on: 502→f1 504→f1
+  f0 not given more while stuck: load 2 2; f0 reports late: load 0 2, asked 509→f0 510→f0
