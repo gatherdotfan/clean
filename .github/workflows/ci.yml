@@ -249,6 +249,25 @@ jobs:
           cmp build/leansol "$RUNNER_TEMP/again/build/leansol"
           echo "reproducible: $(sha256sum < build/leansol | cut -c1-16)..."
 
+  # leanc's register-allocating backend (--regalloc, off by default): every test compiled with it must print
+  # what tests/expected/ says, as under gen.c; the client built with it must replay blocks to the same bank
+  # hashes; and generated programs must run the same under both backends.
+  regalloc:
+    name: leanc --regalloc builds and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: the client, built with --regalloc
+        run: make CC=/bin/false LEANC_FLAGS=--regalloc
+      - name: every test, compiled with --regalloc
+        run: LEANC_FLAGS=--regalloc tests/run.sh
+      - name: the --regalloc client replays blocks on workers to the same bank hashes
+        run: tests/replay_workers.sh
+      - name: generated programs run the same under both backends (scalars, then heap values)
+        run: |
+          python3 tests/regalloc_fuzz.py --seed 1 --programs 20 --timeout 120
+          python3 tests/regalloc_fuzz.py --seed 1001 --programs 20 --pointers --timeout 120
+
   # `make lean-check` is lean-gaps, proofs, then every test again under the official interpreter. Here it is
   # split into jobs that run at once: the proofs in one, the tests over ten (tests/run.sh's SHARD, every tenth
   # test each). The job named "official Lean agrees" passes when all of them do.
