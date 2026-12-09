@@ -125,6 +125,22 @@ def Bank.set (bank : Bank) (account : Sbpf.Account) : Bank := Id.run do
 def Bank.addProgram (bank : Bank) (id : ByteArray) (program : Sbpf.Program) : Bank :=
   ({ bank with machine := bank.machine.add id program }).set (Sbpf.programAccount id)
 
+/-- Deploys a program the way the upgradeable loader keeps one, from its file `elf`, already loaded as
+`program`: the program's account (`Program`, tag 2) names a second account, at the address derived from the
+program's own, and that one (`ProgramData`, tag 3) holds the slot the program was deployed in, its upgrade
+authority if it has one, and from byte 45 the code. Here the program was deployed in slot 0 and has no upgrade
+authority (it cannot be changed), and both accounts hold what makes them exempt from rent. It can be called at
+once. (`addProgram`'s account names no program data account.) -/
+def Bank.deploy (bank : Bank) (id elf : ByteArray) (program : Sbpf.Program) : Bank :=
+  let holder := (Sbpf.findProgramAddress #[id] Sbpf.loaderId).1
+  let record := Wire.putU32 (ByteArray.emptyWithCapacity 36) 2 ++ holder
+  -- (the tag, the slot, then 0 for no authority and room for one)
+  let data := Sbpf.zeros (Wire.putU64 (Wire.putU32 (ByteArray.emptyWithCapacity (45 + elf.size)) 3) 0) 33 ++ elf
+  let m := bank.machine
+  let out := { bank with machine := m.add id { program with holderSize := data.size } }
+  (out.set ⟨id, Sbpf.loaderId, m.rentMinimum record.size, record, true⟩).set
+    ⟨holder, Sbpf.loaderId, m.rentMinimum data.size, data, false⟩
+
 def hasProgram (bank : Bank) (id : ByteArray) : Bool := bank.machine.find id != Sbpf.notFound
 
 /-- Is `key` one of `keys`? -/
@@ -216,10 +232,10 @@ def Bank.get (bank : Bank) (key : ByteArray) : Sbpf.Account :=
   else if key == Sbpf.loaderId then builtin "solana_bpf_loader_upgradeable_program" key
   else if key == loaderV2 then builtin "solana_bpf_loader_program" key
   else if key == loaderV1 then builtin "solana_bpf_loader_deprecated_program" key
-  else if key == ed25519Program then builtin "ed25519_program" key
-  -- (the other precompiles: one lamport, executable, no data, as Agave stores a precompile's account,
+  -- (the precompiles: one lamport, executable, no data, as Agave stores a precompile's account,
   -- `add_precompiled_account`, runtime/src/bank.rs:3469-3479 in Agave 4.4.1)
-  else if key == secp256k1Program || key == secp256r1Program then ⟨key, Sbpf.nativeLoader, 1, ByteArray.empty, true⟩
+  else if key == ed25519Program || key == secp256k1Program || key == secp256r1Program then
+    ⟨key, Sbpf.nativeLoader, 1, ByteArray.empty, true⟩
   else if key == voteProgram then builtin "vote_program" key
   else if key == Sbpf.zkProofProgram then builtin "zk_elgamal_proof_program" key
   else

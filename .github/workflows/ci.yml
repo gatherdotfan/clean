@@ -189,6 +189,8 @@ jobs:
         run: tests/conformance_failed_units.sh
       - name: leansol tx names each transaction format and shows every balance change, address tables included
         run: tests/tx_output.sh
+      - name: leansol tx initializes a nonce from the RecentBlockhashes account given, lists the programs that ran, and deploys a program with its program data account
+        run: tests/tx_simulate.sh
       - name: the outputs are static and freestanding
         run: |
           file build/leanc build/leansol

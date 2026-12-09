@@ -25,7 +25,9 @@ def usage : String :=
   "                        ADDRESS:OWNER:LAMPORTS:DATAHEX\n" ++
   "                      ADDRESS and OWNER are Base58 addresses; OWNER may be `system`.\n" ++
   "                      Accounts not given are empty. Sysvars and built-in programs are provided.\n" ++
-  "  --program ADDR=FILE a program (an sBPF .so file) deployed at ADDR; repeatable\n" ++
+  "  --program ADDR=FILE a program (an sBPF .so file) deployed at ADDR; repeatable. It is deployed through\n" ++
+  "                        the upgradeable loader, in slot 0, with no upgrade authority: its program data\n" ++
+  "                        account is at the address derived from ADDR\n" ++
   "  --programs DIR      a directory of programs named ADDRESS.so; those the transaction names are loaded\n" ++
   "                      (the repository's programs/ holds the stake, config and address table programs)\n" ++
   "  --slot N            the slot the Clock sysvar reports (default 0)\n" ++
@@ -33,7 +35,10 @@ def usage : String :=
   "  --full              print account data in full\n" ++
   "\n" ++
   "The fee is 5,000 lamports per signature plus any priority fee the transaction sets.\n" ++
-  "The blockhash is not checked: any transaction can be replayed against any accounts.\n"
+  "The blockhash is not checked: any transaction can be replayed against any accounts.\n" ++
+  "A RecentBlockhashes sysvar account given with --account sets the current blockhash and fee rate, which\n" ++
+  "the nonce instructions store: those of its first entry, the newest. Without one there is none, and\n" ++
+  "initializing or advancing a nonce fails.\n"
 
 def short (key : ByteArray) : String :=
   let text := Base58.encode key
@@ -110,7 +115,7 @@ def main : IO Unit := do
     let program := Sbpf.load bytes
     if program.error != "" then
       RunProgram.fail s!"{RunProgram.part f 1}: {program.error}"
-    bank := bank.addProgram (Base58.decode (RunProgram.part f 0)) program
+    bank := bank.deploy (Base58.decode (RunProgram.part f 0)) bytes program
   if directory != "" then
     -- every program a transaction can reach is among its accounts
     for key in msg.keys do
@@ -120,7 +125,7 @@ def main : IO Unit := do
           let program := Sbpf.load bytes
           if program.error != "" then
             RunProgram.fail s!"{directory}/{Base58.encode key}.so: {program.error}"
-          bank := bank.addProgram key program
+          bank := bank.deploy key bytes program
   for spec in specs do
     let f := RunProgram.split spec 58
     if f.size != 4 then
@@ -135,6 +140,13 @@ def main : IO Unit := do
     match RunProgram.number (RunProgram.part f 2) with
     | none => RunProgram.fail s!"account '{spec}': lamports is not a number"
     | some lamports => bank := bank.set ⟨address, owner, lamports, Hex.decode (RunProgram.part f 3), false⟩
+  -- The current blockhash, which a nonce stores, and the fee rate registered with it, as a RecentBlockhashes
+  -- account given says: its first entry (Agave lists them newest first). Only the nonce instructions read
+  -- them; the bank's own blockhash stays unset, so that the transaction's is not checked.
+  let recent := bank.get Bank.recentBlockhashesSysvar
+  if recent.data.size >= 48 && Wire.u64 recent.data 0 != 0 then
+    let m := { bank.machine with blockhash := recent.data.extract 8 40 }
+    bank := { bank with machine := { m with lamportsPerSignature := Wire.u64 recent.data 40 } }
 
   if tx.signatures.size == 0 || msg.keys.size == 0 then
     RunProgram.fail "not a transaction: it has no signature or names no account"
@@ -145,6 +157,11 @@ def main : IO Unit := do
   IO.println s!"fee          {Fmt.thousands r.fee} lamports{if r.charged then "" else " (not charged: the transaction was refused before it could run)"}"
   if r.charged then
     IO.println s!"units        {Fmt.thousands r.units} of {Fmt.thousands r.limit}"
+  -- the programs that ran, in order, those that programs called indented under them, and the units each took
+  -- (the programs it called included). The logs below are what the programs wrote, without the lines Agave
+  -- writes around each call.
+  for f in r.frames do
+    IO.println s!"call         {Fmt.spaces (2 * (f.depth - 1))}{Base58.encode f.program} [{f.depth}] · {Fmt.thousands f.units} units"
   for line in r.logs do
     IO.println s!"log          {line}"
   -- every account it named, those taken from address tables included
