@@ -116,6 +116,27 @@ def headerValue (head : ByteArray) (name : String) : String := Id.run do
       stop := k + 1
   return String.fromUTF8! (head.extract start stop)
 
+/-- Whether `c` is an ASCII digit. -/
+def digit (c : UInt8) : Bool := 48 ≤ c && c ≤ 57
+
+/-- The status of the response that starts with `head`: its status line must start "HTTP/1.", then a digit,
+a space, three digits and a space or the line's end ("HTTP/1.1 200 OK", "HTTP/1.0 206 Partial Content",
+"HTTP/1.1 200\r\n"); 0 for anything else. (Each byte below '0' once counted as a 0: "HTTP/1.1 2  OK" was
+a 200.) -/
+def statusOf (head : ByteArray) : Nat :=
+  if h : 13 ≤ head.size then
+    let a := head[9]'(by omega)
+    let b := head[10]'(by omega)
+    let c := head[11]'(by omega)
+    let after := head[12]'(by omega)
+    if head.extract 0 7 == "HTTP/1.".toUTF8 && digit (head[7]'(by omega)) && head[8]'(by omega) == 32 &&
+        digit a && digit b && digit c && (after == 32 || after == 13) then
+      (a.toNat - 48) * 100 + (b.toNat - 48) * 10 + (c.toNat - 48)
+    else
+      0
+  else
+    0
+
 /-- Sends a request (`GET`, or `HEAD` for the headers alone) and reads the response headers. `from_` asks for the body from that byte on. -/
 def httpOpen (method : String) (ip : UInt32) (port : UInt16) (path : String) (from_ timeoutMs : UInt64) : IO Response := do
   let fd ← Sys.tcpSocket
@@ -141,9 +162,8 @@ def httpOpen (method : String) (ip : UInt32) (port : UInt16) (path : String) (fr
     at_ := RunBlock.findAt head stop 0
     if at_ != head.size || head.size > 60000 then
       break
-  if h : at_ ≠ head.size ∧ 12 ≤ head.size then
-    -- "HTTP/1.1 200 OK"
-    let status := ((head[9]'(by omega)).toNat - 48) * 100 + ((head[10]'(by omega)).toNat - 48) * 10 + ((head[11]'(by omega)).toNat - 48)
+  let status := statusOf head
+  if at_ != head.size && status != 0 then
     let headers := head.extract 0 (at_ + 2)
     return ⟨fd, status, RunBlock.number (headerValue headers "content-length"), headerValue headers "location", head.extract (at_ + 4) head.size,
       headerValue headers "transfer-encoding"⟩

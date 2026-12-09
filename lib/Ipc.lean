@@ -78,9 +78,11 @@ structure Msg where
 /-- A single-producer/single-consumer ring of fixed-size slots in shared memory.
 
 Layout of the mapping: `+0` head (messages published), `+64` tail (messages
-consumed), `+128` count of messages dropped because the ring was full; slots
-start at `+4096`. Head and tail sit on separate cache lines. Each slot holds
-`[length : u64][tag : u64][payload]`. -/
+consumed), `+128` count of messages dropped because the ring was full, `+192`
+count of malformed messages skipped (a length that does not fit a slot, which
+`push` and `claim` never write: only a ring in a file someone else wrote can
+hold one); slots start at `+4096`. Head and tail sit on separate cache lines.
+Each slot holds `[length : u64][tag : u64][payload]`. -/
 structure Ring where
   base : UInt64
   mask : UInt64
@@ -103,10 +105,16 @@ def createLazy (slots slotSize : UInt64) (w : Waiter) : IO Ring := do
 
 /-- A ring between processes that do not share a parent, kept in the file at `path` (made if it is not there;
 best on a file system in memory, such as /dev/shm), its waiter on the first page: each side opens it alike.
-None if the file cannot be had. -/
+None if the file cannot be had, and none if it is a symbolic link or not a regular file owned by this
+process's user: in a directory others can write to (/dev/shm is one) another user could make the file
+first, or a link to one of theirs, and then write into the ring, or shrink the file under the mapping. -/
 def openFile (path : String) (slots slotSize : UInt64) : IO (Option Ring) := do
-  let fd ← Sys.openFile path 0x42
+  -- O_RDWR | O_CREAT | O_NOFOLLOW
+  let fd ← Sys.openFile path 0x20042
   if Sys.isErr fd then
+    return none
+  if !(← Sys.isOwnRegularFile fd) then
+    Sys.close fd
     return none
   let size := 8192 + slots * slotSize
   Sys.truncate fd size
@@ -154,7 +162,33 @@ def publish (r : Ring) (tag n : UInt64) : IO Unit := do
   let _ ← Mem.xadd64 r.base 1
   r.waiter.notify
 
-/-- Takes the next message, if any. Never blocks. -/
+/-- `pop` from the malformed message at tail `t0` on: skips it and those after it that are malformed too
+(counting each), and takes the first good one; none when the ring has no more. At most a ring's worth is
+looked at, so a head written to run far ahead of the tail cannot hold the consumer here. -/
+def popPastMalformed (r : Ring) (t0 : UInt64) : IO (Option Msg) := do
+  let mut t := t0
+  let mut looked : UInt64 := 0
+  while looked <= r.mask do
+    looked := looked + 1
+    Mem.store64 (r.base + 64) (t + 1)
+    let _ ← Mem.xadd64 (r.base + 192) 1
+    t := t + 1
+    if t == (← Mem.load64 r.base) then
+      return none
+    let slot := r.base + 4096 + (t &&& r.mask) * r.slotSize
+    let n ← Mem.load64 slot
+    if n <= r.slotSize - 16 then
+      let tag ← Mem.load64 (slot + 8)
+      let buf := Sys.scratch n.toNat
+      Mem.copy (Unsafe.addr buf + 24) (slot + 16) n
+      let buf ← Sys.setSize buf n
+      Mem.store64 (r.base + 64) (t + 1)
+      return some ⟨tag, buf⟩
+  return none
+
+/-- Takes the next message, if any. Never blocks. A message whose length does not fit a slot (which `push`
+and `claim` never write, but whoever else can write a ring's file can) is skipped and counted (`malformed`),
+and the one after it taken: its length is never used to read or to allocate. -/
 def pop (r : Ring) : IO (Option Msg) := do
   let t ← Mem.load64 (r.base + 64)
   let h ← Mem.load64 r.base
@@ -162,6 +196,9 @@ def pop (r : Ring) : IO (Option Msg) := do
     return none
   let slot := r.base + 4096 + (t &&& r.mask) * r.slotSize
   let n ← Mem.load64 slot
+  -- (`n + 16 > slotSize` would wrap for a length near 2^64)
+  if n > r.slotSize - 16 then
+    return ← r.popPastMalformed t
   let tag ← Mem.load64 (slot + 8)
   let buf := Sys.scratch n.toNat
   let p := Unsafe.addr buf
@@ -182,6 +219,9 @@ def depth (r : Ring) : IO UInt64 := do
   return h - t
 
 def dropped (r : Ring) : IO UInt64 := Mem.load64 (r.base + 128)
+
+/-- Malformed messages `pop` skipped: lengths that do not fit a slot. -/
+def malformed (r : Ring) : IO UInt64 := Mem.load64 (r.base + 192)
 
 /-- Blocking receive on a single ring, with a timeout. -/
 def recv (r : Ring) (timeoutMs : UInt64) : IO (Option Msg) := do
