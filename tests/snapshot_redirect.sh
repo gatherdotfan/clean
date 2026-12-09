@@ -38,11 +38,17 @@ def rpc(where):
                 examples = {'/chapter/snapshot.tar.bz2': '/' + name + '#overview',
                             '/empty/snapshot.tar.bz2': '',
                             '/fragment/snapshot.tar.bz2': '#overview',
+                            '/dir/sub/snapshot.tar.bz2': '../' + name,
                             '/space/snapshot.tar.bz2': '/weekly archive/' + name,
                             '/tab/snapshot.tar.bz2': '/weekly\tarchive/' + name}
                 to = examples.get(self.path, to)
                 self.send_response(308 if where == 'permanent' else 303); self.send_header('Location', to); self.send_header('Content-Length', '0'); self.end_headers()
-            elif self.path in ('/' + name, '/dir/' + name):
+            elif self.path in ('/query/' + name, '/mirror/' + name):
+                # a redirect that changes the query alone, the path kept (one with a URL in its query)
+                to = {'/query/': '?download=1', '/mirror/': '?from=http://127.0.0.2/x'}[self.path[:self.path.index('/', 1) + 1]]
+                self.send_response(302); self.send_header('Location', to); self.send_header('Content-Length', '0'); self.end_headers()
+            elif self.path in ('/' + name, '/dir/' + name, '/query/' + name + '?download=1',
+                               '/mirror/' + name + '?from=http://127.0.0.2/x'):
                 self.send_response(200); self.send_header('Content-Length', str(len(archive))); self.end_headers()
                 if body:
                     try:
@@ -91,6 +97,10 @@ check "  loaded from there, verified" 0 "^result       verified" --from 127.0.0.
 check "a permanent redirect" 0 "^result       manifest read" --from 127.0.0.1:$PERM --peek --nodes 127.0.0.1:9
 check "a redirect to another server: refused" 1 "redirects to another host \(http://127\.0\.0\.2:$OTHER/$NAME\)" --from 127.0.0.1:$OTHER --peek --nodes 127.0.0.1:9
 check "fragment stays with the client" 0 "^result       manifest read" --url "http://127.0.0.1:$REL/chapter/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
+# a redirect to a query alone keeps the path (RFC 3986 5.2.2): it asked for /query/?download=1, which is not served
+check "a redirect to a query alone" 0 "^result       manifest read" --url "http://127.0.0.1:$REL/query/$NAME" --peek --nodes 127.0.0.1:9
+check "  one with a URL in its query" 0 "^result       manifest read" --url "http://127.0.0.1:$REL/mirror/$NAME" --peek --nodes 127.0.0.1:9
+check "a redirect up a directory (..)" 0 "^result       manifest read" --url "http://127.0.0.1:$REL/dir/sub/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
 check "fragment-only redirect" 1 "redirect Location names only a fragment" --url "http://127.0.0.1:$REL/fragment/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
 check "empty redirect value" 1 "empty Location" --url "http://127.0.0.1:$REL/empty/snapshot.tar.bz2" --peek --nodes 127.0.0.1:9
 for invalid in space tab; do
