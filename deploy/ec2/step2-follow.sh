@@ -469,13 +469,15 @@ cmd_run() {
   flags_ok || exit 1
   rm -f "$RUN/metrics.prom"  # counters belong to the node about to start
   # (the run's files, each written before anything starts: the egress cap counts from tx0, the watcher needs t0)
-  local tx0
+  local tx0 logstart=0
   tx0=$(txbytes)
   case "$tx0" in
     ''|*[!0-9]*) echo "step2: cannot read the bytes sent on the default route's interface (/proc/net/dev): the egress cap could not be kept"; exit 1 ;;
   esac
+  # (replay.log is appended to by every run: where this run's executor starts saying things, `run_log`)
+  [ -f "$RUN/replay.log" ] && logstart=$(wc -c < "$RUN/replay.log" | tr -dc 0-9)
   if ! { echo "$tx0" > "$RUN/tx0" && date +%s > "$RUN/t0" && echo "$WORKERS" > "$RUN/workers" \
-      && printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags"; }; then
+      && printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags" && echo "${logstart:-0}" > "$RUN/replay-log-start"; }; then
     echo "step2: cannot write the run's files in $RUN"; exit 1
   fi
   say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}${REPLAY_FLAGS:+, $REPLAY_FLAGS}"
@@ -502,6 +504,17 @@ cmd_run() {
   cmd_watch
 }
 
+run_log() {  # replay.log from where this run's executor started (replay-log-start, written by `run`): what earlier
+  # runs said there, a bank hash differing among it, is not this run's. (All of it if there is no such mark,
+  # or the log is shorter than it.)
+  local from size
+  from=$(cat "$RUN/replay-log-start" 2>/dev/null)
+  case "$from" in ''|*[!0-9]*) from=0 ;; esac
+  size=$(wc -c < "$RUN/replay.log" 2>/dev/null | tr -dc 0-9)
+  [ "${size:-0}" -ge "$from" ] || from=0
+  tail -c +"$((from + 1))" "$RUN/replay.log" 2>/dev/null
+}
+
 sample() {  # one line of figures; sets $why when a stop condition holds
   local t0 tx0 now hours egress disk mem last lag ms tip bad verified invalid served
   t0=$(cat "$RUN/t0"); tx0=$(cat "$RUN/tx0"); now=$(date +%s)
@@ -509,7 +522,7 @@ sample() {  # one line of figures; sets $why when a stop condition holds
   egress=$(( ($(txbytes) - tx0) / 1000000 ))
   disk=$(df --output=pcent "$DATA" | tail -n 1 | tr -dc 0-9)
   mem=$(free -g | awk '/^Mem:/ {print $3 "/" $2 " GiB"}')
-  last=$(grep -E '^slot [0-9]+: [0-9]+ blocks executed' "$RUN/replay.log" | tail -n 1)
+  last=$(run_log | grep -E '^slot [0-9]+: [0-9]+ blocks executed' | tail -n 1)
   lag=$(printf '%s' "$last" | sed -nE 's/.* ([0-9]+) slots behind$/\1/p')
   ms=$(printf '%s' "$last" | sed -nE 's/.* ([0-9]+) ms a block .*/\1/p')
   # Both watch and status can sample. Keep the last complete scrape for offline run-review.
@@ -526,7 +539,8 @@ sample() {  # one line of figures; sets $why when a stop condition holds
     "· blocks verified ${verified:-?}, invalid ${invalid:-?}, bad signatures ${bad:-?}, repairs served ${served:-?}" \
     "· egress ${egress} MB · disk ${disk}% · memory $mem · load $(cut -d' ' -f1-3 /proc/loadavg)"
   why=""
-  if grep -q 'the chain made final a block whose bank hash differs' "$RUN/replay.log"; then
+  # (not in a pipe: grep -q ends at the first match, and pipefail would take the reader's SIGPIPE for none)
+  if grep -q 'the chain made final a block whose bank hash differs' < <(run_log); then
     why="a final block's bank hash differs from ours (replay.log): a client bug to investigate"
   elif ! alive_own replay; then why="the executor exited (tail of replay.log)"
   elif ! alive_own node; then why="the node exited (tail of node.log)"
@@ -712,7 +726,7 @@ cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and it
 
 executed_slot() {  # the slot of the executor's last "N blocks executed" line in replay.log (0 if none yet)
   local s
-  s=$(grep -E '^slot [0-9]+: [0-9]+ blocks executed' "$RUN/replay.log" 2>/dev/null | tail -n 1 | sed -nE 's/^slot ([0-9]+):.*/\1/p')
+  s=$(run_log | grep -E '^slot [0-9]+: [0-9]+ blocks executed' | tail -n 1 | sed -nE 's/^slot ([0-9]+):.*/\1/p')
   echo "${s:-0}"
 }
 
