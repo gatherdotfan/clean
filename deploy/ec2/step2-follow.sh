@@ -411,7 +411,7 @@ watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding
   # It is not a watcher in the sense of `run`/`watch`: it writes no watch.pid, so `run`, `watch` and
   # `stop` never take it for one. It ends when `snapshot` kills it, or by itself once `snapshot` has
   # gone (ctrl-c or a kill does not reach it: a script's background jobs ignore SIGINT).
-  local base=$1 iurl last="" copied=0 name
+  local base=$1 iurl last="" copied=0 name f
   mkdir -p "$RUN/incremental"
   while sleep 60 && kill -0 "$$" 2>/dev/null; do
     "$BIN" snapshot --find --base "$base" --nodes "$METRICS" > "$RUN/find-base.tmp" 2>&1 || continue
@@ -423,6 +423,11 @@ watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding
         && mv "$RUN/incremental/.partial" "$RUN/incremental/$name"; then
       last=$iurl; copied=$(date +%s)
       say "snapshot: kept a copy of $name"
+      # (only the newest copy on this base stays, by the slot in the name: incremental-snapshot-BASE-SLOT-HASH;
+      # the others are behind it, and the one being fetched is .partial, never one of these)
+      for f in "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst; do
+        [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" | cut -d- -f4)" "$f"
+      done | sort -k1,1nr | tail -n +2 | cut -d' ' -f2- | while IFS= read -r f; do rm -f -- "$f"; done
     fi
   done
 }

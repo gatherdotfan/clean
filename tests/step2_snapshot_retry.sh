@@ -74,4 +74,22 @@ http://fail.invalid/b/snapshot-100-hash.tar.zst" "$step2" snapshot > "$tmp/out" 
 [ "$rc" = 1 ] && [ "$(grep -c '^LOAD ' "$STUB_LOG")" = 2 ] || { echo "Q004: every source failing ($rc)"; cat "$STUB_LOG"; exit 1; }
 ! grep -E 'done; the store' "$tmp/out" >/dev/null
 echo "ok    Q004: exit 2 ends the load at once; every source failing ends it with the last one's code"
+
+# ---- Q013: while the full snapshot loads, only the newest copy of an incremental on its base is kept (three
+# copies made one after another, and an older one of another base, which stays)
+mkdir -p "$tmp/q013/incremental"
+touch "$tmp/q013/incremental/incremental-snapshot-90-95-hash.tar.zst"
+RUN="$tmp/q013" bash -c '
+  set -u
+  eval "$(sed -n "/^watch_incremental() {/,/^}/p" "$1")"
+  BIN=fixture METRICS=offline INCR_COPY_EVERY=0 n=0
+  sleep() { n=$((n + 1)); [ "$n" -le 3 ]; }
+  fixture() { echo "leansol snapshot --incremental-url http://fixture.invalid/incremental-snapshot-100-$((100 + n))-hash.tar.zst"; }
+  curl() { printf copy > "$RUN/incremental/.partial"; }
+  say() { :; }
+  watch_incremental 100' _ "$step2"
+kept=$(cd "$tmp/q013/incremental" && ls | paste -sd ' ' -)
+[ "$kept" = "incremental-snapshot-100-103-hash.tar.zst incremental-snapshot-90-95-hash.tar.zst" ] \
+  || { echo "Q013: kept $kept"; exit 1; }
+echo "ok    Q013: three copies made, the newest kept (and another base's left alone)"
 echo 'shell checks passed'
