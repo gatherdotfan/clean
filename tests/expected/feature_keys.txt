@@ -1,0 +1,35 @@
+54 keys of features followed (at most 64), 19 of them another's, 33 of features without rules; keys listed twice: 0
+  6CSztLtGqDRdqDK5j62DyUPoz3w1yQv2VyPhWvdjJaBF: HTW2pSyErTj4BV6KBM9NZ9VBUJVxt7sacNWcf76wtzb3 on: true; slot 100
+  3f7zVRmqxhN9Ca76fdt5YiDzpKHoR1o2BzeoD5Wb8Uu9: zk1snxsc6Fh3wsGNbbHAJNHiJoYgF29mMnTSusGx5EJ on: true; slot 100
+  52oCWo3U9di8LdfjYFfGqg3ZvaCMLo8QFWxCA1uzPrfc: 8aXvSuopd1PUj7UhehfXJRg6619RHp8ZvwTyyJHdUYsj on: true; slot 100
+  AYZjUfsbjAnFmSAypngzFpYkHr6DbNU5WrJC6RXr6uDx: expH2ppKPW2ANEdEmAjfhSEcnBQJfmoX4FjuNpe9ttg on: true; slot 100
+  expHkkpN92z71GU7EwB7AXCy8Mz4kzDJFpGY1dZV9A7: expH2ppKPW2ANEdEmAjfhSEcnBQJfmoX4FjuNpe9ttg on: true; slot 100
+  69bSxfXrYacbC6zCSf4D9iAqtyQsSVC2mRGbFV3q6Pkd: 5TuppMutoyzhUSfuYdhgzD47F92GL1g89KpCZQKqedxP on: true; slot 100
+  91LeCvGYAknA55ebadzKF8FjkESpwcXzNiDg8oKYogSg: chaie9S2zVfuxJKNRGkyTDokLwWxx6kD2ZLsqQHaDD8 on: true; slot 100
+  CLQ19gqzFSdHougKg3EQ7fRvajXrJWiqMQ4HAwzmDsHB: 51VCKU5eV6mcTc9q9ArfWELU2CqDoi13hdAjr6fHMdtv on: true; slot 100
+  BpyAbnf4QeGuwZ4PWk7GLudMdwPYJdsfDVeJCQyj5gfG: RfEcA95xnhuwooVAhUUksEJLZBF7xKCLuqrJoqk4Zph on: true; slot 100
+  56mCtPL5Lfedyzpt1P7MLNNVP1WkYLbKi9wGZKyw8r1b: depVvnQ2UysGrhwdiwU42tCadZL8GcBb1i2GYhMopQv on: true; slot 100
+  5mT3JqdhEGvkwQWJo7ZhdDyBybq4tQ4paVuy88EQbXUG: 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj on: true; slot 100
+  4FHGMQnBFgEQWE9YVqPQq1gdNUNJGWUC2xkHRgaiQGx6: rntD7invRBswCAdKtRsh1G4psKjrPdS3BKqtnA78C7N on: true; slot 100
+  4u5Ax8mtSGzGSQsG1cX8XKpizhocnmUTTdZyuxUfKgME: rntTjNZ9boq8owDxjGVFHPfWNQPDaKiM5JcjxmDGg47 on: true; slot 100
+  BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX: Crbnc267wkJvFhYakqwWWX57sx5bkrftJLekzy6yWKLT on: true; slot 100
+  FKHykrPqQnrgc2NEmgRC3TTH62TAW7MkmHNmdcoL5CzM: rnt8ZQpz2HYhX3DkYBDGjJS1a36mYq69oXka7JrhEdi on: true; slot 100
+  2nMPTaaS3Y2DJAyfMxzYskvn3r16zduat8gHuDfhbgRf: FEEXbxUuKobtrt1qNK5pjtzbPQhsppBTrNNG74xu4mai on: true; slot 100
+  3jcLEDNBGKmoMcr92WadR7ZWKHqX52im2V7vRrrStz7v: ddibiks7RHZR69QXYMCmk4EZNt6WckspTqEEWv6cS38 on: true; slot 100
+  FastLeaderHandover11111111111111111111111111: FExvq8oXh3wk3n4vDzLQUFhYWzbyiyhrKSQDmNfucoBN on: true; slot 100
+  FLh2kvwNhDNN6kkQrwdDQ4p5FrgdqxnwykgMUryABRwT: FExvq8oXh3wk3n4vDzLQUFhYWzbyiyhrKSQDmNfucoBN on: true; slot 100
+by the new keys: blake3 offered: true; big_mod_exp offered: true; remaining units offered: true; the CPI depth: true; the fee payer relaxed: true; sha512 offered: false
+blake3 by both keys: 6CSztLtGqDRdqDK5j62DyUPoz3w1yQv2VyPhWvdjJaBF; as by the old alone: true; by none: 0
+waiting 49: turned on BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX; rewrites BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX=018097060000000000; stops: true (BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX); rent 0 a byte; the zk token program: false
+waiting 50: turned on FKHykrPqQnrgc2NEmgRC3TTH62TAW7MkmHNmdcoL5CzM; rewrites FKHykrPqQnrgc2NEmgRC3TTH62TAW7MkmHNmdcoL5CzM=018097060000000000; stops: true (FKHykrPqQnrgc2NEmgRC3TTH62TAW7MkmHNmdcoL5CzM); rent 6960 a byte; the zk token program: false
+waiting 47: turned on 4FHGMQnBFgEQWE9YVqPQq1gdNUNJGWUC2xkHRgaiQGx6; rewrites 4FHGMQnBFgEQWE9YVqPQq1gdNUNJGWUC2xkHRgaiQGx6=018097060000000000; stops: false (); rent 1322 a byte; the zk token program: false
+waiting 25 49: turned on BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX; rewrites Crbnc267wkJvFhYakqwWWX57sx5bkrftJLekzy6yWKLT=018097060000000000 BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX=018097060000000000; stops: true (BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX); rent 0 a byte; the zk token program: false
+waiting 2 37: turned on 3f7zVRmqxhN9Ca76fdt5YiDzpKHoR1o2BzeoD5Wb8Uu9; rewrites zk1snxsc6Fh3wsGNbbHAJNHiJoYgF29mMnTSusGx5EJ=018097060000000000 3f7zVRmqxhN9Ca76fdt5YiDzpKHoR1o2BzeoD5Wb8Uu9=018097060000000000; stops: false (); rent 0 a byte; the zk token program: true
+inflation, doubled by ids[32]: 8fcb7be54332cb3fb81e85eb51b88e3f333333333333d33f00000000000000000000000000000000
+inflation, doubled by ids[52]: 8fcb7be54332cb3fb81e85eb51b88e3f333333333333d33f00000000000000000000000000000000
+none: stops at an epoch's first block: []; at the start: []
+secp256r1 waiting: stops at an epoch's first block: [9zGxwrbGA4BUxBPYFiwHWqGLG1D5W48SrT9V5PRBqMtv]; at the start: []
+secp256r1 on: stops at an epoch's first block: [9zGxwrbGA4BUxBPYFiwHWqGLG1D5W48SrT9V5PRBqMtv]; at the start: [9zGxwrbGA4BUxBPYFiwHWqGLG1D5W48SrT9V5PRBqMtv]
+its release candidate's key on, p-ATA waiting: stops at an epoch's first block: [SeRjtX7Abiq5hQYbzdCny266oveDseHZh9tnrs2cdVC, 7rRBtF8bufLcKdLQ4ZvGhtkSpxMXGs9EHSMavkkXAAqF]; at the start: [SeRjtX7Abiq5hQYbzdCny266oveDseHZh9tnrs2cdVC]
+secp256r1's key only funded: stops at an epoch's first block: []; at the start: []
+secp256r1's account emptied: stops at an epoch's first block: []; at the start: []

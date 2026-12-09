@@ -120,6 +120,8 @@ def rules (features : Array UInt64) (onMainnet known : Array UInt64) (program : 
     let id := Wire.u64 (Base58.decode (Features.ids[i]'hi.upper)) 0
     if has features id && i < 64 then
       bits := bits ||| (1 <<< i.toUInt64)
+  -- (a feature named by another of its keys is on as by the one the rules ask for: `Features.renamed`)
+  bits := Features.fold bits
   for f in onMainnet do
     if !(has features f) && !(has blockLevel f) && !(f == commissionCollector && program != Sbpf.voteProgram)
         && !(f == programDataFloor && program != Sbpf.loaderId) then
@@ -236,7 +238,11 @@ def main : IO Unit := do
   if files.size == 0 then
     IO.eprintln s!"conformance: fixture list {listPath} contains no paths"
     Sys.exit 1
-  let known := prefixes (lines (← Sys.readFile (part argv 2) 0x1000000))
+  -- (a feature this client has no rules for at all, `Features.later`, counts as one Agave does not know)
+  let later := prefixes Features.later
+  let mut known : Array UInt64 := Array.emptyWithCapacity 512
+  for f in prefixes (lines (← Sys.readFile (part argv 2) 0x1000000)) do
+    if !(has later f) then known := known.push f
   let pending := prefixes Features.ids
   let mut onMainnet : Array UInt64 := Array.emptyWithCapacity known.size
   for f in known do

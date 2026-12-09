@@ -21,6 +21,18 @@ one holds the key of, which only a cluster's genesis can turn on (the local clus
 Agave 4.5 by a key Anza's multisig holds (agave#17332, 2026-12-08), the one a real cluster would turn on.
 Turned on at genesis, the placeholder makes a cluster whose blocks this client can follow. On no network
 by 2026-12-09: on none of Agave's feature-gate schedules, and #17332 rekeyed it as not enabled anywhere.
+
+The same change (agave#17332, in Agave 4.5.0 by #17335) gave 16 more of `ids` new keys, and Agave 4.5.0's
+release candidate had given the big_mod_exp call and fast leader handover keys of their own before that:
+Agave 4.4 knows each by the old key, Agave 4.5 only by the new. None was on on any network by 2026-12-09.
+Each new key is among `ids` too (from 36 on), and `renamed` says which one the rules ask for (the old one;
+for fast leader handover, Agave 4.5's): the set (`setOf`) and the slots (`slotOf`) count a feature on when
+any of its keys is, so that every rule, and `missing`, asks for one key only. Each key's account is still
+turned on by itself (`activate`), as the Agave that knows that key would.
+
+`later` lists the features newer Agave knows (4.5.0, its release candidate, and master as of 2026-12-09)
+that this client has no rules for at all: should one of their accounts be turned on, the executor stops
+(`laterOn`), as it does for `missing`.
 -/
 
 namespace Features
@@ -61,7 +73,26 @@ def ids : Array String := #[
   "ddibiks7RHZR69QXYMCmk4EZNt6WckspTqEEWv6cS38",    -- 32 inflation falls twice as fast
   "RMsTKfD6hZnBhhNvgGBeKNrqCNkeoP3DYYxNtcuWtRg",    -- 33 stake that is neither active nor activating earns no reward
   "EhisBfVtGvEA8bVCVN5VMaYEaX6iTfoUrmcDi8LY7Kxy",   -- 34 an upgrade sizes the program's data to its code
-  "FastLeaderHandover11111111111111111111111111"]   -- 35 fast leader handover, as Agave 4.4 knows it (no key exists for it)
+  "FastLeaderHandover11111111111111111111111111",   -- 35 fast leader handover, as Agave 4.4 knows it (no key exists for it)
+  -- the keys Agave 4.5 gave the ones above (`renamed`)
+  "6CSztLtGqDRdqDK5j62DyUPoz3w1yQv2VyPhWvdjJaBF",   -- 36 = 1 the sol_blake3 system call
+  "3f7zVRmqxhN9Ca76fdt5YiDzpKHoR1o2BzeoD5Wb8Uu9",   -- 37 = 2 the zk token proof program
+  "52oCWo3U9di8LdfjYFfGqg3ZvaCMLo8QFWxCA1uzPrfc",   -- 38 = 3
+  "AYZjUfsbjAnFmSAypngzFpYkHr6DbNU5WrJC6RXr6uDx",   -- 39 = 6 the sol_big_mod_exp system call
+  "expHkkpN92z71GU7EwB7AXCy8Mz4kzDJFpGY1dZV9A7",    -- 40 = 6 (Agave 4.5.0's release candidate's key)
+  "69bSxfXrYacbC6zCSf4D9iAqtyQsSVC2mRGbFV3q6Pkd",   -- 41 = 8 the sol_remaining_compute_units system call
+  "91LeCvGYAknA55ebadzKF8FjkESpwcXzNiDg8oKYogSg",   -- 42 = 12
+  "CLQ19gqzFSdHougKg3EQ7fRvajXrJWiqMQ4HAwzmDsHB",   -- 43 = 13
+  "BpyAbnf4QeGuwZ4PWk7GLudMdwPYJdsfDVeJCQyj5gfG",   -- 44 = 14
+  "56mCtPL5Lfedyzpt1P7MLNNVP1WkYLbKi9wGZKyw8r1b",   -- 45 = 15 legacy vote instructions
+  "5mT3JqdhEGvkwQWJo7ZhdDyBybq4tQ4paVuy88EQbXUG",   -- 46 = 20 programs call one another 8 deep
+  "4FHGMQnBFgEQWE9YVqPQq1gdNUNJGWUC2xkHRgaiQGx6",   -- 47 = 23 rent: 1,322
+  "4u5Ax8mtSGzGSQsG1cX8XKpizhocnmUTTdZyuxUfKgME",   -- 48 = 24 rent: 696
+  "BSJU9mabq6RAZb9cYsunqts1LfZ4Fp9GDAZxFWwevumX",   -- 49 = 25 block revenue shared with stakers
+  "FKHykrPqQnrgc2NEmgRC3TTH62TAW7MkmHNmdcoL5CzM",   -- 50 = 29 rent: back to 6,960
+  "2nMPTaaS3Y2DJAyfMxzYskvn3r16zduat8gHuDfhbgRf",   -- 51 = 31 a fee payer that cannot pay makes a transaction a no-op
+  "3jcLEDNBGKmoMcr92WadR7ZWKHqX52im2V7vRrrStz7v",   -- 52 = 32 inflation falls twice as fast
+  "FLh2kvwNhDNN6kkQrwdDQ4p5FrgdqxnwykgMUryABRwT"]   -- 53 = 30 fast leader handover (Agave 4.5.0's release candidate's key)
 
 def fullInflation : Nat := 0
 def blake3 : Nat := 1
@@ -100,13 +131,35 @@ def has (set : UInt64) (i : Nat) : Bool := (set >>> i.toUInt64) &&& 1 == 1
 /-- Whether fast leader handover is on, by either of its keys. -/
 def handover (set : UInt64) : Bool := has set fastLeaderHandover || has set fastLeaderHandover44
 
+/-- The features Agave knows by more than one key: each other key's place in `ids`, and the place of the
+one the rules ask for. -/
+def renamed : Array (Nat × Nat) := #[
+  (36, blake3), (37, zkToken), (38, 3), (39, bigModExp), (40, bigModExp), (41, remainingUnits), (42, 12),
+  (43, 13), (44, 14), (45, 15), (46, cpiNesting8), (47, rent1322), (48, rent696), (49, revenueSharing),
+  (50, rent6960), (51, relaxFeePayer), (52, doubleDisinflation), (35, fastLeaderHandover),
+  (53, fastLeaderHandover)]
+
+/-- `set`, with each feature on whose other key is. -/
+def fold (set : UInt64) : UInt64 := Id.run do
+  let mut out := set
+  for r in renamed do
+    if has set r.1 then
+      out := out ||| bit r.2
+  return out
+
 /-- Rules this client does not have yet. Should the chain turn one of them on, the executor stops and says
 which, rather than go on to a bank hash that differs. (The ones no key exists for cannot be turned on.)
 Rent going back up to 6,960 is among them: then Agave tops up every sysvar it rewrites to the new minimum,
-and books that to the supply (`Bank::adjust_sysvar_balance_for_rent`), which this client does not do. -/
-def missing : UInt64 :=
-  bit revenueSharing ||| bit rent6960
+and books that to the supply (`Bank::adjust_sysvar_balance_for_rent`), which this client does not do.
+(Each by all its keys: `fold` asks only for the one the rules ask for, and `names` says which key it was.) -/
+def missing : UInt64 := Id.run do
+  let own := bit revenueSharing ||| bit rent6960
     ||| bit 26 ||| bit 16
+  let mut out := own
+  for r in renamed do
+    if has own r.2 then
+      out := out ||| bit r.1
+  return out
 
 def program : ByteArray := Base58.decode "Feature111111111111111111111111111111111111"
 def zkTokenProgram : ByteArray := Base58.decode "ZkTokenProof1111111111111111111111111111111"
@@ -169,13 +222,22 @@ def slots (accounts : Array Sbpf.Account) (slot : UInt64) : Array UInt64 := Id.r
     out := out.push (if on && Wire.u64 a.data 1 <= slot then Wire.u64 a.data 1 else off)
   return out
 
-/-- The set of the features on, from `slots`. -/
+/-- The set of the features on, from `slots`: a feature is on when any of its keys is (`fold`). -/
 def setOf (slots : Array UInt64) : UInt64 := Id.run do
   let mut set : UInt64 := 0
   for hi : i in [0:slots.size] do
     if slots[i]'hi.upper != off && i < 64 then
       set := set ||| bit i
-  return set
+  return fold set
+
+/-- When the `i`-th feature was turned on, by `slots`: the earliest of its keys (`renamed`), or `off`. -/
+def slotOf (slots : Array UInt64) (i : Nat) : UInt64 := Id.run do
+  let mut at_ := if h : i < slots.size then slots[i] else off
+  for r in renamed do
+    if r.2 == i then
+      let s := if h : r.1 < slots.size then slots[r.1] else off
+      if s < at_ then at_ := s
+  return at_
 
 /-- The first block of an epoch (at `slot`) turns on every feature whose account is waiting: the slots
 after, and each such account rewritten to say so (nothing else about it changes). -/
@@ -190,11 +252,14 @@ def activate (slots0 : Array UInt64) (accounts : Array Sbpf.Account) (slot : UIn
       slots := if hs : i < slots.size then slots.set i slot hs else slots
   return (slots, writes)
 
-/-- The features of `set`, by address. -/
+/-- The features of `set`, by address: one on by another of its keys (`renamed`) by that key alone. -/
 def names (set : UInt64) : String := Id.run do
   let mut out := ""
   for hi : i in [0:ids.size] do
-    if has set i then
+    let mut byOther := false
+    for r in renamed do
+      if r.2 == i && has set r.1 then byOther := true
+    if has set i && !byOther then
       out := out ++ (if out == "" then "" else ", ") ++ ids[i]'hi.upper
   return out
 
@@ -218,8 +283,8 @@ it was turned on is unchanged. Each applies as of when it was turned on, the lat
 full inflation first; one `off` in `slots` does not apply). `year` is the time from inflation's start to the
 start of the epoch in which the doubled disinflation was turned on, in years (a double). -/
 def inflation (base : ByteArray) (slots : Array UInt64) (year : UInt64) : ByteArray := Id.run do
-  let fullAt := if h : fullInflation < slots.size then slots[fullInflation] else off
-  let doubleAt := if h : doubleDisinflation < slots.size then slots[doubleDisinflation] else off
+  let fullAt := slotOf slots fullInflation
+  let doubleAt := slotOf slots doubleDisinflation
   let full := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 ByteArray.empty
     0x3FB47AE147AE147B) 0x3F8EB851EB851EB8) 0x3FC3333333333333) 0) 0
   let mut out := base
@@ -252,5 +317,50 @@ def deployRegistry (set : UInt64) : Array UInt64 := Id.run do
     if name != "sol_alloc_free_" && offered set (Sbpf.syscallId (bytes.push 0) 0) then
       hashes := hashes.push (Sbpf.murmur3 bytes)
   return hashes
+
+/-- The features Agave 4.4 does not know that newer Agave does (4.5.0, the key its release candidate gave
+it where that differs, and master, as of 2026-12-09), none of whose rules this client has: none on on any
+network by 2026-12-09 (Agave's feature-gate schedule; agave#17332 rekeyed the 4.5 ones as not enabled
+anywhere). Not among `ids`, so this client never turns one on itself: should one of their accounts be
+turned on, the executor stops (`laterOn`) rather than go on to a bank hash that differs (the account's own
+rewriting changes it, whatever the feature's rules). -/
+def later : Array String := #[
+  "eQawdFmPYtusoXybbD8yMAh2rK7ZtaFseYYTfeEvzK5", "s5o4YoA9zUrw9j4v335ncdG5PpznDBsrgM6CvUGrasA",    -- stricter shred validation
+  "4nQLW3YLbGYpB4q5FHsG7q7HWin2JBJWkPcFdny8woc6", "HeqqMQXVqavmiJsGTEXgCMydzMEWiiQTAgbs9KVKJVww",  -- instruction trace overflow, early
+  "4HTm1B9tzg93rPyNdTBuaYXGE23zKuLQgaKKXbjYG3rf", "UPbPFtaUVoKZuMEJsDxLfvCNuKavoVapghnzepr1e26",  -- loader v3 instruction data unbound
+  "3CUTmmop2yyFh4EEib8VPtefzjxmaytx1ZBgG8cNHyYw", "r3r5hXFhEZLB2VCDXmUysuDZj4oMbtW8JRVUqvQSgqE",   -- input metadata in r3 and r5
+  "9zGxwrbGA4BUxBPYFiwHWqGLG1D5W48SrT9V5PRBqMtv", "SeRjtX7Abiq5hQYbzdCny266oveDseHZh9tnrs2cdVC",   -- secp256r1 system calls
+  "5wHPF2JdpG8rW9JLJmahXRDWs3sf1xu1ckotLMWnWEQ1", "Hh4mTuC2AVFALH78RjiL8Rih1CcLxXpm4ehXCJNsUei1",  -- one program runtime environment
+  "Dv7YVfbXb3FLm5s4nK2KgU1V39D5tCPU8QGLVfn1L599", "63Zvc4ixE2NQsP1ef9R5AWQyty96BhRp7NiSuejUmXGM",  -- loader v3: prefunded program data
+  "D7AQ88Bo1vGMrnWubZUe66MGHPdfH6irbSSrcCDrxA8C", "FCsQnd4V52NESBhVURWYSWBbmLFzgxEZVC2WngzHzp1u",  -- core BPF migrations' hashes checked
+  "646WmqJeuJ8HTPyt7dZ6nVsYPGm2ZtF7gC6K9WWdFtMY", "5Ach9H8V5NCNDQg7Md6HnJmVttF3tzHwiWWucnnFd4jz",  -- loader v3: no ExtendProgram
+  "CJytyQPpbdLUwqyDHdDYxWK4p8opzVd1mXS1gP5NZgAX", "7AzqUCKQjoCKhWDDHgEYkTY8iRwWtuuxHogcmx1UJzR8",  -- no floating point in inflation
+  "7rRBtF8bufLcKdLQ4ZvGhtkSpxMXGs9EHSMavkkXAAqF", "pata6uFabFDejC1U7rpmFj9s1FhmiPyWk6D51U1ksx3",   -- the ATA program replaced by p-ATA
+  "28mfE1G1NQXsPZCEFSUe2YdX35v3ZVSKvqZBKQfq7HFp", "8ZVMrzG6pPBREHMbHNyrErKJsXA7b1vg9e1iycSooCeY",  -- 96 accounts a version-1 transaction
+  "GzNCNwQRTZdmHuhgfQ7PYFYX57Sd6Y2is1f5JeDDJTeZ", "inv2LMjJ1j8e5DB36ETnszFcmtYfRZGgk6oJzYr9zK8",   -- invoke_signed v2
+  "iBRL9Qs3HzfcseQX3qveEVdSeWebqW9AT4UEoiTis1A", "iBRLacTyPUjZT3FbojPK8wVJmnaWzu3SiMktZxk4szT",   -- block limits at 200 ms: 60M, 70M,
+  "iBRLJsQJEcYfkvGkwUQMNGZNq32FmKEJcSgPHRygwtc", "iBRLLdADRxQBWUjSKf2tSStb4H3JDckTNCBtp5ohh4i",   --   80M, 90M,
+  "iBRLSB8aewZRgj8UNDerrC5uQfJwC5nrs2MYd5JDXtr",                                                    --   100M
+  "u1288hz6VPRfZtyvENv3Y6vt9pZFVViPMkoouSB5Hkm",                                                    -- 128 accounts a version-1 transaction
+  "H5hLYYo9dfybeLVAyD9zBAf7CdWSqi1MFR9gYba1tWFZ"]                                                   -- unregistered static system calls refused
+
+/-- The addresses of `later`, in its order. -/
+def laterKeys : Array ByteArray := Id.run do
+  let mut out : Array ByteArray := Array.emptyWithCapacity later.size
+  for id in later do
+    out := out.push (Base58.decode id)
+  return out
+
+/-- Which of `later` the accounts (one for each of `laterKeys`) say are on, and, with `waiting`, are to be
+turned on (as the first block of an epoch would turn them on), by address; "" if none. -/
+def laterOn (accounts : Array Sbpf.Account) (waiting : Bool) : String := Id.run do
+  let mut out := ""
+  for hi : i in [0:accounts.size] do
+    let a := accounts[i]'hi.upper
+    let state := if a.data.size >= 9 then Wire.u8 a.data 0 else 2
+    if a.owner == program && a.lamports != 0 && (state == 1 || (waiting && state == 0)) then
+      let id := if h : i < later.size then later[i] else Base58.encode a.key
+      out := out ++ (if out == "" then "" else ", ") ++ id
+  return out
 
 end Features

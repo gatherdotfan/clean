@@ -4045,7 +4045,7 @@ def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt
   let mut slots : Array UInt64 := Array.emptyWithCapacity slots0.size
   for s in slots0 do
     slots := slots.push (if s == Features.off || s <= since then Features.off else s)
-  let at_ := if h : Features.doubleDisinflation < slots.size then slots[Features.doubleDisinflation] else 0
+  let at_ := Features.slotOf slots Features.doubleDisinflation
   let at_ := if at_ == Features.off then 0 else at_
   return Features.inflation m.inflation slots (Epoch.years m.regimes m.inflationFrom ((scheduleOf m).firstSlot (epochOf m at_)))
 
@@ -4053,6 +4053,13 @@ def inflationAfter (m : Snapshot.Manifest) (slots0 : Array UInt64) (since : UInt
 def featureAccounts (w : World) : IO (Array Sbpf.Account) := do
   let mut out : Array Sbpf.Account := Array.emptyWithCapacity Features.keys.size
   for key in Features.keys do
+    out := out.push (← w.get key)
+  return out
+
+/-- The accounts of the features this client has no rules for (`Features.later`), in their order. -/
+def laterAccounts (w : World) : IO (Array Sbpf.Account) := do
+  let mut out : Array Sbpf.Account := Array.emptyWithCapacity Features.laterKeys.size
+  for key in Features.laterKeys do
     out := out.push (← w.get key)
   return out
 
@@ -5030,6 +5037,9 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- their accounts say so, and rent and inflation change with some of them. One this client does not have
   -- the rules of stops it here.
   if turning then
+    let unknown := Features.laterOn (← laterAccounts world) true
+    if unknown != "" then
+      stopAt o.stopFile slot s!"slot {slot} turns on features this client does not know the rules of: {unknown}"
     let accounts ← featureAccounts world
     let before := Features.slots accounts slot
     let (after, writes) := Features.activate before accounts slot
@@ -6792,6 +6802,9 @@ def run (opts : ReplayOptions) : IO Unit := do
   let features := Features.setOf featureSlots
   if features &&& Features.missing != 0 then
     stopAt stopFile slot s!"the chain has turned on features this client does not have the rules of yet: {Features.names (features &&& Features.missing)}"
+  let unknown := Features.laterOn (← laterAccounts world) false
+  if unknown != "" then
+    stopAt stopFile slot s!"the chain has turned on features this client does not know the rules of: {unknown}"
   -- how long slots last: the regime the manifest has, and those the slot-time features bring (`SlotTime`);
   -- (once one is in force, what came before is genesis's: `--genesis`, or else 400 ms, mainnet's, as any
   -- cluster made with the defaults. Asked at the snapshot's slot: a run that resumes later has the snapshot's

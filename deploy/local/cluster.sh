@@ -112,12 +112,13 @@ validator_accounts:
     stake_account: $(pubkey ours-stake)
     bls_pubkey: $bls_ours
 EOF
-  # the features this client knows mainnet has not turned on, as far as this Agave knows them too; with FLH=1,
+  # the features this client knows mainnet has not turned on, and those it has no rules for (`later`), as far
+  # as this Agave knows them too; with FLH=1,
   # not Alpenglow's fast leader handover (whichever key this Agave has for it: Features.lean knows both), which
   # mainnet has not turned on either, so that the cluster's leaders switch parents as Agave's do once it is on
   local off=() id flh
   flh=$(sed -n '/pub mod alpenglow_fast_leader_handover/,/}/p' "$AGAVE_SRC/feature-set/src/lib.rs" | grep -oE 'declare_id!\("[^"]+"' | cut -d'"' -f2)
-  for id in $(sed -n '/^def ids/,/]/p' "$REPO/lib/Solana/Features.lean" | grep -oE '"[1-9A-HJ-NP-Za-km-z]{32,44}"' | tr -d '"'); do
+  for id in $(sed -n -e '/^def ids/,/]/p' -e '/^def later/,/]/p' "$REPO/lib/Solana/Features.lean" | grep -oE '"[1-9A-HJ-NP-Za-km-z]{32,44}"' | tr -d '"'); do
     [ "${FLH:-0}" = 1 ] && [ "$id" = "$flh" ] && continue
     if grep -rq "declare_id!(\"$id\")" "$AGAVE_SRC/feature-set/src/lib.rs" 2>/dev/null; then off+=(--deactivate-feature "$id"); fi
   done
