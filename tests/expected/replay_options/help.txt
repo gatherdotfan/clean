@@ -54,6 +54,9 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  before changed (by a vote account, another, only the fee payer, only sysvars), how many more
                  wait on those in the block, and how many of them are left, which could have started before the
                  block before ended. Only counted (each transaction's uses worked out once more)
+  --main-program-stubs  with --workers: the programs of the transactions sent to them are registered here only
+                 as far as which version each is (the workers read and verify them themselves), and read
+                 here when one is first to run here (default: read and verified here too)
   --program-cache MB  the most code of programs each worker holds registered (default 1024; 0: no bound): beyond
                  it, those called there least lately are forgotten, and read and verified again when next called.
                  Approximate: a program counts as its program data account's size; the memory it holds

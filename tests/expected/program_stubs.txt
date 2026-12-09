@@ -1,0 +1,6 @@
+the counter: the version as a stub is the one read: true; registered true, a stub true
+  a transaction calling it: ran, 50 units; the same on the stub: true; a stub after it: false
+one that does not verify: the version as a stub is the one read: false; registered true, a stub true
+  a transaction calling it: InstructionError(0, ProgramFailedToComplete), 0 units; the same on the stub: true; a stub after it: false
+one closed: the version as a stub is the one read: true; registered true, a stub true
+  a transaction calling it: InstructionError(0, ProgramFailedToComplete), 0 units; the same on the stub: true; a stub after it: false

@@ -45,6 +45,8 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --conf
 # second run starting with what the first wrote)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --verified-record --signatures 0 > $W/w3v.out 2>&1
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --verified-record --signatures 0 > $W/w3v2.out 2>&1
+# (and with the programs sent to workers registered here only as versions: `--main-program-stubs`, `Bank.withProgramStubs`)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --main-program-stubs --signatures 0 > $W/w3p.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -76,6 +78,7 @@ check "after the block that funded every account, none is free: $(grep -m1 '^con
 check "and those with --verified-record, twice" [ "$(hashes $W/w3v.out)" = "$(hashes $W/w0.out)" -a "$(hashes $W/w3v2.out)" = "$(hashes $W/w0.out)" ]
 check "its record begins as one: $(head -c 16 $W/store/replay/verified.bin | od -An -c | tr -s ' ')" \
   [ "$(head -c 8 $W/store/replay/verified.bin)" = "LSVERIF1" ]
+check "and those with --main-program-stubs" [ "$(hashes $W/w3p.out)" = "$(hashes $W/w0.out)" ]
 check "with --timing, each block says its longest run of transactions waiting one on another" \
   [ "$(grep -cE '^timing: slot [0-9]+: dispatch 15: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)
