@@ -6,7 +6,8 @@ refuses, saying why, or goes on to exactly the bank hashes of a run that was nev
                           [--seed S] [--work DIR] [--blocks K] [--follow F] [--only CATEGORY]
 
 The blocks are made here (tests/transfers/gen.lean: 20 transfers a block among 64 accounts, every 16th making a new
-account, each naming its parent's blockhash) on top of tests/snapshots/snapshot-444, K of them (default 1,100: across
+account, each naming its parent's blockhash; and around each epoch's turn, stake accounts made, sent lamports, and
+handed to the stake program: gen's STAKES) on top of tests/snapshots/snapshot-444, K of them (default 1,100: across
 the first blocks of epochs 4 and 5, slots 480 and 992) and F more (default 1,000) after them. A reference run executes
 all K + F once, and its bank hashes are what every restart must give. Each footer states that bank hash, so that a
 restart with --live, which builds only on blocks whose footer agrees, executes them too.
@@ -33,6 +34,13 @@ The restart, from what is on the disk (STATE/replay moved to STATE/live, as a --
   * then `--resume`: it must refuse, or go on from the last state whose bank.bin was on the disk before the kill
     (from the trace: an older one is a save lost), from that slot's bank hash, and give the reference's bank hash
     for each of the blocks after it, to the last (at least F of them).
+
+The stake accounts met (stake-keys.bin) are not named by the slot of the save they belong to: a kill between its
+rename and bank.bin's leaves a newer list with an older bank.bin, longer by the accounts blocks met after it. For
+each turn a save comes after (`supersets`), that kill, and the one just before stake-keys.bin's rename (its list
+as bank.bin's own save left it): the first's must hold all of the second's and more, and its restart, with
+`--stakes-cache` too (made from that list), must go on from bank.bin's slot to the reference's bank hashes, with
+each turn's line (`epoch E: N stake accounts, ...`) as the reference's.
 
 Refusing is right only with a message (`leansol replay: ...`); the report counts which, and lists each one where a
 state had been saved. Anything else (a bank hash that differs, a start from the wrong slot, a restart that dies
@@ -135,7 +143,7 @@ class Fixture:
 
     def make(self):
         w = self.work
-        stamp = os.path.join(w, f'fixture-{self.total}')
+        stamp = os.path.join(w, f'fixture-{self.total}-stakes')
         if os.path.exists(stamp):
             self.load_ref()
             return
@@ -152,7 +160,7 @@ class Fixture:
         # first the blocks with footers of zeros, whose bank hashes a run works out; then the same blocks stating them
         first = os.path.join(w, 'blocks0')
         os.makedirs(first)
-        sh([gen, self.store, first, str(self.total), '20', '16', '1'])
+        sh([gen, self.store, first, str(self.total), '20', '16', '1', '-', '1'])
         out = self.replay(self.fresh('ref0'), first, self.total).stdout
         got, start = hashes(out)
         if len(got) != self.total or start is None:
@@ -161,7 +169,7 @@ class Fixture:
             for s in range(445, self.last + 1):
                 f.write(b58(got[s]))
         os.makedirs(self.blocks)
-        sh([gen, self.store, self.blocks, str(self.total), '20', '16', '1', os.path.join(w, 'footers.bin')])
+        sh([gen, self.store, self.blocks, str(self.total), '20', '16', '1', os.path.join(w, 'footers.bin'), '1'])
         out = self.replay(self.fresh('ref'), self.blocks, self.total).stdout
         with open(os.path.join(w, 'ref.out'), 'w') as f:
             f.write(out)
@@ -380,12 +388,13 @@ def judgeLive(fx, code, out, expect):
     return 'accepted', f'slot {slot}, {executed} blocks ahead with the bank hashes their footers state'
 
 
-def resume(fx, state, expectAny=None):
+def resume(fx, state, expectAny=None, flags=()):
     """`replay --resume` from STATE/live to the last block; (outcome, detail, slot)."""
     s = bankSlot(os.path.join(state, 'live', 'bank.bin'))
     count = fx.last - s if isinstance(s, int) and s < fx.last else 1
     shutil.rmtree(os.path.join(state, 'replay'), ignore_errors=True)
-    r = fx.replay(state, fx.blocks, count, ['--resume'])
+    r = fx.replay(state, fx.blocks, count, ['--resume'] + list(flags))
+    fx.lastOut = r.stdout
     got, start = hashes(r.stdout)
     if r.returncode != 0:
         why = refusal(r.stdout)
@@ -406,6 +415,74 @@ def resume(fx, state, expectAny=None):
     if expectAny is not None and slot not in expectAny:
         return 'LOST', f'went on from slot {slot}, but the state of slot {max(x for x in expectAny if x is not None)} was saved', slot
     return 'accepted', f'slot {slot}, then {len(got)} bank hashes as the reference\'s', slot
+
+
+def keysOf(path):
+    b = open(path, 'rb').read()
+    return [b[k:k + 32] for k in range(0, len(b) - len(b) % 32, 32)]
+
+
+def turnLines(out):
+    return [l for l in out.splitlines() if re.match(r'^epoch \d+: \d+ stake accounts, ', l)]
+
+
+def supersets(fx, rep, mode, pts):
+    """For each turn with a save after it: killed at that save's bank.bin rename, after its stake-keys.bin's (the
+    list newer than bank.bin), and at its stake-keys.bin rename (the list bank.bin's own save left); the first list
+    must hold the second and more, and the first state's restart, with and without --stakes-cache, go on from
+    bank.bin's slot to the reference's bank hashes and turns."""
+    refTurns = turnLines(open(os.path.join(fx.work, 'ref.out')).read())
+    checked = 0
+    for t in fx.turnsAt:
+        # (the first save after the turn; with none before it, a kill there leaves no bank.bin to pair a list with)
+        after = [p for p in pts if p['what'] == 'save: bank.bin rename' and p['block'] >= t]
+        if not after or after[0]['saved'] is None or after[0]['saved'] >= t:
+            why = 'no save comes after it' if not after else f"the first save after it (slot {after[0]['block']}) has none before it"
+            rep.add('stakes', f'{mode} turn {t}', 'stopped', why + ': no older bank.bin to pair a newer list with')
+            continue
+        bank = after[0]
+        checked += 1
+        keys = [p for p in pts if p['what'] == 'save: stake-keys.bin rename' and p['i'] < bank['i']][-1]
+        label = f"{mode} turn {t}: saved {bank['saved']}, the save of slot {bank['block']}"
+        lists = {}
+        for name, p in (('own', keys), ('newer', bank)):
+            state = fx.fresh('t-' + name)
+            r = killAt(fx, state, mode, p)
+            onDisk = bankSlot(os.path.join(state, 'replay', 'bank.bin'))
+            if r.returncode not in (-9, 137) or onDisk != bank['saved']:
+                rep.add('stakes', label, 'FAILED', f'killed at {p["what"]} #{p["n"]}: exit {r.returncode}, bank.bin of slot {onDisk}')
+                break
+            lists[name] = (state, keysOf(os.path.join(state, 'replay', 'stake-keys.bin')))
+        if len(lists) != 2:
+            continue
+        own, newer = set(lists['own'][1]), set(lists['newer'][1])
+        more = newer - own
+        if not own <= newer or not more:
+            rep.add('stakes', label, 'FAILED', f'stake-keys.bin: {len(own)} accounts with bank.bin\'s save, {len(newer)} '
+                    f'after the next one\'s ({len(more)} more): not a longer list holding the first')
+            continue
+        state = lists['newer'][0]
+        os.rename(os.path.join(state, 'replay'), os.path.join(state, 'live'))
+        cached = state + '-cached'
+        shutil.rmtree(cached, ignore_errors=True)
+        shutil.copytree(state, cached)
+        for flags, st in (((), state), (('--stakes-cache',), cached)):
+            o, d, _ = resume(fx, st, {bank['saved']}, flags)
+            got = turnLines(fx.lastOut)
+            # (the turns after bank.bin's slot, each once, as the reference's)
+            want = refTurns[len(refTurns) - len([x for x in TURNS if bank['saved'] < x <= fx.last]):]
+            if o == 'accepted' and got != want:
+                o, d = 'FAILED', f'the turns: {got} where the reference has {refTurns}'
+            if o == 'refused':
+                o = 'REFUSED A SAVED STATE'
+            extra = ' --stakes-cache' if flags else ''
+            rep.add('stakes', f'{label}, {len(newer)} stake accounts listed for {len(own)}{extra}', o,
+                    d + f', {len(got)} turns as the reference\'s')
+        for name in ('own', 'newer'):
+            shutil.rmtree(lists[name][0], ignore_errors=True)
+        shutil.rmtree(cached, ignore_errors=True)
+    if checked == 0:
+        rep.add('stakes', f'{mode}', 'FAILED', f'no turn ({fx.turnsAt}) has a save before it and one after it: nothing checked')
 
 
 # ---- the report
@@ -543,6 +620,9 @@ def main():
                 kinds[p['what']] = kinds.get(p['what'], 0) + 1
             for k in sorted(kinds):
                 print(f'    {kinds[k]:6}  {k}')
+            if not a.only:
+                with turn():
+                    supersets(fx, rep, mode, pts)
             chosen = choose(pts, a.points, rng, fx) if not a.only else pts
             liveSet = set(id(p) for p in rng.sample(chosen, min(a.live, len(chosen))))
             twiceSet = set(id(p) for p in rng.sample(chosen, min(a.twice, len(chosen))))

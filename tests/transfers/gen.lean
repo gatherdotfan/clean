@@ -1,18 +1,26 @@
 import Solana.Snapshot
 import Solana.Block
 import Solana.Bank
+import Solana.EpochSchedule
 import Sys
 
 /-! Blocks of transfers on top of a loaded store (see tests/replay_workers.sh, tests/replay_save_order.sh):
 
-    gen STORE OUT BLOCKS TRANSACTIONS [FRESH [RECENT [FOOTERS]]]
+    gen STORE OUT BLOCKS TRANSACTIONS [FRESH [RECENT [FOOTERS [STAKES]]]]
 
 writes OUT/SLOT.block for the BLOCKS slots after the store's, the first funding the accounts, each of the
 others with TRANSACTIONS transfers among them; with FRESH (0: none), every FRESHth of those instead makes a new
 account (1,000,000 lamports to an address no block names before). Nothing is signed. The transactions name the
 snapshot's blockhash, which a block more than 150 after it no longer takes: with RECENT 1, each names its block's
 parent's instead, for as many blocks as wanted (tests/crash_points.py). Each footer states a bank hash of zeros;
-with FOOTERS, a file of 32 bytes for each block in order, that bank hash instead (as `replay --live` checks it). -/
+with FOOTERS, a file of 32 bytes for each block in order, that bank hash instead (as `replay --live` checks it);
+`-`: none. With STAKES 1, the blocks around each epoch's turn after the store's (from 4 slots before its first
+to 40 after) also make stake accounts, all paid by the store's leader (`stakeBlock`): the store's stake accounts
+are sent lamports (the store has no stake program: they change only so), an account the program owns is made at
+an address no block named before, and every 4th slot from the first an account the system program owns, funded 6
+slots before the first, is handed to the stake program. So a list of the stake accounts met that was saved after a
+turn names accounts that, at the turn, are not there yet or are not the stake program's (tests/crash_points.py's
+check of a stake-keys.bin newer than its bank.bin). -/
 
 def account (i : Nat) : ByteArray := Ed25519.publicKey (Sha256.hash s!"replay-workers {i}".toUTF8)
 
@@ -23,6 +31,37 @@ def transfer (from_ to : ByteArray) (lamports : UInt64) (blockhash : ByteArray) 
   let ix : Tx.Instruction := ⟨Sbpf.systemProgram, #[⟨from_, true, true⟩, ⟨to, false, true⟩],
     Wire.putU64 (Wire.putU32 ByteArray.empty 2) lamports⟩
   (Tx.sign (Tx.compile from_ #[ix] blockhash) #[]).serialize
+
+def named (s : String) : ByteArray := Ed25519.publicKey (Sha256.hash s!"crash-stakes {s}".toUTF8)
+
+def createAccount (from_ to : ByteArray) (lamports space : UInt64) (owner : ByteArray) (blockhash : ByteArray) : ByteArray :=
+  let ix : Tx.Instruction := ⟨Sbpf.systemProgram, #[⟨from_, true, true⟩, ⟨to, true, true⟩],
+    Wire.putU64 (Wire.putU64 (Wire.putU32 ByteArray.empty 0) lamports) space ++ owner⟩
+  (Tx.sign (Tx.compile from_ #[ix] blockhash) #[]).serialize
+
+/-- The system program's Assign: `account` (the system program's, signing) to `owner`; its fee paid by `payer`. -/
+def assign (payer account owner : ByteArray) (blockhash : ByteArray) : ByteArray :=
+  let ix : Tx.Instruction := ⟨Sbpf.systemProgram, #[⟨account, true, true⟩], Wire.putU32 ByteArray.empty 1 ++ owner⟩
+  (Tx.sign (Tx.compile payer #[ix] blockhash) #[]).serialize
+
+/-- What the block of `slot` adds with STAKES (see above): `s` the epoch schedule, `first` the store's slot, `stakes`
+the store's stake accounts' addresses (32 bytes each). -/
+def stakeBlock (s : EpochSchedule.Schedule) (first slot : UInt64) (payer stakes blockhash : ByteArray) : Array ByteArray := Id.run do
+  let mut txs : Array ByteArray := Array.emptyWithCapacity 16
+  let into := s.into slot
+  let length := s.length (s.epochOf slot)
+  -- (6 slots before a turn: the accounts handed over after it funded, the system program's)
+  if into + 6 == length then
+    for k in [0:11] do
+      txs := txs.push (transfer payer (named s!"assigned {slot + 6 + 4 * k.toUInt64}") 10000000 blockhash)
+  let near := into + 4 >= length || (into <= 40 && slot - into > first)
+  if near then
+    for k in [0:stakes.size / 32] do
+      txs := txs.push (transfer payer (stakes.extract (32 * k) (32 * k + 32)) (1000 + slot) blockhash)
+    txs := txs.push (createAccount payer (named s!"made {slot}") 10000000 200 Bank.stakeProgram blockhash)
+    if into <= 40 && into % 4 == 0 then
+      txs := txs.push (assign payer (named s!"assigned {slot}") Bank.stakeProgram blockhash)
+  return txs
 
 /-- The next of a sequence of numbers (splitmix64). -/
 def mix (x : UInt64) : UInt64 :=
@@ -45,7 +84,9 @@ def main : IO Unit := do
   let fresh := if (← Sys.argc) > 5 then number (← Sys.arg 5) else 0
   let argc ← Sys.argc
   let recent := if argc > 6 then number (← Sys.arg 6) == 1 else false
-  let footers ← if argc > 7 then Sys.readFile (← Sys.arg 7) 0x10000000 else pure ByteArray.empty
+  let footersFile ← if argc > 7 then Sys.arg 7 else pure "-"
+  let footers ← if footersFile != "-" then Sys.readFile footersFile 0x10000000 else pure ByteArray.empty
+  let stakes := if argc > 8 then number (← Sys.arg 8) == 1 else false
   let manifest := Snapshot.parse (← Sys.readFile s!"{store}/manifest.bin" 0x10000000)
   if manifest.error != "" || manifest.blockhash.size != 32 || manifest.leader.size != 32 then
     IO.println s!"{store}/manifest.bin: {manifest.error}"
@@ -57,6 +98,7 @@ def main : IO Unit := do
   let mut parentId := if manifest.blockId.size == 32 then manifest.blockId else zeros
   let mut hash := manifest.blockhash
   let mut root := zeros
+  let schedule : EpochSchedule.Schedule := ⟨manifest.slotsPerEpoch, manifest.firstNormalEpoch, manifest.firstNormalSlot⟩
   let mut r : UInt64 := 7
   let mut sent : UInt64 := 0
   -- (the 64 accounts' addresses, worked out once)
@@ -83,6 +125,9 @@ def main : IO Unit := do
           txs := txs.push (transfer (keyAt keys p) (account (64 + sent.toNat)) 1000000 named)
         else
           txs := txs.push (transfer (keyAt keys p) (keyAt keys to) sent named)
+    if stakes && b > 1 then
+      for t in stakeBlock schedule manifest.slot slot manifest.leader manifest.stakeKeys named do
+        txs := txs.push t
     let mut groups : Array (Array ByteArray) := Array.emptyWithCapacity (txs.size / 64 + 1)
     for h : k in [0:txs.size] do
       if k % 64 == 0 then
