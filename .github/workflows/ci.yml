@@ -267,6 +267,10 @@ jobs:
         run: |
           python3 tests/regalloc_fuzz.py --seed 1 --programs 20 --timeout 120
           python3 tests/regalloc_fuzz.py --seed 1001 --programs 20 --pointers --timeout 120
+      - name: with --regalloc-inline-eq (ByteArray == inline), every test and generated heap programs
+        run: |
+          LEANC_FLAGS=--regalloc-inline-eq tests/run.sh
+          python3 tests/regalloc_fuzz.py --flags=--regalloc-inline-eq --seed 7001 --programs 20 --pointers --timeout 120
 
   # `make lean-check` is lean-gaps, proofs, then every test again under the official interpreter. Here it is
   # split into jobs that run at once: the proofs in one, the tests over ten (tests/run.sh's SHARD, every tenth
