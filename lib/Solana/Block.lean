@@ -15,17 +15,6 @@ checked about the block without executing it:
    (a header naming the parent block, a footer with the leader's bank hash);
 5. the entries' hashes form an unbroken proof-of-history chain;
 6. every signature of every transaction verifies.
-
-Fast leader handover (Alpenglow, SIMD-0337; Agave's `alpenglow_fast_leader_handover`): the first block of
-a leader's window may start on a parent the leader only expected, and then switch, with an `UpdateParent`
-marker naming the parent the cluster made ready. The block is then what follows the marker, built on that
-parent: what came before it (the prefix) stays in the shreds, and in the block's id, but none of it is
-executed, checked or linked (Agave replays such a block from the marker's set of shreds on; a prefix that
-fails is forgiven by the marker, `soft_dead_reason`). The marker must start a set of shreds (the one before
-completing its data), only one may be in a block, only in the first slot of a window, and it must name an
-earlier parent than the shreds do, or another block of the same slot (Agave's blockstore marks a block
-dead otherwise, whatever the feature: `ParentInfo`). Whether the feature is on is not known here: a block
-with the marker passes these checks either way, and the executor refuses it if the feature is off.
 -/
 
 namespace Block
@@ -62,15 +51,10 @@ structure Report where
   firstCount : UInt64
   firstMixin : ByteArray
   firstHash : ByteArray
-  /-- fast leader handover: the index of the shred an `UpdateParent` marker starts at, 0 if the block has none.
-  With one, `parentSlot` and `parentId` are the parent it names, the first entry is the first after it (the
-  one that must follow that parent's blockhash), and `firstChained` is still the root the first set names,
-  that of the parent the shreds name: it ties the block to no parent. -/
-  update : Nat
   deriving Inhabited
 
 def failed (why : String) : Report :=
-  ⟨why, 0, 0, ByteArray.empty, 0, 0, 0, 0, 0, 0, 0, false, ByteArray.empty, 0, ByteArray.empty, ByteArray.empty, "", ByteArray.empty, 0, ByteArray.empty, ByteArray.empty, 0⟩
+  ⟨why, 0, 0, ByteArray.empty, 0, 0, 0, 0, 0, 0, 0, false, ByteArray.empty, 0, ByteArray.empty, ByteArray.empty, "", ByteArray.empty, 0, ByteArray.empty, ByteArray.empty⟩
 
 def printable (b : ByteArray) : String := Id.run do
   let mut out := ByteArray.emptyWithCapacity b.size
@@ -107,44 +91,6 @@ def batchesIn (shreds : Array ByteArray) (start stop : Nat) : Array ByteArray :=
 /-- The entry batches of a slot: the shreds' data joined up to each "data complete" mark. -/
 def batches (shreds : Array ByteArray) : Array ByteArray := batchesIn shreds 0 shreds.size
 
-/-- `batchesIn`, each batch with the index of the shred it starts at. -/
-def batchesAt (shreds : Array ByteArray) (start stop : Nat) : Array (Nat × ByteArray) := Id.run do
-  let mut out : Array (Nat × ByteArray) := Array.emptyWithCapacity 64
-  let mut current := ByteArray.emptyWithCapacity 65536
-  let mut from_ := start
-  for hi : i in [start:min stop shreds.size] do
-    have : i < min stop shreds.size := hi.upper
-    let p := shreds[i]'(by omega)
-    let h := Shred.parse p
-    current := current ++ Shred.data p h
-    if h.flags &&& Shred.flagDataComplete != 0 then
-      out := out.push (from_, current)
-      current := ByteArray.emptyWithCapacity 65536
-      from_ := i + 1
-  if current.size != 0 then
-    out := out.push (from_, current)
-  return out
-
-/-- Why an `UpdateParent` marker (`batch`, its contents `length` bytes long) starting at shred `at_` makes
-the block invalid, or "" if it does not: `first` is the block's first shred's header, `already` where an
-earlier marker started (0: none) and `headerId` the parent block's id as the header names it (empty if
-there was no header). As Agave's blockstore marks a block dead (`ParentInfo`, SIMD-0337's placement rules),
-whether fast leader handover is on or not. -/
-def updateWhy (first : Shred.Header) (at_ : Nat) (batch : ByteArray) (length : Nat) (already : Nat) (headerId : ByteArray) : String :=
-  let shredParent := first.slot - first.parentOffset
-  let parent := Wire.u64 batch 14
-  if length < 41 || Wire.u8 batch 13 != 1 then "an UpdateParent marker is malformed"
-  else if already != 0 then "the block has a second UpdateParent marker (MultipleUpdateParents)"
-  else if first.slot % 4 != 0 then
-    s!"an UpdateParent marker in slot {first.slot}, not the first of a leader's window (UpdateParentNotFirstInLeaderWindow)"
-  else if at_ == 0 || at_ % 32 != 0 then
-    s!"an UpdateParent marker at shred {at_}, not at the start of a set of shreds"
-  else if parent >= first.slot || parent > shredParent then
-    s!"an UpdateParent marker names slot {parent}, not before the parent the shreds name, {shredParent}"
-  else if parent == shredParent && headerId.size == 32 && batch.extract 22 54 == headerId then
-    "an UpdateParent marker names the parent the header names (UpdateParentMatchesBlockHeader)"
-  else ""
-
 /-- What has been checked of a block's entries, from its first data shred on: how many leading shreds
 (their batches all checked), the hash the proof of history has reached, the counts, what the markers said,
 and the first entry's hash and mixin (for the link to the parent); or why the block fails. -/
@@ -168,25 +114,15 @@ structure Progress where
   is recomputed, so a leader cannot have more done by cutting its block into more batches -/
   counted : UInt64
   error : String
-  /-- fast leader handover: the shred an `UpdateParent` marker starts at (0: none so far), and the parent it
-  names (its id is then `parentId`) -/
-  update : Nat
-  newParent : UInt64
-  /-- why the block fails, as found before any `UpdateParent` marker: one that comes after makes it moot
-  (empty: nothing failed) -/
-  pending : String
   deriving Inhabited
 
 def Progress.none : Progress :=
-  ⟨0, ByteArray.empty, 0, 0, 0, 0, 0, 0, ByteArray.empty, ByteArray.empty, "", 0, ByteArray.empty, ByteArray.empty, 0, "", 0, 0, ""⟩
+  ⟨0, ByteArray.empty, 0, 0, 0, 0, 0, 0, ByteArray.empty, ByteArray.empty, "", 0, ByteArray.empty, ByteArray.empty, 0, ""⟩
 
 /-- Checks the entries of the data shreds from `st.shreds` up to `upTo` (which must end a batch, or the
 block): each transaction's signatures, the proof of history from `st.hash` on (from the first entry's
 own hash if `st.hash` is empty), and the block's markers. `first` is the block's first shred's header. A
-block's shreds can be checked this way a stretch at a time, as they arrive. What fails before an
-`UpdateParent` marker is `pending`, not `error`, and what follows it up to the marker is not looked at;
-at the marker the checks start again, the proof of history from the first entry after it (whose hash is
-taken on trust: it follows the blockhash of the parent the marker names). -/
+block's shreds can be checked this way a stretch at a time, as they arrive. -/
 def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first : Shred.Header) : Progress := Id.run do
   let mut hash := st0.hash
   let mut entries := st0.entries
@@ -202,44 +138,15 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
   let mut firstMixin := st0.firstMixin
   let mut firstHash := st0.firstHash
   let mut counted := st0.counted
-  let mut update := st0.update
-  let mut newParent := st0.newParent
-  let mut pending := st0.pending
-  -- (only the first block of a window can have an `UpdateParent` marker: in another, a failure is final at once)
-  let mayUpdate := first.slot % 4 == 0
-  for piece in batchesAt shreds st0.shreds upTo do
-    let batch := piece.2
+  for batch in batchesIn shreds st0.shreds upTo do
     bytes := bytes + batch.size.toUInt64
     if batch.size >= 13 && Wire.u64 batch 0 == 0 then
       -- a block marker instead of entries: version, kind, length, contents
       let length := (Wire.u16 batch 11).toNat
       if Wire.u16 batch 8 != 1 || 13 + length > batch.size then
-        if mayUpdate && update == 0 then
-          if pending == "" then
-            pending := "a block marker is malformed"
-        else
-          return { st0 with error := "a block marker is malformed" }
-      else
+        return { st0 with error := "a block marker is malformed" }
       let kind := Wire.u8 batch 10
-      if kind == 2 then
-        -- fast leader handover: the block starts again here, on the parent the marker names
-        let why := updateWhy first piece.1 batch length update (if update == 0 then parentId else ByteArray.empty)
-        if why != "" then
-          return { st0 with error := why }
-        update := piece.1
-        newParent := Wire.u64 batch 14
-        parentId := batch.extract 22 54
-        pending := ""
-        hash := ByteArray.empty
-        counted := 0
-        firstCount := 0
-        firstMixin := ByteArray.empty
-        firstHash := ByteArray.empty
-        bankHash := ByteArray.empty
-        producer := ""
-      else if pending != "" then
-        pure ()
-      else if kind == 1 && length >= 41 then
+      if kind == 1 && length >= 41 then
         -- header: the parent slot and the parent block's id
         if Wire.u64 batch 14 != first.slot - first.parentOffset then
           return { st0 with error := "the block's header names a different parent than its shreds" }
@@ -250,19 +157,14 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
         let n := (Wire.u8 batch 54).toNat
         if 55 + n <= batch.size then
           producer := printable (batch.extract 55 (55 + n))
-    else if pending != "" then
-      -- (what follows a failure, before an `UpdateParent` marker, is not looked at)
-      pure ()
     else
-     let mut why := ""
      match Entry.parseBatchKeeping batch true with
-     | none => why := s!"the entries after entry {entries} do not parse"
+     | none => return { st0 with error := s!"the entries after entry {entries} do not parse" }
      | some (parsed, txs) =>
        let mut txAt := 0
        for e in parsed do
          if e.numHashes > Entry.maxHashes - counted then
-           why := s!"entry {entries} takes the block past the {Entry.maxHashes} hashes a slot may stand for"
-           break
+           return { st0 with error := s!"entry {entries} takes the block past the {Entry.maxHashes} hashes a slot may stand for" }
          counted := counted + e.numHashes
          let mut sigs : Array ByteArray := Array.emptyWithCapacity (e.count * 2)
          let next := txAt + e.count
@@ -270,40 +172,29 @@ def entriesFrom (shreds : Array ByteArray) (upTo : Nat) (st0 : Progress) (first 
            for h : k in [txAt:next] do
              let tx := txs[k]'(Nat.lt_of_lt_of_le h.upper fits)
              if !tx.verify then
-               why := s!"a transaction in entry {entries} has an invalid signature"
-               break
+               return { st0 with error := s!"a transaction in entry {entries} has an invalid signature" }
              for s in tx.signatures do
                sigs := sigs.push s
              signatures := signatures + tx.signatures.size.toUInt64
          else
-           why := s!"the entries after entry {entries} do not parse"
-           break
-         if why != "" then
-           break
+           return { st0 with error := s!"the entries after entry {entries} do not parse" }
          txAt := next
          let mixin := Entry.signatureRoot sigs
-         -- (the first entry, or the first after an `UpdateParent` marker: what ties the block to its parent)
-         if firstHash.size == 0 then
+         if entries == 0 then
            firstCount := e.numHashes
            firstMixin := mixin
            firstHash := e.hash
          if hash.size == 32 then
            if Entry.expectedWith hash e.numHashes mixin != e.hash then
-             why := s!"proof of history breaks at entry {entries}"
-             break
+             return { st0 with error := s!"proof of history breaks at entry {entries}" }
            hashes := hashes + e.numHashes
          hash := e.hash
          entries := entries + 1
          transactions := transactions + e.count.toUInt64
          if e.count == 0 then
            ticks := ticks + 1
-     if why != "" then
-       if mayUpdate && update == 0 then
-         pending := why
-       else
-         return { st0 with error := why }
   return ⟨upTo, hash, entries, ticks, transactions, signatures, hashes, bytes, parentId, bankHash, producer,
-    firstCount, firstMixin, firstHash, counted, "", update, newParent, pending⟩
+    firstCount, firstMixin, firstHash, counted, ""⟩
 
 /-- How far a block's data shreds, arriving out of order, can be checked yet (`entriesFrom`). The shreds
 `[done, scan)` are known to be here, none of them completing a batch except as `done` already says. Looks on
@@ -383,26 +274,18 @@ def verifyFrom (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
   if pre.error != "" then
     return failed pre.error
   -- entries checked before the parent's blockhash was known took the first entry's hash on trust: it is
-  -- checked now, as `entriesFrom` checks the first entry when it starts from `previous` (`previous` is the
-  -- blockhash of the parent the shreds name: after an `UpdateParent` marker, the first entry follows another
-  -- block's, and the entries before the marker do not count; a break there counts only if no marker follows)
-  let broken := pre.update == 0 && pre.entries != 0 && previous.size == 32
-    && Entry.expectedWith previous pre.firstCount pre.firstMixin != pre.firstHash
-  if broken && first.slot % 4 != 0 then
+  -- checked now, as `entriesFrom` checks the first entry when it starts from `previous`
+  if pre.entries != 0 && previous.size == 32 && Entry.expectedWith previous pre.firstCount pre.firstMixin != pre.firstHash then
     return failed "proof of history breaks at entry 0"
-  let from_ := if pre.update != 0 then pre
-    else if pre.entries == 0 then { pre with hash := previous }
-    else if broken then { pre with pending := if pre.pending == "" then "proof of history breaks at entry 0" else pre.pending }
+  let from_ := if pre.entries == 0 then { pre with hash := previous }
     else if previous.size == 32 then { pre with hashes := pre.hashes + pre.firstCount } else pre
   let st := entriesFrom shreds shreds.size from_ first
   if st.error != "" then
     return failed st.error
-  if st.pending != "" then
-    return failed st.pending
   let leader := if leaderAt < candidates.size then candidates.extract leaderAt (leaderAt + 32) else ByteArray.empty
-  return ⟨"", first.slot, (if st.update != 0 then st.newParent else first.slot - first.parentOffset), leader, shreds.size, sets,
-    st.entries.toNat, st.ticks.toNat, st.transactions.toNat, st.signatures.toNat, st.hashes, previous.size == 32 && st.update == 0, st.hash, st.bytes.toNat,
-    st.parentId, st.bankHash, st.producer, Shred.chainedRoot start first, st.firstCount, st.firstMixin, st.firstHash, st.update⟩
+  return ⟨"", first.slot, first.slot - first.parentOffset, leader, shreds.size, sets,
+    st.entries.toNat, st.ticks.toNat, st.transactions.toNat, st.signatures.toNat, st.hashes, previous.size == 32, st.hash, st.bytes.toNat,
+    st.parentId, st.bankHash, st.producer, Shred.chainedRoot start first, st.firstCount, st.firstMixin, st.firstHash⟩
 
 /-- `verifyFrom` with nothing checked yet. -/
 def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) (previous previousRoot : ByteArray)
@@ -474,12 +357,6 @@ must be the parent's blockhash carried forward. -/
 def follows (parentHash parentRoot firstChained : ByteArray) (firstCount : UInt64) (firstMixin firstHash : ByteArray) : Bool :=
   firstChained == parentRoot && Entry.expectedWith parentHash firstCount firstMixin == firstHash
 
-/-- `follows` for a block with an `UpdateParent` marker (`Report.update`): its first entry after the marker
-must be the parent's blockhash carried forward; its first set names the root of another block (the parent
-the shreds name), which ties it to nothing, as Agave checks no chained root under Alpenglow's block ids. -/
-def followsUpdated (parentHash : ByteArray) (firstCount : UInt64) (firstMixin firstHash : ByteArray) : Bool :=
-  Entry.expectedWith parentHash firstCount firstMixin == firstHash
-
 /-- What a block says, for executing it: its transactions in order, and its footer. -/
 structure Contents where
   error : String
@@ -490,17 +367,11 @@ structure Contents where
   bankHash : ByteArray
   producedAt : UInt64
   certificates : ByteArray
-  /-- from the header: the id of the block this one is built on (from the `UpdateParent` marker, if it has one) -/
+  /-- from the header: the id of the block this one is built on -/
   parentId : ByteArray
-  /-- fast leader handover: the shred an `UpdateParent` marker starts at (0: none), and the parent it names.
-  With one, the block is what follows it: `transactions` and the footer are those after it. -/
-  update : Nat
-  newParent : UInt64
   deriving Inhabited
 
-/-- Reads a block's transactions and footer out of its data shreds (all of them, in order). Only an
-`UpdateParent` marker's place (`updateWhy`) is checked here: with one, what comes before it is not read
-(and what fails to parse there does not count), and the block is what follows it. -/
+/-- Reads a block's transactions and footer out of its data shreds (all of them, in order). Nothing is verified here. -/
 def contents (shreds : Array ByteArray) : Contents := Id.run do
   let mut transactions : Array Tx.Transaction := Array.emptyWithCapacity 512
   let mut blockhash := ByteArray.empty
@@ -508,38 +379,11 @@ def contents (shreds : Array ByteArray) : Contents := Id.run do
   let mut producedAt : UInt64 := 0
   let mut certificates := ByteArray.empty
   let mut parentId := ByteArray.empty
-  let mut update := 0
-  let mut newParent : UInt64 := 0
-  let mut pending := ""
-  let first := if h : 0 < shreds.size then Shred.parse (shreds[0]'h) else Shred.malformed
-  let mayUpdate := first.ok && first.slot % 4 == 0
-  for piece in batchesAt shreds 0 shreds.size do
-    let batch := piece.2
+  for batch in batches shreds do
     if batch.size >= 13 && Wire.u64 batch 0 == 0 then
       let length := (Wire.u16 batch 11).toNat
       if Wire.u16 batch 8 != 1 || 13 + length > batch.size then
-        if mayUpdate && update == 0 then
-          if pending == "" then
-            pending := "a block marker is malformed"
-        else
-          return ⟨"a block marker is malformed", transactions, blockhash, bankHash, 0, certificates, parentId, update, newParent⟩
-      else if Wire.u8 batch 10 == 2 then
-        let why := updateWhy first piece.1 batch length update (if update == 0 then parentId else ByteArray.empty)
-        if why != "" then
-          return ⟨why, transactions, blockhash, bankHash, 0, certificates, parentId, update, newParent⟩
-        -- the block starts again: nothing before the marker is executed
-        update := piece.1
-        newParent := Wire.u64 batch 14
-        parentId := batch.extract 22 54
-        transactions := Array.emptyWithCapacity 512
-        blockhash := ByteArray.empty
-        bankHash := ByteArray.empty
-        producedAt := 0
-        certificates := ByteArray.empty
-        pending := ""
-      else if pending != "" then
-        pure ()
-      else
+        return ⟨"a block marker is malformed", transactions, blockhash, bankHash, 0, certificates, parentId⟩
       if Wire.u8 batch 10 == 1 && length >= 41 then
         parentId := batch.extract 22 54
       if Wire.u8 batch 10 == 0 && length >= 42 then
@@ -548,33 +392,16 @@ def contents (shreds : Array ByteArray) : Contents := Id.run do
         let n := (Wire.u8 batch 54).toNat
         if 55 + n <= 13 + length then
           certificates := batch.extract (55 + n) (13 + length)
-    else if pending != "" then
-      pure ()
     else
       -- the batch's transactions as parsing it found them, rather than parsed again from each entry's start
       match Entry.parseBatchKeeping batch true with
-      | none =>
-        if mayUpdate && update == 0 then
-          pending := "the entries do not parse"
-        else
-          return ⟨"the entries do not parse", transactions, blockhash, bankHash, 0, certificates, parentId, update, newParent⟩
+      | none => return ⟨"the entries do not parse", transactions, blockhash, bankHash, 0, certificates, parentId⟩
       | some (parsed, txs) =>
         for tx in txs do
           transactions := transactions.push tx
         if h : parsed.size ≠ 0 then
           blockhash := parsed[parsed.size - 1].hash
-  if pending != "" then
-    return ⟨pending, transactions, blockhash, bankHash, 0, certificates, parentId, update, newParent⟩
-  return ⟨"", transactions, blockhash, bankHash, producedAt, certificates, parentId, update, newParent⟩
-
-/-- The block a block is built on, from its shreds and what they say (`contents`): the parent the shreds
-name and the id the header names, or with an `UpdateParent` marker, the parent that names. -/
-def parentOf (shreds : Array ByteArray) (c : Contents) : UInt64 :=
-  if c.update != 0 then c.newParent
-  else if h : 0 < shreds.size then
-    let first := Shred.parse (shreds[0]'h)
-    first.slot - first.parentOffset
-  else 0
+  return ⟨"", transactions, blockhash, bankHash, producedAt, certificates, parentId⟩
 
 /-- The Merkle root of the set a shred belongs to. -/
 def rootOf (shred : ByteArray) : ByteArray := Shred.merkleRoot shred (Shred.parse shred)
@@ -634,11 +461,6 @@ def marker (kind : UInt8) (contents : ByteArray) : ByteArray :=
 /-- The header: the block's parent and the parent's id. -/
 def header (parent : UInt64) (parentId : ByteArray) : ByteArray :=
   marker 1 (Fast.push64 (ByteArray.emptyWithCapacity 40) parent ++ parentId)
-
-/-- Fast leader handover's `UpdateParent` marker (SIMD-0337): the parent the block goes on from, and its id.
-It goes at the start of a piece, and so of a set of shreds (`make`), only in the first block of a window. -/
-def updateParent (parent : UInt64) (parentId : ByteArray) : ByteArray :=
-  marker 2 (Fast.push64 (ByteArray.emptyWithCapacity 40) parent ++ parentId)
 
 /-- The footer: the bank hash after the block, when it was made (nanoseconds), the producer's name, and the
 certificates, as `Alpenglow.parse` reads them (three absent ones are three zero bytes). -/

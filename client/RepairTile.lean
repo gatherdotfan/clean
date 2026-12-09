@@ -87,10 +87,8 @@ def answer (spool : String) (p : ByteArray) : IO (Array ByteArray × ByteArray) 
     let id := if kind == 14 then p.extract 156 188 else p.extract 152 184
     if hs : 0 < shreds.size then
       let first := Shred.parse shreds[0]
-      -- (a block with fast leader handover's `UpdateParent` marker: the parent that names, as in its id)
-      let block := Block.contents shreds
-      let parent := Block.parentOf shreds block
-      let parentId := block.parentId
+      let parent := slot - first.parentOffset
+      let parentId := (Block.contents shreds).parentId
       let nodes := Block.idTree shreds parent parentId
       let sets := (shreds.size + 31) / 32
       let root := if hn : 0 < nodes.size then nodes[nodes.size - 1] else ByteArray.empty

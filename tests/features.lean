@@ -12,7 +12,7 @@ def main : IO Unit := do
   let feature := Features.program
   let system := Sbpf.systemProgram
   let waiting := (ByteArray.empty.push 0) ++ Sbpf.zeros ByteArray.empty 8
-  -- of the 36: the sha512 call waits; the CPI depth is on since slot 400; full inflation is on, but only from
+  -- of the 35: the sha512 call waits; the CPI depth is on since slot 400; full inflation is on, but only from
   -- slot 2,000; the 2,575 rent waits with nothing in its account; a key the system owns (only funded)
   let mut accounts : Array Sbpf.Account := Array.emptyWithCapacity keys.size
   for hi : i in [0:keys.size] do

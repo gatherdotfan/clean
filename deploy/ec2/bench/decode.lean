@@ -34,7 +34,7 @@ def reference (shreds : Array ByteArray) : Block.Contents := Id.run do
     if batch.size >= 13 && Wire.u64 batch 0 == 0 then
       let length := (Wire.u16 batch 11).toNat
       if Wire.u16 batch 8 != 1 || 13 + length > batch.size then
-        return ⟨"a block marker is malformed", transactions, blockhash, bankHash, 0, certificates, parentId, 0, 0⟩
+        return ⟨"a block marker is malformed", transactions, blockhash, bankHash, 0, certificates, parentId⟩
       if Wire.u8 batch 10 == 1 && length >= 41 then
         parentId := batch.extract 22 54
       if Wire.u8 batch 10 == 0 && length >= 42 then
@@ -45,7 +45,7 @@ def reference (shreds : Array ByteArray) : Block.Contents := Id.run do
           certificates := batch.extract (55 + n) (13 + length)
     else
       match Entry.parseBatch batch with
-      | none => return ⟨"the entries do not parse", transactions, blockhash, bankHash, 0, certificates, parentId, 0, 0⟩
+      | none => return ⟨"the entries do not parse", transactions, blockhash, bankHash, 0, certificates, parentId⟩
       | some parsed =>
         for e in parsed do
           let mut o := e.start
@@ -54,7 +54,7 @@ def reference (shreds : Array ByteArray) : Block.Contents := Id.run do
             o := next
             transactions := transactions.push tx
           blockhash := e.hash
-  return ⟨"", transactions, blockhash, bankHash, producedAt, certificates, parentId, 0, 0⟩
+  return ⟨"", transactions, blockhash, bankHash, producedAt, certificates, parentId⟩
 
 def num (b : ByteArray) (n : Nat) : ByteArray := Wire.putU64 b n.toUInt64
 

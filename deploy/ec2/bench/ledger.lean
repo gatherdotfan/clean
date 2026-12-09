@@ -583,7 +583,7 @@ def main : IO Unit := do
     manifest.blockhash, recent, manifest.capitalization, manifest.blockHeight, machine, manifest,
     LeaderSchedule.table manifest 1, LeaderSchedule.table manifest 2, Array.emptyWithCapacity 0, 0, ByteArray.empty,
     Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, manifest.lamportsPerSignature,
-    manifest.signatureCount⟩
+    manifest.signatureCount, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0⟩
   let o := Options.plain
   -- ---- who pays: the richest identity, then the payers it funds
   let voters := (stakesOf manifest (epochOf manifest manifest.slot)).voters
