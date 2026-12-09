@@ -6,7 +6,8 @@ import Sys
 rt/Rt.lean's allocator never gives back what it carved from its chunks, nor a block of 1 to 64 MiB mapped on its own:
 a block let go of goes to the free list of its class, for the next request of that class only. So what a process holds
 is, class by class, the most that class ever had in use at once, and a process whose mix of sizes shifts holds more
-and more of them. These figures say where it is, for the `mem` lines of `leansol replay` (`RunReplay.memLines`) and
+and more of them, unless it gives the larger classes' free blocks back at times it chooses (`giveBack`). These figures
+say where it is, for the `mem` lines of `leansol replay` (`RunReplay.memLines`) and
 of its workers (`Parallel.worker`).
 
 The runtime counts only where it asks the system for memory or carves a block (`Rt.mappedBytes`, `Rt.carved`,
@@ -89,5 +90,100 @@ def line (walkMost : UInt64) : IO String := do
       taken := put taken best 1
       top := top ++ s!"{if top == "" then "" else ", "}{classSize best} B {mb (at_ held best)} MB ({mb (at_ free best)} free)"
   return s!"mapped {mb mapped} MB: small classes {mb smallCarved} MB carved, {if stopped then "at least " else ""}{mb smallFree} MB free ({walked} blocks walked); larger classes {mb largeCarved} MB carved, {mb largeFree} MB free; chunk end {mb tail} MB; in use {if stopped then "at most " else ""}{mb inUse} MB; most held: {if top == "" then "-" else top}"
+
+-- ------------------------------------------------------------ giving back
+
+/-- What `giveBack` gave back: the bytes of free blocks of 2 to 64 MiB unmapped, and how many blocks; the bytes of
+the pages of free blocks of 8 KiB to 1 MiB the kernel was told it may take (`MADV_DONTNEED`: some may have been gone
+already), and how many blocks; and the bytes of free blocks kept as they were, each class's reserve. -/
+structure Given where
+  unmapped : UInt64 := 0
+  unmappedBlocks : UInt64 := 0
+  advised : UInt64 := 0
+  advisedBlocks : UInt64 := 0
+  kept : UInt64 := 0
+
+/-- What this process has in memory (the second number of /proc/self/statm, in pages of 4 KiB), in bytes; 0 if
+that cannot be read. -/
+def resident : IO UInt64 := do
+  let b ← Sys.readFile "/proc/self/statm" 256
+  let mut field := 0
+  let mut n : UInt64 := 0
+  for h : k in [0:b.size] do
+    let c := (b[k]'h.upper).toUInt64
+    if c == 32 then
+      field := field + 1
+      if field == 2 then
+        break
+    else if field == 1 && c >= 48 && c <= 57 then
+      n := n * 10 + (c - 48)
+  return n * 4096
+
+/-- Gives the system back the memory of free blocks of the larger classes, past a reserve of `reserve` bytes in each
+class, for a process whose use of memory has fallen from a peak (at a safe point: the time it takes, and the page
+faults of the blocks used again after it, come there and not on every request). In each class's free list, the blocks
+at its head, the ones the next requests take, are kept as they are while they come to no more than `reserve` bytes;
+of those after them:
+
+- a block of 2 to 64 MiB, mapped on its own (`Rt.allocSlow`), is unmapped and leaves its list;
+- a block of 8 KiB to 1 MiB stays on its list but is told to the kernel as not needed (`MADV_DONTNEED`), every page
+  that lies wholly within it but the first, which holds its link in the list: those pages are the system's again
+  until the block is next used, and then read as zeros, which is as good as anything else a block taken from a list
+  holds. A block of 1 MiB may be carved from a chunk or mapped on its own, which its list does not tell apart, so that
+  class too is only told so. Smaller blocks have no whole page past their first, and are left alone.
+
+Blocks of up to 1 KiB, carved from chunks of 4 MiB, are not given back: a chunk could be unmapped only once every
+block carved from it is free, and the allocator does not know that without counting, at every request and every
+release, the blocks of each chunk in use (which leanc emits in place, a few instructions with no room for it), or
+walking every free list to sum each chunk's free blocks, and with blocks that live long scattered through the
+chunks few would ever be all free. A process whose memory is its arena (`Rt.arena`) gives nothing back: its memory
+is meant to stay as it was mapped. The counts the `mem` lines read (`Rt.mappedBytes`, `Rt.carved`, `Rt.largeFree`)
+follow what is unmapped. -/
+def giveBack (reserve : UInt64) : IO Given := do
+  if (← Mem.load64 Rt.arenaMode) != 0 then
+    return {}
+  let mut g : Given := {}
+  -- (from 8 KiB, class 2, to 64 MiB, class 15)
+  for ii in [2:16] do
+    let i := ii.toUInt64
+    let cls := (2048 : UInt64) <<< i
+    let mapped := cls >= 2 * Rt.bigThreshold
+    -- (`prev`: the word that points to `p`, the list's head or the link of the block before it)
+    let mut prev := Rt.largeSlot i
+    let mut p ← Mem.load64 prev
+    let mut kept : UInt64 := 0
+    while p != 0 do
+      let next ← Mem.load64 p
+      if kept + cls <= reserve then
+        kept := kept + cls
+        prev := p
+      else if mapped then
+        Mem.store64 prev next
+        let _ ← Sys.syscall 11 (p - 40) (cls + 4096) 0 0 0 0
+        Mem.store64 Rt.mappedBytes ((← Mem.load64 Rt.mappedBytes) - (cls + 4096))
+        let c := Rt.carved + (65 + i) * 8
+        Mem.store64 c ((← Mem.load64 c) - cls)
+        Mem.store64 (Rt.largeFree + 8 * i) ((← Mem.load64 (Rt.largeFree + 8 * i)) - 1)
+        g := { g with unmapped := g.unmapped + cls, unmappedBlocks := g.unmappedBlocks + 1 }
+      else
+        let a := (p + 8 + 4095) &&& Rt.errorFloor
+        let b := (p + cls) &&& Rt.errorFloor
+        if b > a then
+          let _ ← Sys.syscall 28 a (b - a) 4 0 0 0
+          g := { g with advised := g.advised + (b - a), advisedBlocks := g.advisedBlocks + 1 }
+        prev := p
+      p := next
+    g := { g with kept := g.kept + kept }
+  return g
+
+/-- `giveBack`, said as a `mem` line: what it gave back, what the process had in memory before and after (`resident`),
+and how long it took. -/
+def giveBackLine (reserve : UInt64) : IO String := do
+  let before ← resident
+  let started ← Sys.nowUs
+  let g ← giveBack reserve
+  let took := (← Sys.nowUs) - started
+  let after ← resident
+  return s!"gave back {mb g.unmapped} MB unmapped ({g.unmappedBlocks} blocks of 2 to 64 MiB), {mb g.advised} MB not needed ({g.advisedBlocks} blocks of 8 KiB to 1 MiB), {mb g.kept} MB kept free in reserve; resident {mb before} MB before, {mb after} MB after · {took} us"
 
 end Alloc

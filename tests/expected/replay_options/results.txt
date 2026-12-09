@@ -22,6 +22,10 @@ stderr
 leansol replay: --blake3 takes native or lean, not "invalid"
 @usage@
 
+giveback exit 1
+stdout
+stderr
+leansol replay: --give-back takes a number of MiB, or off, not invalid
 unknown exit 1
 stdout
 stderr

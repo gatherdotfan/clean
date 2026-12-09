@@ -103,7 +103,7 @@ def errorFloor : UInt64 := 0xFFFFFFFFFFFFF000
 chunk (never in the few instructions that take a block from a free list or put one back, which leanc emits in place
 for the small classes): bytes it has mapped, less those it unmapped; from `carved`, for each class (as its free
 list's place: `freeLists + 8 * class`, plus `carved - freeLists`), the bytes of blocks it ever made of that class,
-which are its own for good (a block given back goes to its class's list); from `largeFree`, for each of the larger
+which are its own for good (a block given back goes to its class's list), until `Alloc.giveBack` unmaps it; from `largeFree`, for each of the larger
 classes (from 2 KiB), how many of its blocks are on its list now. -/
 def mappedBytes : UInt64 := 0x20000F40
 def carved : UInt64 := 0x20000400
@@ -184,6 +184,8 @@ def panicMsg (msg line : UInt64) : IO Unit := do
 -- the next request of its class (a fresh mapping costs a page fault for
 -- every page touched, which for buffers of megabytes that live for a moment
 -- is most of their cost). Anything larger goes straight to mmap/munmap.
+-- Nothing on the lists goes back to the system unless the program asks, at a
+-- time it chooses (`Alloc.giveBack`, in lib/Alloc.lean).
 -- `free` is always told the size that was requested, so objects carry no
 -- allocator header.
 --
