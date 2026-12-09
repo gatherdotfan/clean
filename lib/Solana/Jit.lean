@@ -436,9 +436,17 @@ Such a stretch is only ever added to (`Sbpf.Program.extendShared`): no jump in i
 it is never given back (`empty`). -/
 def sharedAt : Nat := tableAt - 8
 /-- How many programs' code processes can share (`Fast.codeShare`), and how many bytes of machine code the
-shared stretches may take before a program's is no longer shared (each process then makes its own). -/
+shared stretches may take before a program's is no longer shared (each process then makes its own), unless the
+directory's first entry says otherwise (`sharedMostOf`). -/
 def sharedEntries : UInt64 := 65536
 def sharedMost : UInt64 := 0x100000000
+
+/-- The bytes of shared code made before a program met first is no longer shared, for the directory at `dir`: what
+its first entry's second word says (`replay --shared-code-most`), or `sharedMost` if it says nothing. Programs already
+shared go on adding to their code past it: it bounds what new programs bring. -/
+def sharedMostOf (dir : UInt64) : UInt64 :=
+  let most := Fast.codeRead (dir + 8)
+  if most == 0 then sharedMost else most
 /-- How many times a process looks at a shared program's entry that another is making before it makes code
 of its own (`Sbpf.Program.translatedAs`): about a millisecond, many times what making it takes. -/
 def sharedLooks : Nat := 200000

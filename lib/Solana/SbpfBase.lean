@@ -1137,8 +1137,9 @@ for it (`replay --shared-code`), if it did: the first of them to need a version'
 its stretch, marked shared (`Jit.sharedAt`), and notes it in the directory; the others find it there, and
 add to it as its parts first run in each (`extendShared`). A program whose entry is being made by another,
 or was left half made (by one that stopped), or that finds the directory full or the shared code at
-`Jit.sharedMost`, has a stretch of its own, as without a directory. The directory's first entry counts the
-bytes of shared code made; each other is a version's: its two keys, then its stretch (0 until made). -/
+`Jit.sharedMostOf`, has a stretch of its own, as without a directory. The directory's first entry counts the
+bytes of shared code made, then says how many may be (0: `Jit.sharedMost`); each other is a version's: its two
+keys, then its stretch (0 until made). -/
 def Program.translatedAs (p : Program) (id : ByteArray) : Program := Id.run do
   let dir := Fast.codeShared p.count.toUInt64
   if dir == 0 || !p.translatable then
@@ -1170,7 +1171,7 @@ def Program.translatedAs (p : Program) (id : ByteArray) : Program := Id.run do
         return p.translated
       i := i % (Jit.sharedEntries - 1) + 1
     else if w == 0 then
-      if Fast.codeRead dir >= Jit.sharedMost then
+      if Fast.codeRead dir >= Jit.sharedMostOf dir then
         return p.translated
       -- (taken by another meanwhile: looked at again)
       if Fast.codeSwap e 0 h1 == 0 then

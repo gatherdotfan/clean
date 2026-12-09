@@ -16,6 +16,9 @@ need it made it, and adds to it as the program's parts first run in each.
    added a run. The next process to run that program must run it as the interpreter does, and not wait for
    the one killed (nothing here waits for another process: a process that finds an entry being made makes
    code of its own).
+4. Once the shared code made passes what new programs may bring (`Jit.sharedMostOf`, set here just above what
+   is made so far), a version met after has code of its own in each process, while one shared before is still
+   found shared; each runs as the interpreter does.
 
 Native only: under the official toolchain there is no machine code, and it forks and kills processes. -/
 
@@ -155,3 +158,22 @@ def main : IO Unit := do
     if st == 9 then
       killed := killed + 1
   IO.println s!"20 processes killed while making a program's code (by SIGKILL: {killed}); the next ran it as the interpreter: {fine} of 20"
+  -- 4. past what new programs may bring (`Jit.sharedMostOf`): set just above what is made so far
+  let made := Fast.codeRead dir
+  let capSet := Fast.codeSwap (dir + 8) 0 (made + 1) == 0
+  -- (in turn: a version met before the bound is reached, whose runs pass it; then one met after; then the first again)
+  let mut seen : Array UInt64 := Array.emptyWithCapacity 3
+  for step in [0:3] do
+    let since : UInt64 := if step == 1 then 401 else 400
+    let want := interpreted image id since s!"capped {step}"
+    let pid ← Sys.fork
+    if pid == 0 then
+      Sys.dieWithParent
+      let p := shared image id since
+      let isShared := p.native != 0 && Fast.codeRead (p.native - Jit.entryAt.toUInt64 + Jit.sharedAt.toUInt64) != 0
+      let same := translatedRun p id s!"capped {step}" == want
+      Sys.exit ((if same then 0 else 1) + (if isShared then 2 else 0) + (if p.native != 0 then 4 else 0))
+      return
+    seen := seen.push ((← waitFor pid) >>> 8)
+  -- (6: as the interpreter, shared, with machine code; 4: as the interpreter, its own machine code)
+  IO.println s!"past the bound ({capSet}): met before it, shared and as the interpreter {seen[0]! == 6}; met after it, code of its own and as the interpreter {seen[1]! == 4}; the first again, still shared and as the interpreter {seen[2]! == 6}"

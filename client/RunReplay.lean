@@ -89,6 +89,8 @@ def usage : String :=
   "                 without verifying it again. Default: each worker verifies each program it reads\n" ++
   "  --shared-code  with --workers: the programs' machine code is shared by this process and the workers: what\n" ++
   "                 one translates the others run. Default: each translates each program it runs itself\n" ++
+  "  --shared-code-most N  with --shared-code: once N MB of shared machine code are made (default 4,096), the\n" ++
+  "                 programs met since have code of their own in each process; those shared go on adding to theirs\n" ++
   "  --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go\n" ++
   "                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go\n" ++
   "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one\n" ++
@@ -2634,6 +2636,9 @@ def memLines (world : World) (final : Chain) (waiting : Array Waiting) (tree : A
   let lines ← Parallel.memLines workerFiles
   for hi : i in [0:lines.size] do
     IO.println s!"mem          worker {i}: {lines[i]'hi.upper}"
+  let shared ← Parallel.sharedCodeLine started
+  if shared != "" then
+    IO.println s!"mem          {shared}"
 
 /-- `--give-back off`, and the default: memory is never given back (`--give-back 8`, a reserve of 8 MiB in each of
 the allocator's larger classes, is the one measured). -/
@@ -6343,6 +6348,9 @@ structure ReplayOptions where
   /-- `--shared-code`: the programs' machine code shared by this process and the workers (`Fast.codeShare`,
   `Sbpf.Program.translatedAs`) -/
   sharedCode : Bool := false
+  /-- `--shared-code-most`: the bytes of shared machine code new programs may bring (`Jit.sharedMostOf`; 0:
+  `Jit.sharedMost`) -/
+  sharedCodeMost : UInt64 := 0
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -6393,6 +6401,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut stakesCache := false
   let mut verifiedRecord := false
   let mut sharedCode := false
+  let mut sharedCodeMost : UInt64 := 0
   let mut criticalPath := false
   let mut conflicts := false
   let mut mainStubs := false
@@ -6525,6 +6534,17 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
         else
           fail s!"--token-native takes off, on or shadow, not \"{v}\"\n{usage}"
           return none
+      else if a == "--shared-code-most" then
+        -- (a number of MB, at least 1)
+        match RunProgram.number v with
+        | some mb =>
+          if mb == 0 || mb > 0xFFFFFFFFFFF then
+            fail s!"--shared-code-most takes 1 to {0xFFFFFFFFFFF} MB, not {v}\n{usage}"
+            return none
+          sharedCodeMost := 1048576 * mb
+        | none =>
+          fail s!"--shared-code-most needs a number of MB, not \"{v}\"\n{usage}"
+          return none
       else if a == "--program-cache" then
         -- (a number of MB, 0 for no bound: anything else is refused, not taken as 0)
         match RunProgram.number v with
@@ -6629,7 +6649,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
     keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird,
-    verifiedRecord := verifiedRecord, sharedCode := sharedCode }
+    verifiedRecord := verifiedRecord, sharedCode := sharedCode,
+    sharedCodeMost := sharedCodeMost }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6746,8 +6767,12 @@ def run (opts : ReplayOptions) : IO Unit := do
     IO.eprintln s!"leansol replay: cannot write {recordFile}: the workers verify every program they read"
   -- (with --shared-code, the memory for machine code made now, so that the workers forked below share it, and
   -- with it the programs' code: `Sbpf.Program.translatedAs`)
-  if workerCount != 0 && opts.sharedCode && Fast.codeShare Jit.sharedEntries == 0 then
-    IO.eprintln "leansol replay: cannot share machine code here: each process translates the programs it runs"
+  if workerCount != 0 && opts.sharedCode then
+    let dir := Fast.codeShare Jit.sharedEntries
+    if dir == 0 then
+      IO.eprintln "leansol replay: cannot share machine code here: each process translates the programs it runs"
+    else if opts.sharedCodeMost != 0 && Fast.codeSwap (dir + 8) 0 opts.sharedCodeMost != 0 then
+      IO.eprintln "leansol replay: cannot set --shared-code-most: new programs may bring the default"
   if workerCount != 0 then
     -- (every answer ring wakes the one waiter the executor sleeps on)
     let waiter ← Ipc.Waiter.create

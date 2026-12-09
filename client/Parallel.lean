@@ -1090,6 +1090,28 @@ def memLine (m : Sbpf.Machine) : IO String := do
       code := code + Jit.held (p.native - Jit.entryAt.toUInt64) p.count
   return s!"{alloc}; programs {m.programs.size} registered, {bytes / 1048576} MB of files and instructions, {code / 1048576} MB of machine code · {(← Sys.nowUs) - started} us"
 
+/-- With `replay --shared-code`, the `mem` line of the machine code the processes share (`Sbpf.Program.translatedAs`):
+the memory its file holds (its blocks, as the system counts them), the bytes of runs made in shared stretches against
+what new programs may still share (`Jit.sharedMostOf`), whether that is reached (then each process makes the code of
+programs it meets first for itself, and only those already shared go on growing), and how many programs' code is
+shared. "" without it. `_for` keeps the reading where it is made. -/
+def sharedCodeLine (_for : UInt64) : IO String := do
+  let dir := Fast.codeShared _for
+  if dir == 0 then
+    return ""
+  let write ← Mem.load64 (Rt.codeArena + 8)
+  let fd ← Mem.load64 write
+  let st := Sys.scratch 144
+  let r ← Sys.syscall 5 fd (Unsafe.addr st + 24) 0 0 0 0
+  let held ← if Sys.isErr r then pure (0 : UInt64) else Mem.load64 (Unsafe.addr st + 24 + 64)
+  let made := Fast.codeRead dir
+  let most := Jit.sharedMostOf dir
+  let mut programs : UInt64 := 0
+  for i in [1:Jit.sharedEntries.toNat] do
+    if Fast.codeRead (dir + 64 * i.toUInt64 + 16) != 0 then
+      programs := programs + 1
+  return s!"shared machine code: {held * 512 / 1048576} MB in its memory file, {made / 1048576} MB of runs made of {most / 1048576} MB new programs may bring{if made >= most then " (reached: programs met since have code of their own in each process)" else ""}; {programs} programs' code shared"
+
 /-- The workers' `mem` lines (`memLine`, in `memFileOf` each usage file), as they last wrote them ("no sample yet"
 for one that has not: the executor removes an earlier process's before it starts the workers). -/
 def memLines (files : Array String) : IO (Array String) := do

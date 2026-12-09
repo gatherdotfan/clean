@@ -3,3 +3,4 @@ six processes running both programs at once, each as the interpreter (exit statu
 spl_token_2022-10.0.0: found shared here true, holding their runs before any ran here true, and runs here as the interpreter true; given back false
 pinocchio_token_program: found shared here true, holding their runs before any ran here true, and runs here as the interpreter true; given back false
 20 processes killed while making a program's code (by SIGKILL: 20); the next ran it as the interpreter: 20 of 20
+past the bound (true): met before it, shared and as the interpreter true; met after it, code of its own and as the interpreter true; the first again, still shared and as the interpreter true
