@@ -1,7 +1,7 @@
 tables: 20000 puts and drops over 400 addresses in groups of four alike, 4317 let go: every address found as it should be; 281 held, as the list has 281
 the bound: 400 accounts into 40000 bytes: within it, some let go, the rest found, each as it was put in
 no cache: 0 cached; a small one: within its bound; a large one: many cached
-accounts read: the same with every cache; from the cache, each checked against the store: 253 with the small one, 5366 with the large one, of 5766 not held
+accounts read: the same with every cache; from the cache, each checked against the store: 113 with the small one, 5366 with the large one, of 5766 not held
 lattice hashes: every one known is right; the large cache knew more of them than none
 logs of changes: the same bytes
 starting warm: 400 addresses written down (of 0 held and 400 cached), each in the cache as the store has it; a file cut short or of another kind gives none; of a longer file, only the first as many as asked for, read alone

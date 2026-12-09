@@ -524,7 +524,7 @@ def World.allStakeKeys (w : World) (m : Snapshot.Manifest) : ByteArray := Id.run
   return keys ++ w.top.stakes
 
 /-- `a`, its data in an array of its own size if the one it is in has much more room (as one a program grew may):
-the cache counts the data's size (`AccountCache.costOf`), and must not hold more memory than that. -/
+the cache counts the block of the data's size (`AccountCache.costOf`), and must not hold more memory than that. -/
 def tight (a : Sbpf.Account) : IO Sbpf.Account := do
   let room ← Sys.capacityOf a.data
   if room > a.data.size.toUInt64 + 256 then
@@ -604,8 +604,18 @@ def logPart (overlay0 : Accounts.Shard) (pending0 : ByteArray) (held : Held) (sl
     k := k + 1
   return (overlay, pending, k)
 
-/-- Whether what is held stays held after a save (`Held.afterSave`): while there is room. -/
-def Held.staysAfterSave (held : Held) : Bool := held.accounts.size < 1000000 && held.bytes < 2000000000
+/-- The memory what is held takes, as the allocator gives it: each account and what it adds to the lattice hash
+counted as the cache counts its entries (`AccountCache.costOf`). A hash of 2048 bytes takes 4,160, so the accounts'
+data alone (`bytes`) can be less than a third of it. -/
+def Held.realBytes (held : Held) : UInt64 := Id.run do
+  let mut n : UInt64 := 0
+  for hk : k in [0:held.accounts.size] do
+    n := n + AccountCache.costOf (held.accounts[k]'hk.upper) (if h : k < held.hashes.size then held.hashes[k]'h else ByteArray.empty)
+  return n
+
+/-- Whether what is held stays held after a save (`Held.afterSave`): while there is room, at most a million accounts
+taking 2 GB (`realBytes`: their hashes and objects too, not their data alone). -/
+def Held.staysAfterSave (held : Held) : Bool := held.accounts.size < 1000000 && held.realBytes < 2000000000
 
 /-- What is held after a save of `held`: the same accounts, now as the log has them, while there is room; else none. -/
 def Held.afterSave (held : Held) : Held :=
