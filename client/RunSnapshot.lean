@@ -808,6 +808,9 @@ def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : 
       let mut restored := false
       if !(Sys.isErr fd) then
         restored ← Sys.cutTo fd original
+        -- (on the disk before state.json is put back, as a load's files are)
+        if restored then
+          restored ← Sys.sync fd
         Sys.close fd
       if !restored then
         lost := if lost == "" then toString id else s!"{lost}, {id}"
@@ -817,7 +820,7 @@ def putBack (dir : String) (logLengths : Array UInt64) (existing : ByteArray) : 
   if lost != "" then
     IO.println s!"store        {dir}: cannot cut the log of shard {lost} back: load the full snapshot again"
     Sys.exit 2
-  else if (← Sys.writeFileAtomic s!"{dir}/state.json" existing) then
+  else if (← Sys.syncDir dir) && (← Sys.writeFileDurable s!"{dir}/state.json" dir existing) then
     IO.println s!"store        {dir} is back as it was"
   else
     IO.println s!"store        {dir}: cannot write state.json back: load the full snapshot again"
@@ -1452,7 +1455,7 @@ def main : IO Unit := do
           else if entryName == "snapshots/status_cache" then
             statusCache := true
             if !peek then
-              if !(← Sys.writeFileAtomic s!"{load}/status_cache.{if incremental then "new" else "bin"}" content) then
+              if !(← Sys.writeFileDurable s!"{load}/status_cache.{if incremental then "new" else "bin"}" load content) then
                 error := s!"cannot write {dir}/status_cache.bin"
           else if entrySize >= 1024 && manifest.error != "" && pendingManifest.size == 0 then
             pendingManifest := content
@@ -1468,7 +1471,7 @@ def main : IO Unit := do
               if namedSlot != 0 && namedSlot != manifest.slot then
                 error := s!"the archive is named for slot {namedSlot} but holds slot {manifest.slot}"
               if !peek then
-                if !(← Sys.writeFileAtomic s!"{load}/manifest.{if incremental then "new" else "bin"}" bytes) then
+                if !(← Sys.writeFileDurable s!"{load}/manifest.{if incremental then "new" else "bin"}" load bytes) then
                   error := s!"cannot write {dir}/manifest.bin"
                 -- the log needs the accounts' data and 96 bytes for each account
                 let free ← Sys.freeSpace dir
@@ -1685,7 +1688,13 @@ def main : IO Unit := do
     s!"  \"fullSlot\": {if incremental then fullSlot else manifest.slot},\n" ++
     s!"  \"format\": 2,\n  \"shards\": {workers},\n  \"seed\": \"{Hex.encode seedBytes}\",\n  \"accounts\": {live},\n  \"lamports\": {lamports},\n" ++
     s!"  \"dataBytes\": {dataBytes},\n  \"logBytes\": {logBytes}\n" ++ "}\n"
-  if !(← Sys.writeFileAtomic s!"{dir}/state.json" state.toUTF8) then
+  -- (the shards' logs and indexes, the manifest and the status cache are on the disk already, each synced as it
+  -- was finished: their names in the store's directory, created, moved in or removed, are made so too, and the
+  -- marker last, so that a store marked loaded survives the machine stopping at any moment after)
+  if !(← Sys.syncDir dir) then
+    IO.println s!"result       FAILED: cannot sync the directory {dir} to the disk"
+    Sys.exit (if incremental || load != dir then 2 else 1)
+  if !(← Sys.writeFileDurable s!"{dir}/state.json" dir state.toUTF8) then
     IO.println s!"result       FAILED: cannot write {dir}/state.json"
     -- An update or staged replacement removed the old marker before publishing its files.
     Sys.exit (if incremental || load != dir then 2 else 1)

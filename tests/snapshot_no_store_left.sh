@@ -45,8 +45,9 @@ for mode in "" --one-process; do
     { bad "full snapshot of slot 520"; tail -3 $W/load.txt; continue; }
   r=$W/full-marker$mode
   cp -R "$s" "$r" || exit 1
-  # Occupy just the final marker's temporary path before the writer starts.
-  sh -c 'mkdir "$1/state.json.$$.tmp" || exit 3; shift; exec "$@"' sh "$r" \
+  # Occupy just the final marker's temporary path before the writer starts (either name: a durable write's,
+  # state.json.tmp, or an atomic one's, state.json.PID.tmp).
+  sh -c 'mkdir "$1/state.json.$$.tmp" "$1/state.json.tmp" || exit 3; shift; exec "$@"' sh "$r" \
     "$B" snapshot $mode --file "$FULL" --accounts "$r" --workers 4 --replace --nodes 127.0.0.1:9 > "$W/marker.txt" 2>&1
   code=$?
   if [ "$code" -eq 2 ] && [ ! -e "$r/state.json" ] && grep -q "FAILED: cannot write $r/state.json" "$W/marker.txt"; then
