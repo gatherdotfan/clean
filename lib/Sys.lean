@@ -74,6 +74,17 @@ def roomFor (fd : UInt64) (max : Nat) : IO Nat := do
   let size ← Mem.load64 (Unsafe.addr st + 24 + 48)
   return if size == 0 || size >= max.toUInt64 || size >= 0x4000000000000000 then max else (size + 1).toNat
 
+/-- Whether the file open at `fd` is a regular file owned by this process's effective user (fstat: `st_mode`
+at +24, `st_uid` at +28; geteuid). -/
+def isOwnRegularFile (fd : UInt64) : IO Bool := do
+  let st := scratch 144
+  let sp := Unsafe.addr st + 24
+  if isErr (← syscall 5 fd sp 0 0 0 0) then
+    return false
+  if (← Mem.load32 (sp + 24)) &&& 0xf000 != 0x8000 then
+    return false
+  return (← Mem.load32 (sp + 28)) == (← syscall 107 0 0 0 0 0 0)
+
 /-- How many bytes `buf` has room for (its capacity word), whatever was asked for when it was made. -/
 def capacityOf (buf : @& ByteArray) : IO UInt64 := Mem.load64 (Unsafe.addr buf + 16)
 

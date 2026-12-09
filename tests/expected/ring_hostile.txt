@@ -1,0 +1,14 @@
+queued: 5
+first: tag 1, 5 bytes
+next, past three malformed: tag 5, 48 bytes
+then: none, empty true, malformed 3, dropped 0
+a malformed message alone: none, empty true, malformed 4
+by recv: none; by waitPop: none, empty true, malformed 6
+pushed after: 8 of 10, dropped 2
+popped: 8
+a head far ahead: none, skipped 8
+own file: true
+links made: true
+a link to it: false
+a link to nothing: false, made its target: false
+/dev/null: false
