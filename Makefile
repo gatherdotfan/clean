@@ -16,6 +16,8 @@ INCLUDE := -I rt -I lib -I client
 # No code may be able to fail at run time: the build stops unless every check is proven away, and every
 # array index by a proof that Lean's kernel checks (lake build, the CI job "official Lean agrees").
 PROVEN  := --proven "" --kernel ""
+# Extra leanc options for the client, e.g. `make LEANC_FLAGS=--regalloc` (the register-allocating backend).
+LEANC_FLAGS ?=
 
 all: $(LEANC) build/leansol
 
@@ -26,7 +28,7 @@ $(LEANC): $(SEED)
 
 # The client: Lean in, static x86-64 ELF out.
 build/leansol: $(LEANC) $(LEAN_SRC)
-	$(LEANC) -v --whole $(PROVEN) $(INCLUDE) -o $@ client/Main.lean
+	$(LEANC) -v --whole $(LEANC_FLAGS) $(PROVEN) $(INCLUDE) -o $@ client/Main.lean
 
 run: build/leansol
 	./build/leansol

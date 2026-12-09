@@ -4,6 +4,8 @@
 bool opt_verbose;
 Buf map_out;
 const char *opt_map;
+bool opt_regalloc;
+int opt_ra_lo, opt_ra_hi = 1 << 30;
 
 static const char *include_dirs[32];
 static int ninclude;
@@ -65,7 +67,9 @@ static const char *usage =
     "  --unproven PREFIX  list the checks in the functions so named that are not (\"\" for all)\n"
     "  --kernel PREFIX    fail unless every bounds check in the functions so named carries a proof (a[i], a[i]'h) for Lean's kernel\n"
     "  --whole            prove across functions too: what callers pass and what is returned (slower)\n"
-    "  --keep-checks      emit the proven checks all the same: one that fires is a wrong proof\n";
+    "  --keep-checks      emit the proven checks all the same: one that fires is a wrong proof\n"
+    "  --regalloc         compile with the register-allocating backend (leanc/ra.c) what it supports\n"
+    "  --regalloc-only LO:HI  ... only the functions at positions LO to HI-1 of the work list (to bisect)\n";
 
 static int real_main(int argc, char **argv) {
   const char *out = "a.out", *input = NULL;
@@ -81,6 +85,16 @@ static int real_main(int argc, char **argv) {
     else if (intern(a) == intern("--keep-checks")) opt_keep_checks = true;
     else if (intern(a) == intern("--kernel") && i + 1 < argc && nopt_kernel < 16) opt_kernel[nopt_kernel++] = argv[++i];
     else if (intern(a) == intern("--whole")) opt_whole = true;
+    else if (intern(a) == intern("--regalloc")) opt_regalloc = true;
+    else if (intern(a) == intern("--regalloc-only") && i + 1 < argc) {
+      const char *r = argv[++i];
+      opt_regalloc = true;
+      opt_ra_lo = opt_ra_hi = 0;
+      while (*r >= '0' && *r <= '9') opt_ra_lo = opt_ra_lo * 10 + (*r++ - '0');
+      if (*r++ != ':') fatal("--regalloc-only takes LO:HI");
+      while (*r >= '0' && *r <= '9') opt_ra_hi = opt_ra_hi * 10 + (*r++ - '0');
+      if (*r) fatal("--regalloc-only takes LO:HI");
+    }
     else if (a[0] == '-') {
       plat_write(2, usage, strlen(usage));
       return 2;
@@ -125,6 +139,7 @@ static int real_main(int argc, char **argv) {
     static const char *what[] = {"array accesses", "Nat operations", "Option.get!", "matches", "panic!"};
     for (int k = 0; k < 5; k++)
       buf_fmt(&b, "leanc: %s proven never to fail: %d of %d (by Lean's kernel: %d)\n", what[k], prove_done[k], prove_total[k], prove_kernel[k]);
+    if (opt_regalloc) buf_fmt(&b, "leanc: register-allocating backend: %d functions, %d bytes of code\n", ra_funcs, ra_bytes);
     plat_write(2, b.p, b.len);
   }
   return 0;
