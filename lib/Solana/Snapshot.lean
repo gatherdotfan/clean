@@ -1,3 +1,4 @@
+import Crypto.Sha256
 import Solana.Wire
 import Solana.LtHash
 import Solana.SlotTime
@@ -437,5 +438,32 @@ def parse (b : ByteArray) : Manifest := Id.run do
     signatureCount, tickHeight, ticksPerSlot, hashesPerTick, lamportsPerSignature, slotsPerEpoch, leaderScheduleOffset, warmup,
     firstNormalEpoch, firstNormalSlot, leader, blockhashes, queue, lastHashIndex, voteCount, delegations, epochStakes, ltHash, blockId, inflation, stakeKeys,
     nsPerSlot, perYear, #[⟨0, nsPerSlot, perYear⟩], governor, 0, hardForks, maxAge⟩
+
+/-- How many hard forks `forks` (`Manifest.hardForks`: 16 bytes each, the slot and how many there were at it)
+puts between a bank's parent slot and its own: those at a slot above `parent` and up to `slot`. When it is not
+0, the bank hash takes it in (`HardForks::get_hash_data`: the count as 8 bytes, hashed after the rest). -/
+def forksCrossed (forks : ByteArray) (parent slot : UInt64) : UInt64 := Id.run do
+  let mut n : UInt64 := 0
+  for i in [0:forks.size / 16] do
+    let at_ := Wire.u64 forks (16 * i)
+    if parent < at_ && slot >= at_ then
+      n := n + Wire.u64 forks (16 * i + 8)
+  return n
+
+/-- `hash`, a bank hash worked out from its parts, as the hard forks crossed (`forksCrossed`) leave it: as it
+is if none, else hashed again with their count (`Bank::hash_internal_state`). -/
+def withForks (hash : ByteArray) (forks : ByteArray) (parent slot : UInt64) : ByteArray :=
+  let n := forksCrossed forks parent slot
+  if n == 0 then hash else Sha256.hash (hash ++ Wire.putU64 (ByteArray.emptyWithCapacity 8) n)
+
+/-- The slot of the last hard fork at or below `slot`, 0 if none (what the `LastRestartSlot` sysvar holds:
+`Bank::update_last_restart_slot`). -/
+def lastRestart (forks : ByteArray) (slot : UInt64) : UInt64 := Id.run do
+  let mut last : UInt64 := 0
+  for i in [0:forks.size / 16] do
+    let at_ := Wire.u64 forks (16 * i)
+    if at_ <= slot && at_ > last then
+      last := at_
+  return last
 
 end Snapshot
