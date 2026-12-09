@@ -335,14 +335,20 @@ def instructionsData (keys : Array ByteArray) (signers : Nat) (writable : Array 
 exempt from rent. Every account must hold at least this, or nothing. -/
 def minimumBalance (bank : Bank) (size : Nat) : UInt64 := bank.machine.rentMinimum size
 
-/-- May an account go from (`lamportsBefore`, `sizeBefore`) to
-(`lamports`, `size`)? It may end empty or rent-exempt. It may stay below
-the exempt minimum only if it was already there, did not change size and
-was not given more. -/
-def rentAllowed (bank : Bank) (lamportsBefore : UInt64) (sizeBefore : Nat) (lamports : UInt64) (size : Nat) : Bool :=
-  if lamports == 0 || lamports >= minimumBalance bank size then true
-  else if lamportsBefore == 0 || lamportsBefore >= minimumBalance bank sizeBefore then false
-  else size == sizeBefore && lamports <= lamportsBefore
+/-- May an account go from (`lamportsBefore`, `sizeBefore`, `ownerBefore`) to
+(`lamports`, `size`, `owner`)? It may end empty or rent-exempt. Below the
+exempt minimum it may end only if it held something before, kept its owner,
+did not grow and was left no less than it had: an account already below the
+minimum may be topped up, but not drawn on. This is SIMD-0392 (Agave's
+`relax_post_exec_min_balance_check`, on on mainnet): an account that holds
+anything counts as rent-exempt before a transaction, and stays so after it
+on those terms (`get_pre_exec_account_rent_state`,
+`get_post_exec_account_rent_state`, `TransactionAccountStateInfo::new_post_exec`;
+for a fee payer, the same with nothing but its balance changed). -/
+def rentAllowed (bank : Bank) (lamportsBefore : UInt64) (sizeBefore : Nat) (ownerBefore : ByteArray)
+    (lamports : UInt64) (size : Nat) (owner : ByteArray) : Bool :=
+  lamports == 0 || lamports >= minimumBalance bank size
+    || (lamportsBefore != 0 && size <= sizeBefore && owner == ownerBefore && lamports >= lamportsBefore)
 
 -- -------------------------------------------------------------------- errors
 
@@ -877,7 +883,7 @@ def Bank.processGiven (bank : Bank) (tx : Tx.Transaction) (verify : Bool) (preco
     return ⟨"InvalidAccountForFee", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, keys⟩
   if payer.lamports < fee || (payerIsNonce && payer.lamports - fee < minimumBalance bank 80) then
     return ⟨"InsufficientFundsForFee", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, keys⟩
-  if !(rentAllowed bank payer.lamports payer.data.size (payer.lamports - fee) payer.data.size) then
+  if !(rentAllowed bank payer.lamports payer.data.size payer.owner (payer.lamports - fee) payer.data.size payer.owner) then
     return ⟨"InsufficientFundsForRent { account_index: 0 }", false, fee, 0, limit, loadedLimit, Array.emptyWithCapacity 0, ByteArray.empty, bank, "", Array.emptyWithCapacity 0, keys⟩
   -- From here on the fee is paid, whatever happens. First, what the transaction loads must fit in what it
   -- allowed itself: 8248 bytes for every address table, then for every account that exists 64 bytes and
@@ -974,14 +980,15 @@ def Bank.processGiven (bank : Bank) (tx : Tx.Transaction) (verify : Bool) (preco
 
   -- 5. nobody may be left with too little to be exempt from rent (the incinerator may: it keeps nothing)
   if error == "" then
-    -- (the accounts as the instructions left them: one for each key)
+    -- (the accounts as the instructions left them: one for each key; compared with them as the
+    -- instructions found them, the fee already taken from the payer)
     for h : i in [0:min keys.size st.accounts.size] do
       have : i < min keys.size st.accounts.size := h.upper
       let key := keys[i]'(by omega)
       if error == "" && writableAt writable i && key != incinerator then
-        let was := bank.get key
+        let was := if h2 : i < before.size then before[i] else charged.get key
         let now := st.accounts[i]'(by omega)
-        if !(rentAllowed bank was.lamports was.data.size now.lamports now.data.size) then
+        if !(rentAllowed bank was.lamports was.data.size was.owner now.lamports now.data.size now.owner) then
           error := s!"InsufficientFundsForRent \{ account_index: {i} }"
 
   -- 6. keep everything, or only the fee (and the advance of the nonce, if one was used)

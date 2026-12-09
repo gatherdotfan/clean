@@ -1,0 +1,15 @@
+the minimum for an account with no data: 890880
+below the minimum, given one lamport: true
+below the minimum, unchanged: true
+below the minimum, 5,000 taken: false
+below the minimum, emptied: true
+below the minimum, topped up to it: true
+exempt, drawn below the minimum: false
+new, funded below the minimum: false
+below the minimum, given more and a new owner: false
+below the minimum, given more and grown: false
+below the minimum, given more and shrunk: true
+a top-up to an account below the minimum: success, fee 5000, legacy 890879
+a transfer from an account below the minimum: InsufficientFundsForRent { account_index: 1 }, fee 10000, legacy 890879
+a fee from a payer below the minimum: InsufficientFundsForRent { account_index: 0 }, fee 5000, poor payer 890879
+a fee that empties a payer below the minimum: success, fee 5000, five thousand 0, legacy 890879
