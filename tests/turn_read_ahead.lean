@@ -162,13 +162,13 @@ def main : IO Unit := do
     Mem.store64 (Unsafe.addr lim + 32) 0
     let _ ← Sys.syscall 160 6 (Unsafe.addr lim + 24) 0 0 0 0
     IO.println s!"no process allowed: readers {(← readAhead world keys).size}"
-    let (writes, supply, rows, starts, next) ← turn world machine manifest keys epoch 1000000000000000 99 (key "blockhash") 4096
+    let (writes, supply, rows, starts, next) ← turn world machine manifest keys epoch 1000000000000000 99 (key "blockhash") 4096 admissionLamports
     IO.println s!"no process allowed: all the turn returns: {Hex.encode (Sha256.hash (returned writes supply rows starts next))}"
     Sys.exit 0
   let _ ← Sys.syscall 61 pid 0 0 0 0 0
   -- (orphans of this process's descendants come to it, as to init: every reader is reaped here)
   let _ ← Sys.syscall 157 36 1 0 0 0 0
-  let (writes, supply, rows, starts, next) ← turn world machine manifest keys epoch 1000000000000000 99 (key "blockhash") 4096
+  let (writes, supply, rows, starts, next) ← turn world machine manifest keys epoch 1000000000000000 99 (key "blockhash") 4096 admissionLamports
   -- no reader left: wait4(-1, WNOHANG) reaps those that ended, until it finds no child (ECHILD); 5 s at most
   let deadline := (← Sys.monoMs) + 5000
   let mut left := "some"

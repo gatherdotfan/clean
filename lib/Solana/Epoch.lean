@@ -247,6 +247,19 @@ def rewardsPerBlock (regime : SlotTime.Regime) : UInt64 :=
   else if regime.ns == 200000000 then 2048
   else 4096
 
+/-- What each validator admitted to an epoch pays for it, burned, by the slot params in force at the epoch's
+first block (Agave's `vat_to_burn_per_epoch`, SIMD-0357, `runtime/src/slot_params.rs`, v4.4.2): 1.6 SOL in the
+regime a run starts in (the baseline keeps the legacy params' amount, whatever the genesis's slot length), then
+by the length of the reduction in force: 1.4 SOL at 350 ms, 1.2 at 300, 1.0 at 250 and 0.8 at 200. A vote
+account must hold this beside what keeps it rent-exempt to be admitted. -/
+def admissionFee (regime : SlotTime.Regime) : UInt64 :=
+  if regime.from_ == 0 then 1600000000
+  else if regime.ns == 350000000 then 1400000000
+  else if regime.ns == 300000000 then 1200000000
+  else if regime.ns == 250000000 then 1000000000
+  else if regime.ns == 200000000 then 800000000
+  else 1600000000
+
 /-- How many blocks pay an epoch's `rewards` stake rewards, `perBlock` to a block (Agave's
 `get_reward_distribution_num_blocks`): one in a warm-up epoch; otherwise as many as they need, at least one
 and no more than a tenth of a normal epoch's slots (at least one). -/

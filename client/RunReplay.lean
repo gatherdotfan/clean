@@ -1392,15 +1392,42 @@ def stopReading (pids : Array UInt64) : IO Unit := do
     while Sys.errno (← Sys.syscall 61 pid 0 0 0 0 0) == 4 do
       pure ()
 
-/-- What a validator admitted to the next epoch pays for it, which is burned: 0.8 SOL. -/
+/-- What a validator admitted to the next epoch pays for it, burned, in mainnet's slots of 200 ms (since slot
+454,896,000): 0.8 SOL. A turn charges what the slot params of the epoch's first block say (`Epoch.admissionFee`);
+this is what tests and benches with no slot params of their own pass. -/
 def admissionLamports : UInt64 := 800000000
+
+/-- The most validators admitted to an epoch (Agave's `MAX_ALPENGLOW_VOTE_ACCOUNTS`, SIMD-0357). -/
+def maxAdmitted : Nat := 2000
+
+/-- The stake `rank` places down in `stakes`, largest first (index `rank` of them sorted that way; 0 if there
+are no more than `rank`): the largest value at least `rank + 1` of them reach, found by halving the range of
+values (64 rounds, each a pass over them). -/
+def stakeAtRank (stakes : Array UInt64) (rank : Nat) : UInt64 := Id.run do
+  if stakes.size <= rank then
+    return 0
+  let mut lo : UInt64 := 0
+  let mut hi : UInt64 := 0xFFFFFFFFFFFFFFFF
+  while lo < hi do
+    let mid := lo + (hi - lo) / 2 + 1
+    let mut reach : Nat := 0
+    for s in stakes do
+      if s >= mid then
+        reach := reach + 1
+    if reach > rank then
+      lo := mid
+    else
+      hi := mid - 1
+  return lo
 
 /-- Of `validators`, whose stake in the new epoch is `after`, those admitted to the epoch after `ended`'s
 next one (`turn`): a vote account in today's layout with a BLS key, stake, and enough lamports to pay its
-admission and still hold its account; in order of address. With them, whether each validator is admitted,
+admission and still hold its account; of those, when there are more than `maxAdmitted`, only the ones with
+more stake than the first left out, largest first (so none of the stake the last place goes to, ties
+included: Agave's `VoteAccounts::clone_and_filter_for_vat`, v4.4.2); in order of address. With them, whether each validator is admitted,
 and its terms, four words a validator (zeros for one not admitted): its commission as it stood an epoch or
 two ago, and its last entry of credits. -/
-def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epoch : UInt64) (validators : Array Sbpf.Account)
+def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epoch fee : UInt64) (validators : Array Sbpf.Account)
     (after : Vector UInt64 validators.size) : Array Nat × (Vector Bool validators.size) × (Vector UInt64 (4 * validators.size)) := Id.run do
   let mut admitted : Array Nat := Array.emptyWithCapacity 1024
   let mut isAdmitted : Vector Bool validators.size := Vector.replicate validators.size false
@@ -1408,7 +1435,7 @@ def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epo
     have hv : v < validators.size := h.upper
     let a := validators[v]
     if a.owner == Bank.voteProgram && a.data.size == 3762 && Wire.u32 a.data 0 == 3 && Wire.u8 a.data 144 == 1 && after[v] != 0
-        && a.lamports >= machine.rentMinimum 3762 + admissionLamports then
+        && a.lamports >= machine.rentMinimum 3762 + fee then
       -- (kept in order of address, as one of the accounts below lists them: moved down past those after it)
       let mut at_ := admitted.size
       admitted := admitted.push v
@@ -1422,6 +1449,22 @@ def admission (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (ended epo
               continue
         break
       isAdmitted := isAdmitted.set v true
+  -- (more than may be admitted: the stake of the first left out, largest first, and every validator with no
+  -- more than that is out, so that two with the same stake are never told apart by address, which can be ground)
+  if admitted.size > maxAdmitted then
+    let mut stakes : Array UInt64 := Array.emptyWithCapacity admitted.size
+    for v in admitted do
+      if h : v < validators.size then
+        stakes := stakes.push after[v]
+    let floor := stakeAtRank stakes maxAdmitted
+    let mut kept : Array Nat := Array.emptyWithCapacity maxAdmitted
+    for v in admitted do
+      if h : v < validators.size then
+        if after[v] > floor then
+          kept := kept.push v
+        else
+          isAdmitted := isAdmitted.set v false
+    admitted := kept
   -- (each admitted validator's commission, as it stood an epoch or two ago, and its last entry of credits)
   let mut terms : Vector UInt64 (4 * validators.size) := Vector.replicate (4 * validators.size) 0
   for v in admitted do
@@ -1443,11 +1486,11 @@ works out the supply, groups the rewards by the block that pays each, and gives 
 `hashes` holds each row's `Epoch.partitionHash` (8 bytes a row) where that was worked out already (`turnSplit`);
 empty, it is worked out here. `staked` is how many stake accounts were delegated (for the line printed). -/
 def turnClose (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (epoch supply height : UInt64)
-    (blockhash : ByteArray) (perBlock : UInt64) (oldHistory : Sbpf.Account) (history : ByteArray) (validators : Array Sbpf.Account)
+    (blockhash : ByteArray) (perBlock fee : UInt64) (oldHistory : Sbpf.Account) (history : ByteArray) (validators : Array Sbpf.Account)
     (before after kept : Vector UInt64 validators.size) (admitted : Array Nat) (rows hashes : ByteArray) (stakeRewards : UInt64)
     (staked : Nat) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
   let ended := epoch - 1
-  let admission := admissionLamports
+  let admission := fee
   -- ---- the accounts written: the admitted validators' stakes of the epoch that ended, on record
   let mut listing := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity (16 + 40 * admitted.size)) ended) admitted.size.toUInt64
   for v in admitted do
@@ -1788,7 +1831,7 @@ def splitGiveUp (pid : UInt64) (mine : Array UInt64) (base size : UInt64) (why :
 /-- `turn`, worked out by `workers` processes (see above). Returns "" and what `turn` returns; or why it could not
 (nothing is left of it then: `turn` works it out instead). -/
 def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
-    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock : UInt64)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock fee : UInt64)
     : IO (String × Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
   let started ← Sys.monoMs
   let ended := epoch - 1
@@ -1903,7 +1946,7 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
       let g := (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 56)).toNat
       if h : g < validators.size then
         after := after.set g (after[g] + (← Mem.load64 (s.voter i.toUInt64 j.toUInt64 + 40)))
-  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch validators after
+  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch fee validators after
   for h : g in [0:validators.size] do
     have : g < validators.size := h.upper
     let at_ := s.validator g.toUInt64
@@ -1948,7 +1991,7 @@ def turnSplit (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (m
     pure ()
   Sys.unmap base size
   let back ← Sys.monoMs
-  let out ← turnClose world machine manifest epoch supply height blockhash perBlock oldHistory history validators before after kept
+  let out ← turnClose world machine manifest epoch supply height blockhash perBlock fee oldHistory history validators before after kept
     admitted rows hashes stakeRewards staked.toNat
   if timing then
     IO.println s!"timing: slot {slot}: epoch turn in {k} processes: started in {forked - started} ms; stake accounts read, their delegations and stake {doneA - forked} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; rows back, processes ended {back - doneC} ms; grouped by block and the rest {(← Sys.monoMs) - back} ms"
@@ -1964,10 +2007,10 @@ block's begin; and the stakes of the epoch after this one.
 With `workers` (`--reward-workers`), that many processes work it out (`turnSplit`), to the same result; else, or
 if they cannot, this one does, one stake account after another. With `timing`, it says where the time went. -/
 def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
-    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock : UInt64)
+    (keys : ByteArray) (epoch supply height : UInt64) (blockhash : ByteArray) (perBlock fee : UInt64)
     : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
   if workers != 0 then
-    let (why, out) ← turnSplit workers timing slot world machine manifest keys epoch supply height blockhash perBlock
+    let (why, out) ← turnSplit workers timing slot world machine manifest keys epoch supply height blockhash perBlock fee
     if why == "" then
       return out
     IO.println s!"slot {slot}: epoch {epoch}: its stake rewards could not be worked out in {workers} processes ({why}): worked out here instead"
@@ -2014,7 +2057,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
   let doneB ← if timing then Sys.monoMs else pure 0
   -- ---- the validators admitted to the epoch after this one, and every stake account's reward, and what its
   -- validator keeps of it
-  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch validators after
+  let (admitted, isAdmitted, terms) := admission machine manifest ended epoch fee validators after
   let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
   let mut stakeRewards : UInt64 := 0
   let mut kept : Vector UInt64 validators.size := Vector.replicate validators.size 0
@@ -2029,7 +2072,7 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
         stakeRewards := stakeRewards + r.staker
         kept := kept.set v (kept[v] + r.commission)
   let doneC ← if timing then Sys.monoMs else pure 0
-  let out ← turnClose world machine manifest epoch supply height blockhash perBlock oldHistory history validators before after kept
+  let out ← turnClose world machine manifest epoch supply height blockhash perBlock fee oldHistory history validators before after kept
     admitted rows ByteArray.empty stakeRewards stakes.size
   if timing then
     IO.println s!"timing: slot {slot}: epoch turn here: stake accounts read, their delegations and stake {doneA - started} ms; stake in the new epoch {doneB - doneA} ms; rewards {doneC - doneB} ms; grouped by block and the rest {(← Sys.monoMs) - doneC} ms"
@@ -2037,8 +2080,8 @@ def turnWith (workers : Nat) (timing : Bool) (slot : UInt64) (world : World) (ma
 
 /-- `turnWith`, worked out here (no processes of its own but `readAhead`'s), saying nothing of its time. -/
 def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
-    (blockhash : ByteArray) (perBlock : UInt64) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) :=
-  turnWith 0 false 0 world machine manifest keys epoch supply height blockhash perBlock
+    (blockhash : ByteArray) (perBlock fee : UInt64) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) :=
+  turnWith 0 false 0 world machine manifest keys epoch supply height blockhash perBlock fee
 
 /-- Pays the stake rewards `rows[from_, to)` of the epoch `ended` (see `turn`): each stake account gains
 its reward and takes on the stake and credits worked out for it, the stake no more than its balance can
@@ -4274,10 +4317,12 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
     -- (the stake rewards a block pays: by the slot params of this, the epoch's first block, the slot-time
     -- features just turned on included, as Agave sets them before it counts the blocks)
     let perBlock := Epoch.rewardsPerBlock (SlotTime.at_ manifest.regimes slot)
+    -- (and what each validator admitted pays: Agave's `vat_to_burn_per_epoch`, of the same slot params)
+    let fee := Epoch.admissionFee (SlotTime.at_ manifest.regimes slot)
     let turnFrom ← Sys.monoMs
     let stakeKeys := Epoch.distinct (world.allStakeKeys manifest)
     let keysAt ← Sys.monoMs
-    let (writes, supplyNow, rows, starts, nextStakes) ← turnWith o.rewardWorkers o.timing slot world machine manifest stakeKeys epoch supply height latest perBlock
+    let (writes, supplyNow, rows, starts, nextStakes) ← turnWith o.rewardWorkers o.timing slot world machine manifest stakeKeys epoch supply height latest perBlock fee
     if o.timing then
       IO.println s!"slot {slot}: epoch {epoch} begins at block height {height}: its stake rewards worked out in {(← Sys.monoMs) - turnFrom} ms ({stakeKeys.size / 32} stake accounts listed in {keysAt - turnFrom} ms)"
     opening := writes

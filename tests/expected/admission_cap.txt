@@ -1,0 +1,8 @@
+2,001 different stakes: 2000 admitted (flagged 2000), least stake admitted 2000, in order of address true
+a tie at the last place: 1999 admitted (flagged 1999), least stake admitted 3000, in order of address true
+eleven tied at the last places: 1990 admitted (flagged 1990), least stake admitted 12000, in order of address true
+exactly 2,000: 2000 admitted (flagged 2000), least stake admitted 1000, in order of address true
+2,001, one with no stake: 2000 admitted (flagged 2000), least stake admitted 1000, in order of address true
+stakeAtRank #[5, 9, 1] 0 = 9, 1 = 5, 2 = 1, 3 = 0
+stakeAtRank #[4, 4, 4, 2] 1 = 4, 3 = 2
+stakeAtRank #[0xFFFFFFFFFFFFFFFF, 0] 0 = 18446744073709551615, 1 = 0

@@ -126,7 +126,7 @@ def world (dir : String) (count validators : Nat) : IO (World × ByteArray) := d
 def turnBy (w : World) (keys : ByteArray) (workers : Nat) : IO (String × String) := do
   let machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
   let manifest := Snapshot.parse ByteArray.empty
-  let (writes, supply, rows, starts, next) ← turnWith workers false 0 w machine manifest keys epoch 1000000000000000 99 (key "blockhash") 64
+  let (writes, supply, rows, starts, next) ← turnWith workers false 0 w machine manifest keys epoch 1000000000000000 99 (key "blockhash") 64 admissionLamports
   let h := Hex.encode (Sha256.hash (returned writes supply rows starts next))
   return (h, s!"{rows.size / 56} rewards over {starts.size - 1} blocks, {writes.size} accounts written, {next.voters.size} validators next")
 

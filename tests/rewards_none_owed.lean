@@ -36,7 +36,7 @@ def main : IO Unit := do
   let machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
   let manifest := Snapshot.parse ByteArray.empty
   -- an epoch's turn with no stake account at all: no reward, one block of payout
-  let (writes, _, rows, starts, _) ← turn world0 machine manifest ByteArray.empty 5 1000000 99 (fill 7) 4096
+  let (writes, _, rows, starts, _) ← turn world0 machine manifest ByteArray.empty 5 1000000 99 (fill 7) 4096 RunReplay.admissionLamports
   let mut w := world0
   for a in writes do
     w := w.keep a true
