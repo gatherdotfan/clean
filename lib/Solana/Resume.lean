@@ -1,5 +1,6 @@
 import Solana.Wire
 import Solana.StatusCache
+import Solana.FeeRate
 
 /-!
 # Going on from a saved state
@@ -33,6 +34,16 @@ def bankWhole (file : ByteArray) : Bool :=
   else if file.size >= 8 && file.extract 0 8 == bankMagicOld then file.size >= 2152 && (file.size - 2152) % 32 == 0
   else false
 
+/-- What a run going on from a `bank.bin` of the older tag (`bankMagicOld`), which holds neither its bank's lamports
+a signature nor the signatures that bank processed, takes for the first, by the cluster's fee rate governor `g`
+(`FeeRate`); it takes no signatures. With no target of signatures every bank's number is the governor's target,
+whatever its parent's and its parent's signatures were, so that is the saved bank's too. Otherwise the next bank's
+number follows from both, and a guess could register another number with its blockhash than the chain did (and
+change its bank hash): what is wrong (`""` if nothing), and the number. -/
+def legacyFee (g : FeeRate.Governor) : String × UInt64 :=
+  if g.targetSignatures == 0 then ("", g.targetLamports)
+  else (s!"bank.bin is of the older form (LSBANK01), which holds neither its bank's lamports a signature nor the signatures it processed, and under this cluster's fee rate governor ({g.targetLamports} lamports at {g.targetSignatures} signatures a slot) the next bank's lamports a signature follows from them (load a snapshot instead)", 0)
+
 /-- What a start does with the state saved in `STATE/live`. `live`: the run goes on from it, and writes there
 (`--live`); `resume`: it only reads it (`--resume`). `why` and `file`: `bank.bin` as `Sys.readFileOrWhy` read it
 (asked for one byte more than `bankMost`; `why` 0 if it was read). `logWhy` and `logSize`: the log of changes
@@ -61,6 +72,12 @@ def bankStart (live resume : Bool) (why : UInt64) (file : ByteArray) (logWhy log
     (s!"bank.bin is not a saved state ({file.size} bytes, without its tag)", false)
   else if !bankWhole file then (s!"bank.bin is cut short or damaged ({file.size} bytes)", false)
   else ("", true)
+
+/-- `bankStart`, and a `bank.bin` of the older tag is gone on from only where the cluster's fee rate governor `g`
+leaves no doubt what it does not hold (`legacyFee`). -/
+def bankStartUnder (g : FeeRate.Governor) (live resume : Bool) (why : UInt64) (file : ByteArray) (logWhy logSize : UInt64) : String × Bool :=
+  let r := bankStart live resume why file logWhy logSize
+  if r.1 == "" && r.2 && file.extract 0 8 == bankMagicOld && (legacyFee g).1 != "" then ((legacyFee g).1, false) else r
 
 /-- The stake accounts met since the snapshot, from `stake-keys.bin` as `Sys.readFileOrWhy` read it (asked for
 one byte more than `most`). A checkpoint writes it before every `bank.bin`, so with a `bank.bin` there it must be

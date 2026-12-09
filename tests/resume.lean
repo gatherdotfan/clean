@@ -13,6 +13,10 @@ def bytes (n : Nat) (fill : UInt8) : ByteArray := Id.run do
 /-- A bank.bin as a checkpoint writes it, with `recent` blockhashes. -/
 def bank (tag : ByteArray) (fields recent : Nat) : ByteArray := tag ++ bytes (fields - 8) 7 ++ bytes (32 * recent) 9
 
+/-- Whether a run goes on from a bank.bin of the version before under a fee rate governor (`Resume.legacyFee`). -/
+def feeSay (what : String) (r : String × UInt64) : IO Unit :=
+  IO.println s!"bank.bin of the version before, {what}: {if r.1 != "" then s!"STOPS: {r.1}" else s!"goes on from it at {r.2} lamports a signature"}"
+
 def say (what : String) (r : String × Bool) : IO Unit :=
   IO.println s!"{what}: {if r.1 != "" then s!"STOPS: {r.1}" else if r.2 then "goes on from bank.bin" else "starts from the snapshot"}"
 
@@ -173,3 +177,11 @@ def main : IO Unit := do
   cacheSay "longer than it may be" 0 (bytes 4097 0)
   cacheSay "cut short" 0 ((statusCache 3).extract 0 70)
   cacheSay "empty" 0 ByteArray.empty
+  -- a bank.bin of the version before, by the cluster's fee rate governor: mainnet's (a target of signatures, so
+  -- the next bank's lamports a signature follows from what that version does not hold), and ones without a target
+  feeSay "mainnet's governor" (Resume.legacyFee FeeRate.mainnet)
+  say "--live, bank.bin of the version before, mainnet's governor" (Resume.bankStartUnder FeeRate.mainnet true false 0 (bank Resume.bankMagicOld 2152 151) 0 13181)
+  say "--live, bank.bin of the version before, no target of signatures" (Resume.bankStartUnder ⟨10000, 0⟩ true false 0 (bank Resume.bankMagicOld 2152 151) 0 13181)
+  say "--live, bank.bin as saved, mainnet's governor" (Resume.bankStartUnder FeeRate.mainnet true false 0 good 0 13181)
+  feeSay "a governor of 10,000 lamports and no target of signatures" (Resume.legacyFee ⟨10000, 0⟩)
+  feeSay "a governor of 5,000 lamports and no target of signatures" (Resume.legacyFee ⟨5000, 0⟩)

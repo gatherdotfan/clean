@@ -19,3 +19,5 @@ a validator not admitted:              nothing
 the same, its balance short:           reward 0, commission 0, stake 250000, credits 5000
 an inert stake, its credits gone back:  reward 0, commission 0, stake 250000, credits 9000 / once inert stake is left out (SIMD-0599): nothing
 all commission, none:                  reward 0, commission 1000, stake 250000, credits 9000 / reward 1000, commission 0, stake 251000, credits 9000
+1 SOL warming up into epoch 2, the rate 9% from epoch 3: 250000000 effective; from epoch 2: 90000000
+1 SOL cooling down into epoch 2, the rate 9% from epoch 3: 750000000 still effective; from epoch 2: 910000000

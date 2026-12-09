@@ -73,3 +73,9 @@ status_cache.bin an I/O error: STOPS: status_cache.bin cannot be read (errno 5)
 status_cache.bin longer than it may be: STOPS: status_cache.bin is longer than this client reads (4096 bytes)
 status_cache.bin cut short: STOPS: status_cache.bin is cut short in a blockhash's entries, at byte 25
 status_cache.bin empty: STOPS: status_cache.bin is cut short (0 bytes)
+bank.bin of the version before, mainnet's governor: STOPS: bank.bin is of the older form (LSBANK01), which holds neither its bank's lamports a signature nor the signatures it processed, and under this cluster's fee rate governor (10000 lamports at 20000 signatures a slot) the next bank's lamports a signature follows from them (load a snapshot instead)
+--live, bank.bin of the version before, mainnet's governor: STOPS: bank.bin is of the older form (LSBANK01), which holds neither its bank's lamports a signature nor the signatures it processed, and under this cluster's fee rate governor (10000 lamports at 20000 signatures a slot) the next bank's lamports a signature follows from them (load a snapshot instead)
+--live, bank.bin of the version before, no target of signatures: goes on from bank.bin
+--live, bank.bin as saved, mainnet's governor: goes on from bank.bin
+bank.bin of the version before, a governor of 10,000 lamports and no target of signatures: goes on from it at 10000 lamports a signature
+bank.bin of the version before, a governor of 5,000 lamports and no target of signatures: goes on from it at 5000 lamports a signature
