@@ -5848,8 +5848,11 @@ def run (opts : ReplayOptions) : IO Unit := do
         announce sock votes stateDir manifest e.epoch
         announced := announced.push e.epoch
   let mut announcedAt ← Sys.monoMs
+  -- (programs.json says since when, and when it was updated, by the wall clock, as dates; whether a minute has gone
+  -- by since it was last written is told by the clock that only moves forward: one set back would otherwise wrap
+  -- `now - written` and rewrite it at every turn of the loop)
   let usageSince ← Sys.nowMs
-  let mut usageWritten := usageSince
+  let mut usageWrittenAt ← Sys.monoMs
   let mut usageUnwritten := false
   let (nodeIp, nodePort) := RunBlock.parseAddr node
   -- the cluster's newest slot, as the node last said; when each slot's block was last asked for
@@ -6076,12 +6079,13 @@ def run (opts : ReplayOptions) : IO Unit := do
         if e >= epochOf final.manifest final.slot then
           tell sock votes (signersEvent e)
     -- (where the workers' time went, by program, each minute: the node serves it at /programs.json)
-    if workerCount != 0 && (← Sys.nowMs) - usageWritten >= 60000 then
-      usageWritten ← Sys.nowMs
+    if workerCount != 0 && (← Sys.monoMs) - usageWrittenAt >= 60000 then
+      usageWrittenAt ← Sys.monoMs
+      let updated ← Sys.nowMs
       let mut files : Array String := Array.emptyWithCapacity workerCount
       for wi in [0:workerCount] do
         files := files.push s!"{stateDir}/replay/programs-{wi}.bin"
-      if !(← Sys.writeFileAtomic s!"{stateDir}/replay/programs.json" (← Parallel.usageJson files usageSince usageWritten 300).toUTF8) && !usageUnwritten then
+      if !(← Sys.writeFileAtomic s!"{stateDir}/replay/programs.json" (← Parallel.usageJson files usageSince updated 300).toUTF8) && !usageUnwritten then
         usageUnwritten := true
         IO.eprintln s!"leansol replay: cannot write {stateDir}/replay/programs.json: the workers' time by program is not reported"
     -- ---- the next final block

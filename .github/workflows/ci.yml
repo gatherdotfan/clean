@@ -91,7 +91,7 @@ jobs:
         run: tests/recent_layers.sh
       - name: replay flags retain their help, diagnostics and exit status
         run: tests/replay_options.sh
-      - name: replay --live with workers writes its report of program time without --votes
+      - name: replay --live with workers writes its report of program time without --votes, each minute by a clock that only moves forward
         run: tests/programs_report.sh
       - name: replay with workers says how they spent each interval, in a line that agrees with the phases line
         run: tests/replay_workers.sh
