@@ -1192,9 +1192,13 @@ static int lower_op(Expr *e) {
     e_storex(a, vs[1], 0, vs[2], w == 8 ? 64 : w == 2 ? 16 : 32);
     return a;
   }
-  case OP_RTCALL:
+  case OP_RTCALL: {
+    static Func *baeq;
+    if (opt_ra_inline_eq && !baeq) baeq = elab_find_func("Rt.baEq");
+    if (opt_ra_inline_eq && n == 2 && e->fn == baeq) return lower_baeq(e);
     op_modes(e, modes);
     return lower_call_to(fn_label(e->fn), e->args, n, modes, NULL, 0, has_value(e->type));
+  }
   case OP_INTRIN: return lower_intrin(e);
   }
   fatal("internal: ra: op %d", op);
@@ -1477,9 +1481,6 @@ static int lower(Expr *e) {
   }
   case E_CALL: {
     if (e->nargs > 60) fatal("line %d: too many arguments", e->line);
-    static Func *baeq;
-    if (opt_ra_inline_eq && !baeq) baeq = elab_find_func("Rt.baEq");
-    if (opt_ra_inline_eq && e->nargs == 2 && e->fn && e->fn == baeq) return lower_baeq(e);
     char modes[64];
     op_modes(e, modes);
     return lower_call_to(fn_label(e->fn), e->args, e->nargs, modes, NULL, 0, has_value(e->type));

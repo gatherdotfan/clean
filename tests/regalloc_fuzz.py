@@ -38,6 +38,13 @@ def digB (x : ByteArray) : UInt64 := Id.run do
     h := h * 33 + x[i]!.toUInt64
   return h
 
+-- 32 bytes (an address's size) from x, but byte k % 32 is v: equal keys, and keys that differ in any one word
+def key32 (x : UInt64) (k : Nat) (v : UInt8) : ByteArray := Id.run do
+  let mut b := ByteArray.empty
+  for i in [0:32] do
+    b := b.push (if i == k % 32 then v else (x >>> (8 * (i % 8)).toUInt64).toUInt8)
+  return b
+
 def digS (s : S) : UInt64 := s.a * 3 + digA s.b * 7 + s.c.toUInt64
 
 def digO (o : Option UInt64) : UInt64 := match o with
@@ -147,7 +154,18 @@ class Gen:
             i = self.expr(env, "Nat", d - 1)
             e = r.choice([f"({x}).size.toUInt64", f"(let q := {x}; if {i} < q.size then q[{i}]! else 5)", f"(digA {x})"])
         elif p == "ByteArray":
-            e = r.choice([f"({x}).size.toUInt64", f"(digB {x})"])
+            # ByteArray == (Rt.baEq, inline with --regalloc-inline-eq): of any sizes, of one array with itself, and
+            # of 32-byte keys that are equal or differ in one byte
+            u, n, v = self.expr(env, "UInt64", d - 1), self.expr(env, "Nat", d - 1), self.expr(env, "UInt8", d - 1)
+            u2 = u if r.random() < 0.6 else self.expr(env, "UInt64", d - 1)
+            n2 = n if r.random() < 0.6 else self.expr(env, "Nat", d - 1)
+            v2 = v if r.random() < 0.6 else self.expr(env, "UInt8", d - 1)
+            y = self.ptr_expr(env, p, d - 1)
+            e = r.choice([f"({x}).size.toUInt64", f"(digB {x})",
+                          f"(if {x} == {y} then (11 : UInt64) else (12 : UInt64))",
+                          f"(let q := {x}; if q == q then (13 : UInt64) else (14 : UInt64))",
+                          f"(if key32 {u} {n} {v} == key32 {u2} {n2} {v2} then (15 : UInt64) else (16 : UInt64))",
+                          f"(let q := key32 {u} {n} {v}; if q == key32 {u2} {n2} {v2} then (17 : UInt64) else digB q)"])
         elif p == "S":
             e = r.choice([f"({x}).a", f"(digS {x})", f"({x}).c.toUInt64"])
         elif p == "Option UInt64":
