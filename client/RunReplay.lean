@@ -4992,6 +4992,10 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   let clockNow ← world.get Sbpf.clockSysvar
   closing := closing.push { clockNow with data := clockData slot (if turning then block.producedAt / 1000000000 else Wire.u64 clockNow.data 8) epoch (leaderEpochOf manifest slot) (block.producedAt / 1000000000) }
   closing := closing.push ⟨nanosecondClock, Sbpf.systemProgram, 946560, u64 block.producedAt, false⟩
+  -- (its balance is fixed: what it is given or loses joins or leaves the supply, as Agave's
+  -- `store_account_and_update_capitalization` does)
+  let nanoBefore := (← world.get nanosecondClock).lamports
+  supply := supply - nanoBefore + 946560
   -- the footer's certificates: who voted on the slot eight back (they are credited, and the leader with
   -- them), and who made the previous block final (their roots advance)
   let certs := Alpenglow.parse block.certificates
@@ -5058,12 +5062,24 @@ def step (base : World) (c : Chain) (w : Waiting) (o : Options) (firstBlock : Bo
   -- this slot had a block
   let oldHistory ← world.get slotHistorySysvar
   closing := closing.push { oldHistory with data := slotHistoryWith oldHistory.data slot }
-  -- what was sent to the incinerator in this slot is gone
-  let ashes ← world.get incinerator
+  -- what was sent to the incinerator in this slot is gone, the fees it may have just collected too
+  -- (Agave's `run_incinerator`, after the fees are paid out: the account as the slot leaves it)
+  let mut ashes ← world.get incinerator
+  let mut ashesAt := closing.size
+  for hk : k in [0:closing.size] do
+    if (closing[k]'hk.upper).key == incinerator then
+      ashes := closing[k]'hk.upper
+      ashesAt := k
+  let mut sent := ashesAt < closing.size
   for was in touched do
-    if was.key == incinerator && ashes.lamports != 0 then
+    if was.key == incinerator then
+      sent := true
+  if sent && ashes.lamports != 0 then
+    if h : ashesAt < closing.size then
+      closing := closing.set ashesAt (absent incinerator) h
+    else
       closing := closing.push (absent incinerator)
-      supply := supply - ashes.lamports
+    supply := supply - ashes.lamports
   for a in closing do
     let was ← world.get a.key
     if Sbpf.accountAt touchedSlots touched a.key == Sbpf.notFound then

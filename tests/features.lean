@@ -33,6 +33,7 @@ def main : IO Unit := do
     IO.println s!"  rewrites {Base58.encode a.key}: {Hex.encode a.data}, {a.lamports} lamports"
   IO.println s!"the CPI depth: {Features.has (Features.setOf after) Features.cpiNesting8}; sha512 offered: {Features.offered (Features.setOf after) Sbpf.sysSha512}; blake3 offered: {Features.offered (Features.setOf after) Sbpf.sysBlake3}"
   IO.println s!"missing among them: {Features.names (Features.setOf after &&& Features.missing)}"
+  IO.println s!"rent back up to 6,960 stops the executor: {Features.has Features.missing Features.rent6960}; down to 2,575: {Features.has Features.missing Features.rent2575}"
   -- a cluster's genesis can turn a feature on at slot 0 (its account then says `01` and slot 0): it is on,
   -- and the first block of an epoch leaves its account alone
   let mut atGenesis : Array Sbpf.Account := Array.emptyWithCapacity keys.size
