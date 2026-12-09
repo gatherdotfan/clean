@@ -66,7 +66,7 @@ def check (label : String) (c n : Nat) : IO Unit := do
   let mut after : Vector UInt64 vs.size := Vector.replicate vs.size 0
   for h : i in [0:vs.size] do
     after := after.set i (stake c i) h.upper
-  let (admitted, isAdmitted, _) := admission machine manifest 1 2 vs after
+  let (admitted, isAdmitted, _) := admission machine manifest 1 2 admissionLamports vs after
   let mut least : UInt64 := 0xFFFFFFFFFFFFFFFF
   let mut flagged : Nat := 0
   for v in admitted do

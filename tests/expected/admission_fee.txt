@@ -1,0 +1,13 @@
+baseline (from slot 0), 400 ms: 1600000000
+baseline (from slot 0), 200 ms genesis: 1600000000
+350 ms: 1400000000
+300 ms: 1200000000
+250 ms: 1000000000
+200 ms: 800000000
+mainnet slot 440639999: 1600000000, slot 440640000: 1400000000
+mainnet slot 442367999: 1400000000, slot 442368000: 1200000000
+mainnet slot 447983999: 1200000000, slot 447984000: 1000000000
+mainnet slot 454895999: 1000000000, slot 454896000: 800000000
+mainnet, the turn at slot 479952000: 800000000
+0.9 SOL beside rent: at 200 ms 1 admitted, at 250 ms 0
+1.0 SOL beside rent: at 200 ms 1 admitted, at 250 ms 1

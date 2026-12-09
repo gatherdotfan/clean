@@ -62,6 +62,7 @@ def main : IO Unit := do
   let epoch := manifest.epoch + 1
   let slot := (scheduleOf manifest).firstSlot epoch
   let perBlock := Epoch.rewardsPerBlock (SlotTime.at_ manifest.regimes slot)
+  let fee := Epoch.admissionFee (SlotTime.at_ manifest.regimes slot)
   -- (memory of its own, each page written)
   let mut ballast := Sbpf.zeros ByteArray.empty (ballastMb * 1048576)
   let mut p := 0
@@ -88,7 +89,7 @@ def main : IO Unit := do
     return
   let keys := Epoch.distinct (world.allStakeKeys manifest)
   let listed ← Sys.monoMs
-  let (writes, supplyNow, rows, starts, nextStakes) ← turnWith workers (workers != 0) slot world machine manifest keys epoch manifest.capitalization manifest.blockHeight manifest.blockhash perBlock
+  let (writes, supplyNow, rows, starts, nextStakes) ← turnWith workers (workers != 0) slot world machine manifest keys epoch manifest.capitalization manifest.blockHeight manifest.blockhash perBlock fee
   let done ← Sys.monoMs
   IO.println s!"turn: epoch {epoch}: {keys.size / 32} stake accounts listed in {listed - start} ms, the turn worked out in {done - listed} ms: {rows.size / 56} rewards over {starts.size - 1} blocks, {writes.size} accounts written ({workers} processes; ballast {ballast.size / 1048576} MB, {if ballast.size == 0 then 0 else ballast.get! (ballast.size / 2)})"
   let mut b := Wire.putU64 (ByteArray.emptyWithCapacity (rows.size + 65536)) supplyNow
