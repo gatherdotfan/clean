@@ -288,7 +288,8 @@ def memory_report(path):
     current = {}
     for line in lines(path):
         fields = line.split()
-        if len(fields) != 9:
+        # (9 columns, or 11 since procs.log also has rss_shmem_MB and pss_own_MB)
+        if len(fields) not in (9, 11):
             continue
         stamp, role, pid = fields[:3]
         try:

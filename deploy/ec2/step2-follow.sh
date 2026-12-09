@@ -53,7 +53,8 @@
 # of the data disk, a RAID's members included: reads a second, kB read, ms a read, % busy, as iostat -x),
 # vm.log (major page faults a second, kB paged in, swap, CPU split, as vmstat), procs.log (the executor's
 # main process, each worker and fetcher: % CPU, major faults a second, % of the time waiting on disk and
-# waiting for a CPU, the memory each holds of its own and of files mapped), and machine.last, their
+# waiting for a CPU, the memory each holds of its own, of files mapped and shared, and its own shared out
+# among the processes that hold it: Pss_Anon), and machine.last, their
 # summary, which `status` prints. `profile` records with perf (perf.data files in $DATA/step2/perf, which
 # are kept: remove them when done) and writes the top of the report to $DATA/step2/profile-TIME.txt.
 # Neither stops or changes what runs.
@@ -146,16 +147,22 @@ run_workers() {  # the --workers the executor was started with (capped at 32, as
   if [ "$w" -gt 32 ]; then w=32; fi
   echo "$w"
 }
-proc_raw() {  # proc_raw ROLE PID: "P ROLE PID majflt utime stime blkio-ticks run-ns wait-ns rss-anon-kB rss-file-kB"
+proc_raw() {  # proc_raw ROLE PID: "P ROLE PID majflt utime stime blkio-ticks run-ns wait-ns rss-anon-kB rss-file-kB rss-shmem-kB pss-anon-kB"
   # (/proc/PID/stat fields 12, 14, 15 and 42, the last being the time waiting on block I/O, page-fault
   # reads included, counted only with kernel.task_delayacct = 1; /proc/PID/schedstat: on the CPU, waiting
-  # for one; /proc/PID/status: the memory resident, its own (RssAnon) and of files mapped (RssFile: for
-  # the executor, mostly the store's pages))
+  # for one; /proc/PID/status: the memory resident, its own (RssAnon), of files mapped (RssFile: for
+  # the executor, mostly the store's pages) and of shared memory (RssShmem: mapped shared, as the rings
+  # between the executor and its workers); /proc/PID/smaps_rollup: its own memory shared out (Pss_Anon:
+  # a page still shared since a fork counted in equal parts to each process that holds it), so that the
+  # processes' figures add up)
   awk -v role="$1" -v pid="$2" 'FILENAME ~ /\/stat$/ {sub(/^.*\) /, ""); split($0, f, " "); m = f[10]; u = f[12]; s = f[13]; b = f[40]; next}
     FILENAME ~ /schedstat$/ {r = $1; w = $2; next}
     $1 == "RssAnon:" {ra = $2}
     $1 == "RssFile:" {rf = $2}
-    END {if (m != "") print "P", role, pid, m, u, s, b + 0, r + 0, w + 0, ra + 0, rf + 0}' "/proc/$2/stat" "/proc/$2/schedstat" "/proc/$2/status" 2>/dev/null
+    $1 == "RssShmem:" {rs = $2}
+    $1 == "Pss_Anon:" {pa = $2}
+    END {if (m != "") print "P", role, pid, m, u, s, b + 0, r + 0, w + 0, ra + 0, rf + 0, rs + 0, pa + 0}' \
+    "/proc/$2/stat" "/proc/$2/schedstat" "/proc/$2/status" "/proc/$2/smaps_rollup" 2>/dev/null
 }
 machine_raw() {  # the counters a machine sample compares, as of now
   local d p i=0 w
@@ -180,7 +187,7 @@ machine_sample() {  # one machine sample: the change since the last one, appende
   if [ -s "$RUN/machine.prev" ]; then
     [ -f "$RUN/disk.log" ] || echo "time device r/s rkB/s r_await_ms w/s wkB/s w_await_ms aqu %util" > "$RUN/disk.log"
     [ -f "$RUN/vm.log" ] || echo "time majflt/s pgpgin_kB/s swapin/s swapout/s %user %sys %iowait %idle %steal" > "$RUN/vm.log"
-    [ -f "$RUN/procs.log" ] || echo "time role pid %cpu majflt/s %io_wait %runq_wait rss_own_MB rss_files_MB" > "$RUN/procs.log"
+    [ -f "$RUN/procs.log" ] || echo "time role pid %cpu majflt/s %io_wait %runq_wait rss_own_MB rss_files_MB rss_shmem_MB pss_own_MB" > "$RUN/procs.log"
     awk -v t="$(date -u +%FT%TZ)" -v hz="$CLK_TCK" -v disk="$RUN/disk.log" -v vm="$RUN/vm.log" \
         -v procs="$RUN/procs.log" -v last="$RUN/machine.last" '
       function key() { if ($1 == "D" || $1 == "V") return $1 " " $2; if ($1 == "P") return "P " $3; return $1 }
@@ -203,9 +210,9 @@ machine_sample() {  # one machine sample: the change since the last one, appende
         next }
       $1 == "P" {
         c = (d(5) + d(6)) / hz / dt * 100; m = d(4) / dt; b = d(7) / hz / dt * 100; q = d(9) / 1e9 / dt * 100
-        printf "%s %s %s %s %.0f %s %s %.0f %.0f\n", t, $2, $3, pct(c), m, pct(b), pct(q), $10 / 1024, $11 / 1024 >> procs
+        printf "%s %s %s %s %.0f %s %s %.0f %.0f %.0f %.0f\n", t, $2, $3, pct(c), m, pct(b), pct(q), $10 / 1024, $11 / 1024, $12 / 1024, $13 / 1024 >> procs
         g = $2 == "main" ? "main" : ($2 == "hash" || $2 ~ /^w/) ? "workers" : "fetchers"
-        gc[g] += c; gm[g] += m; gb[g] += b; gn[g]++; gr[g] += $10 / 1024
+        gc[g] += c; gm[g] += m; gb[g] += b; gn[g]++; gr[g] += $10 / 1024; gp[g] += $13 / 1024
         if (g == "workers" && c >= wc) { wc = c; wr = $2 }
         next
       }
@@ -213,7 +220,7 @@ machine_sample() {  # one machine sample: the change since the last one, appende
         if (dt < 1) exit
         printf "%s %.0f %.0f %.1f %.1f %s %s %s %s %s\n", t, v["pgmajfault"] / dt, v["pgpgin"] / dt, v["pswpin"] / dt, v["pswpout"] / dt,
           pct(us), pct(sy), pct(io), pct(id), pct(st) >> vm
-        for (g in gn) if (g != "main") printf "%s %s(%d) - %s %.0f %s - %.0f -\n", t, g, gn[g], pct(gc[g]), gm[g], pct(gb[g]), gr[g] >> procs
+        for (g in gn) if (g != "main") printf "%s %s(%d) - %s %.0f %s - %.0f - - %.0f\n", t, g, gn[g], pct(gc[g]), gm[g], pct(gb[g]), gr[g], gp[g] >> procs
         s = "machine " t " · disk: " (devs == "" ? "?" : devs)
         if ("main" in gn) s = s sprintf(" · executor main %s%% CPU, %.0f major faults/s, %s%% waiting on disk, %.0f MB its own", pct(gc["main"]), gm["main"], pct(gb["main"]), gr["main"])
         if ("workers" in gn) s = s sprintf(" · %d workers %s%% CPU in all (busiest %s %s%%), %.0f major faults/s", gn["workers"], pct(gc["workers"]), wr, pct(wc), gm["workers"])

@@ -84,8 +84,8 @@ cat > "$tmp/monitor/procs.log" <<'LOG'
 2026-12-06T08:10:00Z hash 43 0 0 0 0 100 0
 2026-12-06T08:16:00Z f0 41 0 0 0 0 202 0
 2026-12-06T08:19:00Z hash 43 0 0 0 0 109 0
-2026-12-06T08:20:00Z w0 40 0 0 0 0 401 0
-2026-12-06T08:20:00Z f0 41 0 0 0 0 200 0
+2026-12-06T08:20:00Z w0 40 0 0 0 0 401 0 0 380
+2026-12-06T08:20:00Z f0 41 0 0 0 0 200 0 0 200
 LOG
 "$review" --blocks 1 "$tmp/monitor" > "$tmp/detail"
 grep -Fx 'Accounts read >= 300 ms: 2 of 3 timed blocks [FLAG]' "$tmp/detail"
