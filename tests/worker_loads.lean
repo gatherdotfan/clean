@@ -99,7 +99,7 @@ def main : IO Unit := do
     let expected := Parallel.answer receipt own
     let l := Parallel.loadsOf answer
     IO.println s!"transaction {round} (block {inSlot}, {name id}): {if receipt.error == "" then "ran" else receipt.error}, {receipt.units} units; the answer is the executor's own: {answer.size >= expected.size && answer.extract 0 expected.size == expected}"
-    IO.println s!"  programs loaded {l.count}{if l.count != 0 then s!" (the largest {name l.key}, {l.bytes} bytes: its code {if l.bytes == holder.data.size.toUInt64 then "as stored" else "?"})" else ""}, machine code grew: {l.coldUs != 0}{if l.coldUs != 0 then s!" (most in {name l.grewKey})" else ""}"
+    IO.println s!"  programs loaded {l.count}{if l.count != 0 then s!" (the largest {name l.key}, {l.bytes} bytes: its code {if l.bytes == holder.data.size.toUInt64 then "as stored" else "?"})" else ""}, machine code grew: {l.coldUs != 0}{if l.coldUs != 0 then s!" (most in {name l.grewKey}; in all by as many bytes, one program having grown: {l.grewAll == l.grew && l.grew != 0})" else ""}"
     let mut held := ""
     for p in worker.programs do
       held := held ++ s!" {name (p.extract 0 32)}"

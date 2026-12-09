@@ -3531,8 +3531,9 @@ splits it, `Reads.line`). Only clocks are read: nothing is decided by them.
   (`aheadUs`);
 - on the workers (`Parallel.Loads`, with their answers): the programs they registered, in how many µs (added up
   over the workers), the largest (bytes, address); the transactions in which machine code grew (runs translated
-  as they first ran), their µs, the most it grew (bytes, address); and the longest a worker took over one
-  transaction (µs, which);
+  as they first ran), their µs, the most it grew (bytes, address), and by how many bytes it grew in all, with the
+  time translating them took at the rate `translateNs` (an estimate: the clock is not read inside translating);
+  and the longest a worker took over one transaction (µs, which);
 - how many times every program was forgotten (an account of an older loader changed), and by which account;
   and how many programs workers were told to forget to stay within `--program-cache` (`evicted`). -/
 structure Reads where
@@ -3557,9 +3558,14 @@ structure Reads where
   forgets : UInt64
   forgetKey : ByteArray
   evicted : UInt64
+  grewAll : UInt64
 
 def Reads.none : Reads := ⟨0, 0, 0, 0, ByteArray.empty, 0, 0, 0, 0, 0, 0, ByteArray.empty, 0, 0, 0, ByteArray.empty, 0, 0, 0,
-  ByteArray.empty, 0⟩
+  ByteArray.empty, 0, 0⟩
+
+/-- About how many ns translating a byte of machine code takes (`Sbpf.Program.extend`, lazily, as runs first run):
+9 to 16 on the dev box (c7i), by deploy/ec2/bench/program_load.lean's token transactions, cold less warm. -/
+def translateNs : UInt64 := 13
 
 /-- `r` with what registering programs here took noted: `us`, on a machine that had `from_` registered and now is `m`. -/
 def Reads.loaded (r : Reads) (from_ : Nat) (m : Sbpf.Machine) (us : UInt64) : Reads := Id.run do
@@ -3581,7 +3587,7 @@ def Reads.answer (r : Reads) (b : ByteArray) (t : Nat) : Reads := Id.run do
     if l.bytes >= out.workerBytes then
       out := { out with workerBytes := l.bytes, workerKey := l.key }
   if l.coldUs != 0 then
-    out := { out with cold := out.cold + 1, coldUs := out.coldUs + l.coldUs }
+    out := { out with cold := out.cold + 1, coldUs := out.coldUs + l.coldUs, grewAll := out.grewAll + l.grewAll }
     if l.grew > out.grew then
       out := { out with grew := l.grew, grewKey := l.grewKey }
   if took > out.longest then
@@ -3600,7 +3606,8 @@ def Reads.line (r : Reads) (slot : UInt64) (us : Array UInt64) : String :=
   s!"{keyText r.loadKey}, {r.loadBytes} bytes), waiting {msOf (Phase.at_ us Phase.wait)} ms (of it the footer worked out ahead " ++
   s!"{msOf r.footerUs} ms, the next block {msOf r.aheadUs} ms), read here {msOf (Phase.at_ us Phase.load)} ms; on the workers: " ++
   s!"{r.workerLoads} programs loaded in {msOf r.workerLoadUs} ms (the largest {keyText r.workerKey}, {r.workerBytes} bytes), " ++
-  s!"machine code grew in {r.cold} transactions taking {msOf r.coldUs} ms (most {keyText r.grewKey}, {r.grew} bytes), " ++
+  s!"machine code grew in {r.cold} transactions taking {msOf r.coldUs} ms (most {keyText r.grewKey}, {r.grew} bytes; " ++
+  s!"{r.grewAll} bytes in all, about {msOf (r.grewAll * translateNs / 1000)} ms translating them), " ++
   s!"the longest transaction {msOf r.longest} ms (#{r.longestTx}); every program forgotten {r.forgets} times (last by {keyText r.forgetKey}), {r.evicted} forgotten for the bound"
 
 /-- With `--timing`, what a block waited on, to tell one long transaction or one long chain of transactions apart
