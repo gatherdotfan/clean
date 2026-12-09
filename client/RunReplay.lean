@@ -5624,6 +5624,10 @@ def run (opts : ReplayOptions) : IO Unit := do
     let waiter ← Ipc.Waiter.create
     -- (and one more, which hashes accounts as each block goes: see `step`)
     for wi in [0:workerCount + 1] do
+      -- (an earlier process's files: its usage would be counted as this one's, and its `mem` line shown as
+      -- this worker's until it writes one)
+      Sys.unlink s!"{stateDir}/replay/programs-{wi}.bin"
+      Sys.unlink (Parallel.memFileOf s!"{stateDir}/replay/programs-{wi}.bin")
       let ask ← Ipc.Ring.createLazy (Parallel.slotsOf opts.block.dispatch) (Parallel.messageMost + 4096) (← Ipc.Waiter.create)
       let hear ← Ipc.Ring.createLazy (Parallel.slotsOf opts.block.dispatch) (Parallel.messageMost + 4096) waiter
       let pid ← Sys.fork

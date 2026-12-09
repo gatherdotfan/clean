@@ -1080,13 +1080,13 @@ def memLine (m : Sbpf.Machine) : IO String := do
       code := code + Jit.held (p.native - Jit.entryAt.toUInt64) p.count
   return s!"{alloc}; programs {m.programs.size} registered, {bytes / 1048576} MB of files and instructions, {code / 1048576} MB of machine code · {(← Sys.nowUs) - started} us"
 
-/-- The workers' `mem` lines (`memLine`, in `memFileOf` each usage file), as they last wrote them ("-" for one that
-has not). -/
+/-- The workers' `mem` lines (`memLine`, in `memFileOf` each usage file), as they last wrote them ("no sample yet"
+for one that has not: the executor removes an earlier process's before it starts the workers). -/
 def memLines (files : Array String) : IO (Array String) := do
   let mut out : Array String := Array.emptyWithCapacity files.size
   for f in files do
     let b ← Sys.readFile (memFileOf f) 65536
-    out := out.push (if b.size == 0 then "-" else String.fromUTF8! b)
+    out := out.push (if b.size == 0 then "no sample yet" else String.fromUTF8! b)
   return out
 
 /-- The workers' files added up, as JSON: the `most` programs that took the most time, most first. -/
