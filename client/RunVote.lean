@@ -42,6 +42,7 @@ def usage : String :=
   "  --record FILE        the votes cast, on disk before any is sent (default DIR/vote-record.bin)\n" ++
   "  --shadow             everything but sending: says what it would vote (record: DIR/vote-record-shadow.bin)\n" ++
   "  --seconds N          stop after N seconds\n" ++
+  "  --send-at-once       send each vote as soon as it is signed, before the round's datagrams are read\n" ++
   "  --timing             say when each block executed was heard, and each vote recorded, signed and sent\n" ++
   "                       (monotonic µs, the clock the node and the executor say their times by)\n"
 
@@ -142,6 +143,9 @@ structure Config where
   recordDir : String
   /-- (`--timing`) say when each vote was recorded, signed and sent -/
   timing : Bool
+  /-- (`--send-at-once`) send what is due as soon as the executor's reports are taken, not after the round's
+  datagrams from other validators -/
+  atOnce : Bool
   deriving Inhabited
 
 /-- The voting side of the service: the rules' state, the votes heard and certificates known, what
@@ -504,6 +508,7 @@ def main : IO Unit := do
   let mut shadow := false
   let mut seconds : UInt64 := 0
   let mut timing := false
+  let mut atOnce := false
   let mut i := 2
   while i < args.size do
     let a := RunProgram.part args i
@@ -514,6 +519,9 @@ def main : IO Unit := do
       i := i - 1
     else if a == "--timing" then
       timing := true
+      i := i - 1
+    else if a == "--send-at-once" then
+      atOnce := true
       i := i - 1
     else if a == "--identity" then
       identityFile := v
@@ -562,7 +570,7 @@ def main : IO Unit := do
     IO.eprintln s!"leansol vote: the node tells gossip no vote address: validators cannot send votes here until it runs with --vote-port {listen}"
   else if advertised != listen then
     IO.eprintln s!"leansol vote: the node tells gossip votes go to port {advertised}, but they are taken here on {listen}"
-  let cfg : Config := ⟨me, account, secret, (Bls12381.generator.scale secret).toBytes false, version, shadow, record, dirOf record, timing⟩
+  let cfg : Config := ⟨me, account, secret, (Bls12381.generator.scale secret).toBytes false, version, shadow, record, dirOf record, timing, atOnce⟩
   let sock ← Sys.udpSocket
   if Sys.isErr (← Sys.bind sock 0 listen.toUInt16) then
     fail s!"cannot take UDP port {listen}"
@@ -668,6 +676,11 @@ def main : IO Unit := do
             IO.println s!"epoch {epoch}: {e.members.size} validators, {e.signers.total} lamports staked; {if rank < e.members.size then s!"this one has rank {rank}" else "this one is not among them"}"
     if !started then
       continue
+    if cfg.atOnce then
+      let (s2, l2) ← sendDue side links udp cfg now
+      side := s2
+      links := l2
+      udp.flush
     -- ------------------------------------------------ the reward certificates of the windows to lead
     -- (STATE/replay/rewards.bin: for each slot rewarded, the length and the footer's bytes; rewritten when
     -- more votes for those slots have come, at most every 100 ms; a window is dropped once over)
