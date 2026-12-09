@@ -653,7 +653,9 @@ def Held.letGoPart (held : Held) (most : UInt64) (stopAt : UInt64) : IO Held := 
     n := n + 1
   return ⟨Array.emptyWithCapacity 0, accounts, bytes, hashes, Array.emptyWithCapacity 0, ByteArray.empty, kept, none⟩
 
-/-- Writes every account that has changed since the last time to the first log, and holds nothing any more. -/
+/-- Writes every account that has changed since the last time to the first log, and holds nothing any more. The
+records go in the order of `held`, which with workers follows the order answers came in: see `Saving` on why two
+runs' logs can differ byte for byte while holding the same accounts. -/
 def World.save (w : World) (slot : UInt64) : IO World := do
   -- (taken apart, so that the cache, changed below, is in `cache0` alone)
   let ⟨shards, overlays0, held, below, top, keys, cache0, saving⟩ := w
@@ -2198,7 +2200,20 @@ save begins at the same point and is done a slice at a time, each about US micro
 
 A stop at any moment leaves what one during `checkpoint` leaves: bank.bin, written last, says how long the log is,
 and a run that goes on from it cuts off what lies after (`Accounts.Shard.reopen`). A save that falls due while one
-is going on finishes that one first, and a run that stops finishes it before its last save. -/
+is going on finishes that one first, and a run that stops finishes it before its last save.
+
+The same here is the same as a save at once of the same `held`. Two runs over the same blocks need not hold their
+accounts in the same order: an account takes its place in `held` when a block first meets it (one held already keeps
+its place when it changes again), and with workers (`--workers`) a block meets its accounts as transactions are sent
+and as their answers are kept, in the order the answers come (`step`), which varies from run to run and differs from
+the order without workers. The status cache's transactions (processed-SLOT.bin) and the stake accounts changed
+(stake-keys.bin) are kept in that order too. So the saves of two such runs can differ byte for byte while holding the
+same accounts, each with the same bytes, and the same bank.bin, the log's length among it (the same records, in
+another order). Nothing that is read depends on the order: `held` holds one version of each address, a log's index
+finds an account by its address, the lattice hash is a sum, the same in any order, and the status cache is asked only
+whether a transaction is in it (tests/replay_save_order.sh). The order changes only what costs time, never what is
+read: which accounts the account cache keeps once it is full (`rememberPart` puts them in in that order), and which
+addresses `hotKeys` writes down when there are more than it keeps. -/
 
 /-- A save going on in slices. -/
 structure Saving where
