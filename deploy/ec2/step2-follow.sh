@@ -358,22 +358,32 @@ cmd_snapshot() {
   start_node --duration 14400 || exit 1
   sleep 180
   "$BIN" snapshot --find --nodes "$METRICS" | tee "$RUN/snapshot-find.txt"
-  url=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4; exit}' "$RUN/snapshot-find.txt")
-  if [ -z "$url" ]; then
+  # (every validator found serving one, the fastest first: one that fails, the next is tried)
+  local urls=() watcher
+  mapfile -t urls < <(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4}' "$RUN/snapshot-find.txt")
+  if [ "${#urls[@]}" = 0 ]; then
     stop_one node
     echo "step2: no validator serves a snapshot just now (see $RUN/snapshot-find.txt); try again later"
     exit 1
   fi
-  base=$(basename "$url" | cut -d- -f2)
-  say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)${SNAPSHOT_FLAGS:+, with $SNAPSHOT_FLAGS}"
-  # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
-  watch_incremental "$base" &
-  local watcher=$!
-  "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} 2>&1 \
-    | tee "$RUN/snapshot-load.txt"
-  rc=${PIPESTATUS[0]}
-  # (its curl too, if a copy is under way)
-  pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  : > "$RUN/snapshot-load.txt"
+  rc=1
+  for url in "${urls[@]}"; do
+    base=$(basename "$url" | cut -d- -f2)
+    say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)${SNAPSHOT_FLAGS:+, with $SNAPSHOT_FLAGS}"
+    # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
+    watch_incremental "$base" &
+    watcher=$!
+    "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} 2>&1 \
+      | tee -a "$RUN/snapshot-load.txt"
+    rc=${PIPESTATUS[0]}
+    # (its curl too, if a copy is under way)
+    pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+    [ "$rc" != 0 ] || break
+    # (2: the store's own files could not be put in place, which no other source changes)
+    if [ "$rc" = 2 ]; then break; fi
+    say "snapshot: the load from $url failed (exit code $rc)"
+  done
   if [ "$rc" != 0 ]; then
     stop_one node
     say "snapshot: exit code $rc"

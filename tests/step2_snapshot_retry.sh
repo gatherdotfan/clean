@@ -54,4 +54,24 @@ for what in state.json live/bank.bin; do
   [ ! -s "$STUB_LOG" ] || { echo "Q003: something started over $what"; cat "$STUB_LOG"; exit 1; }
 done
 echo "ok    Q003: a store (state.json) or a run's saved state (live/bank.bin) still stops a load"
+
+# ---- Q004: a source that fails, the next is tried (each from its own slot); a store that cannot be put in
+# place (exit 2) ends it at once; every source failing ends it with the last one's code
+fresh
+SOURCES="http://fail.invalid/snapshot-90-hash.tar.zst
+http://good.invalid/snapshot-100-hash.tar.zst" "$step2" snapshot > "$tmp/out" 2>&1 || { echo "Q004: the second source was not tried"; cat "$tmp/out"; cat "$STUB_LOG"; exit 1; }
+[ "$(grep -c '^LOAD ' "$STUB_LOG")" = 2 ] || { echo "Q004: not two loads"; cat "$STUB_LOG"; exit 1; }
+grep -F 'the load from http://fail.invalid/snapshot-90-hash.tar.zst failed (exit code 1)' "$tmp/out" >/dev/null
+grep -F 'done; the store is at slot 100' "$tmp/out" >/dev/null
+echo "ok    Q004: the first source fails, the second loads"
+fresh
+rc=0; SOURCES="http://fail2.invalid/snapshot-100-hash.tar.zst
+http://good.invalid/snapshot-100-hash.tar.zst" "$step2" snapshot > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 2 ] && [ "$(grep -c '^LOAD ' "$STUB_LOG")" = 1 ] || { echo "Q004: exit 2 went on to another source ($rc)"; cat "$STUB_LOG"; exit 1; }
+fresh
+rc=0; SOURCES="http://fail.invalid/a/snapshot-100-hash.tar.zst
+http://fail.invalid/b/snapshot-100-hash.tar.zst" "$step2" snapshot > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && [ "$(grep -c '^LOAD ' "$STUB_LOG")" = 2 ] || { echo "Q004: every source failing ($rc)"; cat "$STUB_LOG"; exit 1; }
+! grep -E 'done; the store' "$tmp/out" >/dev/null
+echo "ok    Q004: exit 2 ends the load at once; every source failing ends it with the last one's code"
 echo 'shell checks passed'
