@@ -1,0 +1,4 @@
+written: 240 bytes, 120 of them counted
+reopened to be filled: 120 bytes; a: the record counted; c: none
+after a record of c: a: the record counted; c: as written
+reopened again at 240 bytes: a: the record counted; c: as written

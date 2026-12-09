@@ -552,15 +552,18 @@ def openUpdate (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
   return ⟨table, bits, used.toNat, seed, fd, length, false, 0, 0, 0, false⟩
 
 /-- Opens a log that an earlier run was filling: its first `length` bytes are indexed again. With
-`filling`, to go on filling it: what lies after them (a write that was never finished) is cut off. -/
+`filling`, to go on filling it: what lies after them (a write that was never finished) is cut off, and a log that
+cannot be cut is failed. It is written at its end (O_APPEND): left uncut, the next records would go after that
+unfinished write while the index points where the log was cut, to its bytes, and a restart would read them as
+records. -/
 def reopen (dir : String) (id : Nat) (seed length : UInt64) (filling : Bool) : IO Shard := do
   -- (read; or read, written, and written at its end)
   let fd ← Sys.openFile (path dir "accounts" id) (if filling then 0x402 else 0)
   let table ← Sys.mapMemory 65536
   let mut s : Shard :=
     ⟨table, 12, 0, seed, fd, length, Sys.isErr fd || table == 0 || (← Sys.fileSize fd) < length, 0, 0, 0, false⟩
-  if !s.failed && filling then
-    Sys.truncate fd length
+  if !s.failed && filling && !(← Sys.cutTo fd length) then
+    s := { s with failed := true }
   let mut loc : UInt64 := 0
   while loc < length && !s.failed do
     let head ← Sys.readAt fd loc headerSize
