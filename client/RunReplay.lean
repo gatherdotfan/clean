@@ -4,6 +4,7 @@ import Encoding.Base58
 import Encoding.Hex
 import Encoding.Json
 import Solana.Bank
+import Solana.Verified
 import Solana.Block
 import Solana.Accounts
 import Solana.Resume
@@ -83,6 +84,9 @@ def usage : String :=
   "  --worker-spin-us N  with --workers: a worker with nothing to do looks for its next transaction for N\n" ++
   "                 microseconds, then sleeps until it is sent one (0: sleeps at once). By default it looks\n" ++
   "                 2,000,000 times, a few milliseconds, as fast as it can\n" ++
+  "  --verified-record  with --workers: the versions of programs that passed the verifier are written down\n" ++
+  "                 (STATE/replay/verified.bin, kept from run to run), and a worker sent one of them registers it\n" ++
+  "                 without verifying it again. Default: each worker verifies each program it reads\n" ++
   "  --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go\n" ++
   "                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go\n" ++
   "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one\n" ++
@@ -6317,6 +6321,8 @@ structure ReplayOptions where
   stakesCache : Bool := false
   /-- `--pass-over-third`: as leader, the third slot of each window is passed over, the fourth made at once -/
   passOverThird : Bool := false
+  /-- `--verified-record`: the workers' record of the programs that passed the verifier (`Verified`) -/
+  verifiedRecord : Bool := false
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -6365,6 +6371,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut cacheCheck := false
   let mut storeHints := false
   let mut stakesCache := false
+  let mut verifiedRecord := false
   let mut criticalPath := false
   let mut conflicts := false
   -- with --live: how many addresses of accounts in use a clean stop writes down, for the next start to read back
@@ -6409,6 +6416,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--stakes-cache" then
       stakesCache := true
+      i := i + 1
+    else if a == "--verified-record" then
+      verifiedRecord := true
       i := i + 1
     else if a == "--critical-path" then
       criticalPath := true
@@ -6590,7 +6600,8 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     workerCount := workerCount, workerSpinUs := workerSpinUs, identityFile := identityFile,
     shadow := shadow, transactions := transactions, genesisFile := genesisFile,
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
-    keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird }
+    keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird,
+    verifiedRecord := verifiedRecord }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6697,6 +6708,14 @@ def run (opts : ReplayOptions) : IO Unit := do
   let mut workerPids : Array UInt64 := Array.emptyWithCapacity 33
   if workerCount > 32 then
     workerCount := 32
+  -- (with --verified-record, the file the workers read their record from and add to: `Verified`)
+  let recordFile := s!"{stateDir}/replay/verified.bin"
+  let recording ← if workerCount != 0 && opts.verifiedRecord then do
+      Sys.mkdir s!"{stateDir}/replay"
+      Verified.prepare recordFile
+    else pure false
+  if workerCount != 0 && opts.verifiedRecord && !recording then
+    IO.eprintln s!"leansol replay: cannot write {recordFile}: the workers verify every program they read"
   if workerCount != 0 then
     -- (every answer ring wakes the one waiter the executor sleeps on)
     let waiter ← Ipc.Waiter.create
@@ -6716,6 +6735,7 @@ def run (opts : ReplayOptions) : IO Unit := do
         for fd in hearChecker do
           Sys.close fd
         Parallel.worker ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs opts.block.blake3
+          (if recording then recordFile else "")
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a process to run transactions"

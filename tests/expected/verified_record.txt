@@ -1,0 +1,10 @@
+record: 3000 added, 3000 held, 3000 kept, 0 of 3000 other versions held; added again: 3000 kept
+read back: 10 of 10; cut short: 9; the 7th damaged: 6; other rules: 0; nothing: 0
+the counter: the version as withPrograms registers it: true, recorded: true; said to pass: 1, then 0
+  a transaction calling it: ran, 50 units; the same when recorded: true
+code that is not a program: the version as withPrograms registers it: true, recorded: true; said to pass: 0, then 0
+  a transaction calling it: InstructionError(0, ProgramFailedToComplete), 0 units; the same when recorded: true
+one closed: the version as withPrograms registers it: true, recorded: true; said to pass: 0, then 0
+  a transaction calling it: InstructionError(0, ProgramFailedToComplete), 0 units; the same when recorded: true
+the counter, of the second loader: the version as withPrograms registers it: true, recorded: true; said to pass: 1, then 0
+  a transaction calling it: ran, 50 units; the same when recorded: true

@@ -37,6 +37,9 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
   --worker-spin-us N  with --workers: a worker with nothing to do looks for its next transaction for N
                  microseconds, then sleeps until it is sent one (0: sleeps at once). By default it looks
                  2,000,000 times, a few milliseconds, as fast as it can
+  --verified-record  with --workers: the versions of programs that passed the verifier are written down
+                 (STATE/replay/verified.bin, kept from run to run), and a worker sent one of them registers it
+                 without verifying it again. Default: each worker verifies each program it reads
   --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go
                  may wait behind others in a worker's ring when no worker is empty; 2, those free to go go
                  longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one

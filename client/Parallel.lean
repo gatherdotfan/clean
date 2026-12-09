@@ -1,6 +1,7 @@
 import Ipc
 import Encoding.Json
 import Solana.Bank
+import Solana.Verified
 import Crypto.Blake3Native
 import Alloc
 
@@ -1165,8 +1166,9 @@ def dropPrograms (m : Sbpf.Machine) (drop : Array ByteArray) : Sbpf.Machine := I
 where its time went (`Usage`) to `usageFile`. Between messages it waits as `spinUs` says: `spinDefault`, it
 looks `spinTries` times and then sleeps; else it looks for that many microseconds, then sleeps
 (`Ipc.Ring.waitPop`: a worker that sleeps leaves its core to others, and is woken by the executor's next
-message to it). -/
-def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64) : IO Unit := do
+message to it). With `recordFile` (not ""), a program whose version that file records as having passed the
+verifier is registered without verifying it again, and each that passes here is added to it (`Verified`). -/
+def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64) (recordFile : String) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
   -- (whether a usage or `mem` file could not be written: said once, the worker going on)
@@ -1181,6 +1183,10 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native 
   -- told with the next answer, `withTimes`)
   let mut answered : UInt64 := 0
   let mut after : UInt64 := 0
+  -- (with a record of the versions that passed the verifier: it, and the file to add to, appended to)
+  let mut record ← if recordFile != "" then Verified.load recordFile else pure Verified.Record.empty
+  let recordFd0 ← if recordFile != "" then Sys.openFile recordFile 0x441 else pure 0
+  let recordFd := if Sys.isErr recordFd0 then 0 else recordFd0
   repeat
     let quick ← if spinUs == spinDefault then spinPop ask spinTries else pure none
     let got ← if quick.isSome then pure quick else if spinUs == spinDefault then ask.recv 1000 else ask.waitPop spinUs 1000
@@ -1259,7 +1265,16 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native 
         else
           let started ← Sys.nowUs
           let tx := (Tx.parseAt raw 0).1
-          let bank : Bank.Bank := (⟨machine, accounts, blockhash, machine.lamportsPerSignature⟩ : Bank.Bank).withPrograms again true
+          let bank0 : Bank.Bank := ⟨machine, accounts, blockhash, machine.lamportsPerSignature⟩
+          let mut bank := bank0
+          if recordFd != 0 && again.size != 0 then
+            let (b, passed) := bank0.withProgramsRecorded again true record
+            bank := b
+            for id in passed do
+              record := record.add id
+              let _ ← Sys.write recordFd (Verified.entry id)
+          else
+            bank := bank0.withPrograms again true
           -- (what registering its programs took, and the machine code of those it runs before and after: `Loads`)
           let registered ← clockAfter bank.machine.ids.size
           let loads := registeredIn machine.ids.size bank.machine (if registered >= started then registered - started else 0)
