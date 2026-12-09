@@ -1078,7 +1078,7 @@ def Bank.processGiven (bank : Bank) (tx : Tx.Transaction) (verify : Bool) (preco
     if h : which < programs.size then
       let p := programs[which]
       if p.uses != Sbpf.settled then
-        programs := programs.set which p.used h
+        programs := programs.set which (p.usedAs frame.program) h
         changed := true
   if changed then
     after := { after with machine := { m with programs := programs } }
