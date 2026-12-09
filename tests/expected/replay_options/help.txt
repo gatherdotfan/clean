@@ -58,6 +58,11 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  block's own hash. Not with --live, which never builds on a block whose hash differs
   --timing       say where each block's time went
   --interpret    run every program with the interpreter, none as machine code
+  --token-native MODE  the Token program's commonest instructions as Lean code instead of sBPF, for the one
+                 p-token build mainnet runs (known by its hash), where the outcome is a success and all is as
+                 usual (else the sBPF runs): off (default), on, or shadow: run both ways, keep the sBPF run,
+                 and stop at the first difference in units, logs, return data, accounts or outcome. With it on,
+                 and no workers, each block says how many of its p-token instructions ran natively
   --certs-aside  with --live: check the certificates that make blocks final in a process of their own, and
                  go on executing blocks meanwhile (by default the loop checks each before it goes on).
                  Without --live they are always checked so, ahead of the blocks being executed

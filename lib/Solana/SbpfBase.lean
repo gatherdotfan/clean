@@ -237,6 +237,9 @@ structure Program where
   starts : ByteArray
   /-- How many times the program has run since it was loaded (`settled`: never to be translated). -/
   uses : Nat
+  /-- Which native handler the program's file has (`handlerOf`): 1 for the p-token build at the Token program's
+  address (`Solana.TokenNative`), 0 for none. -/
+  handler : UInt64
   deriving Inhabited
 
 /-- The `count` instructions at `textOff`, each as one little-endian word. -/
@@ -253,7 +256,7 @@ def tidyWords (code : Array UInt64) : Bool := Id.run do
   return true
 
 def Program.failed (elf : ByteArray) (why : String) : Program :=
-  ⟨elf, 0, 0, 0, 0, 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, why, 32768, 0, 0, 0, 1, 0, false, 0, Array.emptyWithCapacity 0, false, 0, ByteArray.empty, 0⟩
+  ⟨elf, 0, 0, 0, 0, 0, Array.emptyWithCapacity 0, Array.emptyWithCapacity 0, why, 32768, 0, 0, 0, 1, 0, false, 0, Array.emptyWithCapacity 0, false, 0, ByteArray.empty, 0, 0⟩
 
 -- ----------------------------------------------------------------- the verifier
 --
@@ -542,7 +545,7 @@ def loadStrict (elf : ByteArray) : Program := Id.run do
         syscalls := syscalls.set pc id hp.upper
   let code := instructionWords elf textOff count
   return ⟨elf, textOff, count, 0, roSize, ((entry - programStart) / 8).toNat, syscalls.toArray, Array.replicate count 0, "", 32768,
-    3, roOff, programStart, 0, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
+    3, roOff, programStart, 0, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0, 0⟩
 
 -- --------------------------------------------------------- the file's structure
 --
@@ -1014,10 +1017,19 @@ def parseWith (image : ByteArray) (registry : Option (Array UInt64)) : Program :
   -- loaded after it may overlap
   let code := instructionWords memory (min text.addr.toNat elf.size) count
   return ⟨memory, min text.addr.toNat elf.size, count, 0, memory.size, entry.toNat, syscalls.toArray, calls.toArray, "",
-    32768, version.toNat, 0, programStart + text.addr, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
+    32768, version.toNat, 0, programStart + text.addr, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0, 0⟩
 
-/-- Parses and relocates a deployed program (`parseWith`). -/
-def parse (image : ByteArray) : Program := parseWith image none
+/-- SHA-256 of the p-token build at the Token program's address on mainnet (108,600 bytes; its program data
+account `3gvYRKWyXRR9xKWe1ZjPhLY5ZJRN7KDB4rFZFGoJfFk2`): the one build `Solana.TokenNative` runs natively. -/
+def pTokenHash : ByteArray := Base58.decode "9imgRGh8bS5gZEyPpSkFDUVcXnLu3fcahVQSHH7XJpte"
+def pTokenSize : Nat := 108600
+
+/-- Which native handler a program's file has (`Program.handler`): 1 for the p-token build, 0 for none. -/
+def handlerOf (image : ByteArray) : UInt64 :=
+  if image.size == pTokenSize && Sha256.hash image == pTokenHash then 1 else 0
+
+/-- Parses and relocates a deployed program (`parseWith`), and notes which native handler it has. -/
+def parse (image : ByteArray) : Program := { parseWith image none with handler := handlerOf image }
 
 /-- A point of Curve25519 from its 32 bytes, written the Edwards way (0) or the Ristretto way (1); and back. -/
 def curvePoint (written : UInt64) (b : ByteArray) : Option Ed25519.Point :=
@@ -1476,6 +1488,9 @@ structure Frame where
   data : ByteArray
   /-- the units it took, the programs it called included (set as it returns) -/
   units : UInt64
+  /-- for a program with a native handler (`Machine.tokenNative` on): how it ran (`Solana.TokenNative`: 1 natively,
+  2 both ways and the same, 3 as sBPF because the native path declined, with the reason at bit 8); else 0 -/
+  how : UInt64
   deriving Inhabited
 
 /-- The programs that exist, and the world they run in. -/
@@ -1505,6 +1520,9 @@ structure Machine where
   withheld : UInt64
   /-- keep the input region a program leaves (`State.image`): for comparing a program with its source -/
   keepImage : Bool
+  /-- run the programs that have a native handler (`Program.handler`) natively where it covers the instruction:
+  0 never, 1 natively, 2 both ways, stopping the instruction if they differ (`Solana.TokenNative`) -/
+  tokenNative : UInt64
   deriving Inhabited
 
 /-- Everything an instruction can change. `status` is `finished` (0) while
@@ -1577,7 +1595,7 @@ def Sysvars.standard : Sysvars :=
 
 def Machine.create (clock : Clock) (budget : UInt64) : Machine :=
   ⟨Array.emptyWithCapacity 4, Array.emptyWithCapacity 4, clock, budget, Sysvars.standard, 32768, ByteArray.empty, 5000, 0,
-    Array.replicate 64 0, false, ByteArray.empty, 0, 0, false⟩
+    Array.replicate 64 0, false, ByteArray.empty, 0, 0, false, 0⟩
 
 /-- The smallest balance at which an account with `size` bytes of data is
 exempt from rent: (128 + size) bytes at the rate in the Rent sysvar. -/

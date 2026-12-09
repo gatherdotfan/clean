@@ -231,7 +231,7 @@ from testbed_replay import matrix
 args = Namespace(save_flag=None, reward_workers=2, save_every=1)
 defs = dict.fromkeys(('--workers --worker-spin-us --dispatch --account-cache --program-cache '
                       '--lattice-deltas --reward-workers --warm --certs-aside --signatures --send-most '
-                      '--blake3 --save-slices --account-cache-check --lattice-deltas-check --check-precompiles --check-certs --store-hints '
+                      '--blake3 --token-native --save-slices --account-cache-check --lattice-deltas-check --check-precompiles --check-certs --store-hints '
                       '--live --identity --votes --node --block-watch --fetchers --transactions --shadow').split(), '')
 defs['--save-every'] = 'N how often to save'
 cells = matrix(defs, args)
@@ -245,6 +245,7 @@ expected = [[], *[['--workers', str(i)] for i in (0, 2, 7)], ['--workers','7','-
             ['--account-cache','0'], ['--account-cache','1'], ['--account-cache','1','--account-cache-check'],
             ['--signatures','1'], ['--signatures','1','--check-precompiles'],
             ['--signatures','1','--check-certs'], ['--blake3','native'],
+            ['--token-native','on'], ['--token-native','shadow'], ['--workers','7','--token-native','on'],
             ['--reward-workers','2'], ['--save-every','1'], ['--save-every','1','--save-slices','1000'],
             ['--certs-aside'], ['--warm','100000']]
 assert sorted(cells) == sorted(expected), cells

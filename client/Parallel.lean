@@ -88,13 +88,14 @@ def bytesAt (b : ByteArray) (o : UInt64) : ByteArray × UInt64 :=
   (b.extract (o + 4).toNat (o + 4 + len).toNat, o + 4 + len)
 
 /-- What a worker must know of the block: the machine's clock, latest blockhash, fee, features, whether to
-interpret, the sysvars, and the stakes (message 1). -/
+interpret and to run p-token natively, the sysvars, and the stakes (message 1). -/
 def blockMessage (m : Sbpf.Machine) : ByteArray := Id.run do
   let c := m.clock
   let mut b := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.empty.push 1) c.slot) c.epochStartTimestamp)
     c.epoch) c.leaderScheduleEpoch) c.unixTimestamp
   b := Wire.putU64 (Wire.putU64 (putBytes b m.blockhash) m.lamportsPerSignature) m.features
-  b := b.push (if m.interpret then 1 else 0)
+  -- (bit 0: interpret; bits 1-2: `tokenNative`)
+  b := b.push ((if m.interpret then (1 : UInt8) else 0) ||| ((m.tokenNative.toUInt8 &&& 3) <<< 1))
   let s := m.sysvars
   b := putBytes (putBytes (putBytes (putBytes (putBytes b s.rent) s.epochSchedule) s.epochRewards) s.slotHashes) s.stakeHistory
   return putBytes (Wire.putU64 b s.lastRestartSlot) m.stakes
@@ -105,7 +106,8 @@ def withBlock (m : Sbpf.Machine) (b : ByteArray) : Sbpf.Machine := Id.run do
   let (blockhash, o1) := bytesAt b 41
   let fee := Wire.u64 b o1.toNat
   let features := Wire.u64 b (o1 + 8).toNat
-  let interpret := Wire.u8 b (o1 + 16).toNat == 1
+  let interpret := Wire.u8 b (o1 + 16).toNat &&& 1 == 1
+  let tokenNative := (Wire.u8 b (o1 + 16).toNat >>> 1) &&& 3
   let (rent, o2) := bytesAt b (o1 + 17)
   let (schedule, o3) := bytesAt b o2
   let (rewards, o4) := bytesAt b o3
@@ -114,7 +116,7 @@ def withBlock (m : Sbpf.Machine) (b : ByteArray) : Sbpf.Machine := Id.run do
   let restart := Wire.u64 b o6.toNat
   let (stakes, _) := bytesAt b (o6 + 8)
   return { m with
-    clock := clock, blockhash := blockhash, lamportsPerSignature := fee, features := features, interpret := interpret,
+    clock := clock, blockhash := blockhash, lamportsPerSignature := fee, features := features, interpret := interpret, tokenNative := tokenNative,
     sysvars := ⟨rent, schedule, rewards, hashes, history, restart, 0⟩, stakes := stakes }
 
 /-- A transaction for a worker (message 3): whether to forget its programs first, the transaction as sent,
@@ -571,7 +573,7 @@ def forgetPrograms (m0 : Sbpf.Machine) : Sbpf.Machine :=
   let m := m0.trim 0 0
   { Sbpf.Machine.create m.clock m.budget with
     sysvars := m.sysvars, blockhash := m.blockhash, lamportsPerSignature := m.lamportsPerSignature, stakes := m.stakes,
-    features := m.features, interpret := m.interpret, heap := m.heap, cap := m.cap }
+    features := m.features, interpret := m.interpret, tokenNative := m.tokenNative, heap := m.heap, cap := m.cap }
 
 /-- The lattice hashes (2048 bytes each, `LtHash`) of `inputs` from `start` to `stop` (each an account as
 `LtHash.accountInput` gives it), one after another: by BLAKE3's own code at `native` if that is not 0

@@ -1,0 +1,16 @@
+p-token: 108600 bytes, 12826 instructions, handler 1
+2744 instructions, 1307 succeed as sBPF
+  instruction 3: 490 tried, 182 run natively
+  instruction 7: 77 tried, 35 run natively
+  instruction 8: 245 tried, 133 run natively
+  instruction 9: 560 tried, 196 run natively
+  instruction 12: 490 tried, 140 run natively
+  instruction 14: 77 tried, 28 run natively
+  instruction 15: 245 tried, 112 run natively
+  instruction 17: 140 tried, 12 run natively
+  instruction 18: 280 tried, 154 run natively
+  instruction 21: 70 tried, 56 run natively
+  instruction 22: 70 tried, 63 run natively
+declined, by reason: 1:120 3:839 4:210 5:154 6:310
+the same with the budget at the units the instruction takes, or one or two short: 3333 runs
+natively not as sBPF: 0; both ways stopped: 0

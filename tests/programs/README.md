@@ -28,6 +28,19 @@ compute-unit totals with the ones it reports. Both are built with the
 standard Rust toolchain from the Solana Program Library and p-token
 sources. Apache-2.0.
 
+## The Token program as mainnet runs it
+
+`p_token_mainnet.so`
+
+The p-token build mainnet runs at `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA` (SIMD-0266),
+byte for byte: the code in its program data account
+`3gvYRKWyXRR9xKWe1ZjPhLY5ZJRN7KDB4rFZFGoJfFk2` (from byte 45, 108,600 bytes; no
+upgrade authority), as a replay's account store held it at slot 478,158,801. It is
+not the LiteSVM build above. `lib/Solana/TokenNative.lean` runs this one build's
+commonest instructions natively (`--token-native`), and `tests/token_native.lean`
+checks that against the build itself. Built from solana-program/token's `pinocchio/`
+sources (p-token v1.0.0). Apache-2.0.
+
 ## The Associated Token Account program
 
 `spl_associated_token_account-1.1.1.so`
