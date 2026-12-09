@@ -68,4 +68,15 @@ if kill -0 "$node" 2>/dev/null; then echo "Q007: after the launcher's TERM the n
 if grep -q REPLAY "$STUB_LOG"; then echo "Q007: the executor was started after the TERM"; exit 1; fi
 grep -F 'interrupted while starting' "$DATA/step2/watch.log" >/dev/null
 echo "ok    Q007: a TERM during the startup wait stops the node, and nothing more starts"
+
+# ---- Q010: copy-state after one that failed: the partial copy it left is replaced, not published with the new
+# copy inside it
+fresh
+echo new > "$DATA/state/state.json"
+mkdir -p "$DATA/state-pre.part"
+echo stale > "$DATA/state-pre.part/state.json"
+"$step2" copy-state pre > "$tmp/out" 2>&1 || { echo "Q010: copy-state failed"; cat "$tmp/out"; exit 1; }
+[ "$(cat "$DATA/state-pre/state.json")" = new ] && [ ! -e "$DATA/state-pre/state" ] && [ ! -e "$DATA/state-pre.part" ] \
+  || { echo "Q010: published $(cat "$DATA/state-pre/state.json"), nested: $(ls "$DATA/state-pre")"; exit 1; }
+echo "ok    Q010: a leftover partial copy is removed first; the copy published is the state's"
 echo 'shell checks passed'

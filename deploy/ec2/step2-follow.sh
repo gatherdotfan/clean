@@ -784,7 +784,16 @@ cmd_copy_state() {  # copy-state NAME: a copy of the saved state in $DATA/state-
   saved=$(saved_state) || saved="executor checkpoint unreadable"
   say "copy-state: copying $STATE ($(du -sh "$STATE" | cut -f1)) to $to · $saved"
   local t=$SECONDS
+  # (a copy that failed before left $to.part: cp -a into an existing directory would copy $STATE inside it, and
+  # the old partial copy would be the one named $to. It goes first.)
+  if [ -e "$to.part" ]; then
+    say "copy-state: removing $to.part, a copy that did not finish"
+    rm -rf -- "$to.part" || { say "copy-state: cannot remove $to.part"; exit 1; }
+  fi
   if ! cp -a --reflink=auto "$STATE" "$to.part"; then say "copy-state: the copy failed (the partial one is $to.part)"; exit 1; fi
+  if ! cmp -s "$STATE/state.json" "$to.part/state.json"; then
+    say "copy-state: $to.part/state.json is not $STATE's: the copy is not named $to"; exit 1
+  fi
   if ! mv "$to.part" "$to"; then say "copy-state: the copy could not be named $to (it is $to.part)"; exit 1; fi
   say "copy-state: done in $((SECONDS - t)) s: $to"
 }
