@@ -484,6 +484,7 @@ extern bool opt_regalloc;          // --regalloc: the register-allocating backen
 extern int opt_ra_lo, opt_ra_hi;   // --regalloc-only LO:HI: only for work-list positions LO to HI-1
 extern int ra_funcs, ra_bytes;
 extern bool opt_ra_dump;           // --regalloc-dump: its IR and registers, on stderr
+extern bool opt_ra_inline_rt;      // --regalloc-inline-rt: Rt leaves' fast paths inline (Fast.push16/32/64, Array.replicate n 0)
 extern bool opt_ra_inline_eq;      // --regalloc-inline-eq: ByteArray == of 32 bytes inline (Rt.baEq's fast path)
 
 #endif
