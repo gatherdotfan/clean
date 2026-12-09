@@ -197,6 +197,10 @@ jobs:
         run: tests/step2_upload.sh
       - name: step2 passes REPLAY_FLAGS and SNAPSHOT_FLAGS to the executor and every snapshot load
         run: tests/step2_flags.sh
+      - name: step2 snapshot loads over a stopped load, tries the next source, keeps one incremental copy
+        run: tests/step2_snapshot_retry.sh
+      - name: step2 run ignores an earlier run's mismatch, stops what it started on a signal, copies state anew
+        run: tests/step2_run_safety.sh
       - name: saved profiles use the matching client binary to name self time
         run: tests/name_profile.sh
       - name: the checked-in compiler matches its source

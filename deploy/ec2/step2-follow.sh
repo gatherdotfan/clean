@@ -277,6 +277,16 @@ stop_mine() {  # a watcher's stop: only the node and executor it started with
   say "stopped. egress this run: $(( ($(txbytes) - $(cat "$RUN/tx0" 2>/dev/null || echo 0)) / 1000000 )) MB"
 }
 
+on_start_signal() {  # a signal while `run` or `snapshot` starts what it will watch: what it started is stopped
+  # (until `watch` takes over with its own on_signal: a node started and left behind would hold the port, and
+  # the next `run` would take it for one still running)
+  trap '' INT TERM
+  say "interrupted while starting: stopping what was started"
+  if [ -n "${START_REPLAY:-}" ]; then stop_pid replay "$START_REPLAY"; fi
+  if [ -n "${START_NODE:-}" ]; then stop_pid node "$START_NODE"; fi
+  exit 1
+}
+
 cmd_stop() {
   if watcher_alive; then
     local w _
@@ -336,33 +346,59 @@ PY
 }
 
 cmd_snapshot() {
-  if [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
-    echo "step2: $STATE is not empty: a snapshot is loaded already (move it aside to load a newer one)"
+  # (a store is there only once a load has written state.json, its last file; or a run has saved its state on
+  # one. Files without either are what a load that was stopped left: the next load writes over them.)
+  if [ -e "$STATE/state.json" ]; then
+    echo "step2: $STATE holds a store (state.json): a snapshot is loaded already (move it aside to load a newer one)"
     exit 1
+  fi
+  if [ -e "$STATE/live/bank.bin" ]; then
+    echo "step2: $STATE/live holds a run's saved state: move $STATE aside to load a newer snapshot"
+    exit 1
+  fi
+  local leftover=""
+  if [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
+    leftover="$STATE holds files but no state.json: a load that was stopped left them, and this one writes over them"
   fi
   if alive node; then echo "step2: a node is running; stop it first"; exit 1; fi
   flags_ok || exit 1
   printf '%s\n' "$SNAPSHOT_FLAGS" > "$RUN/snapshot-flags" || { echo "step2: cannot write $RUN/snapshot-flags"; exit 1; }
+  [ -z "$leftover" ] || say "snapshot: $leftover"
   say "snapshot: a gossip-only node, to learn who serves snapshots (3 minutes), and to watch for incremental ones"
+  START_NODE="" START_REPLAY=""
+  trap on_start_signal INT TERM
   start_node --duration 14400 || exit 1
-  sleep 180
+  START_NODE=$(cat "$RUN/node.pid")
+  # (in the background, so that a signal is acted on at once; a load under way ends first, as ctrl-c ends it)
+  sleep 180 &
+  wait "$!"
   "$BIN" snapshot --find --nodes "$METRICS" | tee "$RUN/snapshot-find.txt"
-  url=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4; exit}' "$RUN/snapshot-find.txt")
-  if [ -z "$url" ]; then
+  # (every validator found serving one, the fastest first: one that fails, the next is tried)
+  local urls=() watcher
+  mapfile -t urls < <(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4}' "$RUN/snapshot-find.txt")
+  if [ "${#urls[@]}" = 0 ]; then
     stop_one node
     echo "step2: no validator serves a snapshot just now (see $RUN/snapshot-find.txt); try again later"
     exit 1
   fi
-  base=$(basename "$url" | cut -d- -f2)
-  say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)${SNAPSHOT_FLAGS:+, with $SNAPSHOT_FLAGS}"
-  # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
-  watch_incremental "$base" &
-  local watcher=$!
-  "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} 2>&1 \
-    | tee "$RUN/snapshot-load.txt"
-  rc=${PIPESTATUS[0]}
-  # (its curl too, if a copy is under way)
-  pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  : > "$RUN/snapshot-load.txt"
+  rc=1
+  for url in "${urls[@]}"; do
+    base=$(basename "$url" | cut -d- -f2)
+    say "snapshot: loading $url (mainnet: ~127 GiB downloaded, a ~210 GiB store, ~1.5 h)${SNAPSHOT_FLAGS:+, with $SNAPSHOT_FLAGS}"
+    # The node stays up meanwhile, for the count of validators announcing it, and for the watcher.
+    watch_incremental "$base" &
+    watcher=$!
+    "$BIN" snapshot --url "$url" --accounts "$STATE" --workers 16 --nodes "$METRICS" ${snapshot_flags[@]+"${snapshot_flags[@]}"} 2>&1 \
+      | tee -a "$RUN/snapshot-load.txt"
+    rc=${PIPESTATUS[0]}
+    # (its curl too, if a copy is under way)
+    pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+    [ "$rc" != 0 ] || break
+    # (2: the store's own files could not be put in place, which no other source changes)
+    if [ "$rc" = 2 ]; then break; fi
+    say "snapshot: the load from $url failed (exit code $rc)"
+  done
   if [ "$rc" != 0 ]; then
     stop_one node
     say "snapshot: exit code $rc"
@@ -371,6 +407,7 @@ cmd_snapshot() {
   incremental "$base"
   rc=$?
   stop_one node
+  trap - INT TERM
   if [ "$rc" = 2 ]; then say "snapshot: the incremental update left no store; load the full snapshot again"; fi
   [ "$rc" = 0 ] || return "$rc"
   local slot
@@ -390,7 +427,7 @@ watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding
   # It is not a watcher in the sense of `run`/`watch`: it writes no watch.pid, so `run`, `watch` and
   # `stop` never take it for one. It ends when `snapshot` kills it, or by itself once `snapshot` has
   # gone (ctrl-c or a kill does not reach it: a script's background jobs ignore SIGINT).
-  local base=$1 iurl last="" copied=0 name
+  local base=$1 iurl last="" copied=0 name f
   mkdir -p "$RUN/incremental"
   while sleep 60 && kill -0 "$$" 2>/dev/null; do
     "$BIN" snapshot --find --base "$base" --nodes "$METRICS" > "$RUN/find-base.tmp" 2>&1 || continue
@@ -402,6 +439,11 @@ watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding
         && mv "$RUN/incremental/.partial" "$RUN/incremental/$name"; then
       last=$iurl; copied=$(date +%s)
       say "snapshot: kept a copy of $name"
+      # (only the newest copy on this base stays, by the slot in the name: incremental-snapshot-BASE-SLOT-HASH;
+      # the others are behind it, and the one being fetched is .partial, never one of these)
+      for f in "$RUN/incremental/incremental-snapshot-$base-"*.tar.zst; do
+        [ -e "$f" ] && printf '%s %s\n' "$(basename "$f" | cut -d- -f4)" "$f"
+      done | sort -k1,1nr | tail -n +2 | cut -d' ' -f2- | while IFS= read -r f; do rm -f -- "$f"; done
     fi
   done
 }
@@ -443,18 +485,25 @@ cmd_run() {
   flags_ok || exit 1
   rm -f "$RUN/metrics.prom"  # counters belong to the node about to start
   # (the run's files, each written before anything starts: the egress cap counts from tx0, the watcher needs t0)
-  local tx0
+  local tx0 logstart=0
   tx0=$(txbytes)
   case "$tx0" in
     ''|*[!0-9]*) echo "step2: cannot read the bytes sent on the default route's interface (/proc/net/dev): the egress cap could not be kept"; exit 1 ;;
   esac
+  # (replay.log is appended to by every run: where this run's executor starts saying things, `run_log`)
+  [ -f "$RUN/replay.log" ] && logstart=$(wc -c < "$RUN/replay.log" | tr -dc 0-9)
   if ! { echo "$tx0" > "$RUN/tx0" && date +%s > "$RUN/t0" && echo "$WORKERS" > "$RUN/workers" \
-      && printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags"; }; then
+      && printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags" && echo "${logstart:-0}" > "$RUN/replay-log-start"; }; then
     echo "step2: cannot write the run's files in $RUN"; exit 1
   fi
   say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}${REPLAY_FLAGS:+, $REPLAY_FLAGS}"
+  START_NODE="" START_REPLAY=""
+  trap on_start_signal INT TERM
   start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL" || exit 1
-  sleep 20
+  START_NODE=$(cat "$RUN/node.pid")
+  # (in the background, so that a signal is acted on at once)
+  sleep 20 &
+  wait "$!"
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
   # No --identity (it would lead blocks), no --votes, no --transactions.
   local timing="" keep=""
@@ -473,7 +522,20 @@ cmd_run() {
     stop_one node
     exit 1
   fi
+  START_REPLAY=$replay
+  # (cmd_watch puts its own on_signal in place of on_start_signal, for the node and executor it finds)
   cmd_watch
+}
+
+run_log() {  # replay.log from where this run's executor started (replay-log-start, written by `run`): what earlier
+  # runs said there, a bank hash differing among it, is not this run's. (All of it if there is no such mark,
+  # or the log is shorter than it.)
+  local from size
+  from=$(cat "$RUN/replay-log-start" 2>/dev/null)
+  case "$from" in ''|*[!0-9]*) from=0 ;; esac
+  size=$(wc -c < "$RUN/replay.log" 2>/dev/null | tr -dc 0-9)
+  [ "${size:-0}" -ge "$from" ] || from=0
+  tail -c +"$((from + 1))" "$RUN/replay.log" 2>/dev/null
 }
 
 sample() {  # one line of figures; sets $why when a stop condition holds
@@ -483,7 +545,7 @@ sample() {  # one line of figures; sets $why when a stop condition holds
   egress=$(( ($(txbytes) - tx0) / 1000000 ))
   disk=$(df --output=pcent "$DATA" | tail -n 1 | tr -dc 0-9)
   mem=$(free -g | awk '/^Mem:/ {print $3 "/" $2 " GiB"}')
-  last=$(grep -E '^slot [0-9]+: [0-9]+ blocks executed' "$RUN/replay.log" | tail -n 1)
+  last=$(run_log | grep -E '^slot [0-9]+: [0-9]+ blocks executed' | tail -n 1)
   lag=$(printf '%s' "$last" | sed -nE 's/.* ([0-9]+) slots behind$/\1/p')
   ms=$(printf '%s' "$last" | sed -nE 's/.* ([0-9]+) ms a block .*/\1/p')
   # Both watch and status can sample. Keep the last complete scrape for offline run-review.
@@ -500,7 +562,8 @@ sample() {  # one line of figures; sets $why when a stop condition holds
     "· blocks verified ${verified:-?}, invalid ${invalid:-?}, bad signatures ${bad:-?}, repairs served ${served:-?}" \
     "· egress ${egress} MB · disk ${disk}% · memory $mem · load $(cut -d' ' -f1-3 /proc/loadavg)"
   why=""
-  if grep -q 'the chain made final a block whose bank hash differs' "$RUN/replay.log"; then
+  # (not in a pipe: grep -q ends at the first match, and pipefail would take the reader's SIGPIPE for none)
+  if grep -q 'the chain made final a block whose bank hash differs' < <(run_log); then
     why="a final block's bank hash differs from ours (replay.log): a client bug to investigate"
   elif ! alive_own replay; then why="the executor exited (tail of replay.log)"
   elif ! alive_own node; then why="the node exited (tail of node.log)"
@@ -686,7 +749,7 @@ cmd_profile() {  # profile [SECONDS]: perf on the executor's main process and it
 
 executed_slot() {  # the slot of the executor's last "N blocks executed" line in replay.log (0 if none yet)
   local s
-  s=$(grep -E '^slot [0-9]+: [0-9]+ blocks executed' "$RUN/replay.log" 2>/dev/null | tail -n 1 | sed -nE 's/^slot ([0-9]+):.*/\1/p')
+  s=$(run_log | grep -E '^slot [0-9]+: [0-9]+ blocks executed' | tail -n 1 | sed -nE 's/^slot ([0-9]+):.*/\1/p')
   echo "${s:-0}"
 }
 
@@ -721,7 +784,16 @@ cmd_copy_state() {  # copy-state NAME: a copy of the saved state in $DATA/state-
   saved=$(saved_state) || saved="executor checkpoint unreadable"
   say "copy-state: copying $STATE ($(du -sh "$STATE" | cut -f1)) to $to · $saved"
   local t=$SECONDS
+  # (a copy that failed before left $to.part: cp -a into an existing directory would copy $STATE inside it, and
+  # the old partial copy would be the one named $to. It goes first.)
+  if [ -e "$to.part" ]; then
+    say "copy-state: removing $to.part, a copy that did not finish"
+    rm -rf -- "$to.part" || { say "copy-state: cannot remove $to.part"; exit 1; }
+  fi
   if ! cp -a --reflink=auto "$STATE" "$to.part"; then say "copy-state: the copy failed (the partial one is $to.part)"; exit 1; fi
+  if ! cmp -s "$STATE/state.json" "$to.part/state.json"; then
+    say "copy-state: $to.part/state.json is not $STATE's: the copy is not named $to"; exit 1
+  fi
   if ! mv "$to.part" "$to"; then say "copy-state: the copy could not be named $to (it is $to.part)"; exit 1; fi
   say "copy-state: done in $((SECONDS - t)) s: $to"
 }
