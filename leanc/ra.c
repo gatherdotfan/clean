@@ -58,15 +58,34 @@ enum {
   I_RET,       // the epilogue: the result is in rax
   I_SPLD,      // d = [rbp + imm] (inserted by the allocator for a spilled register)
   I_SPST,      // [rbp + imm] = d
+  I_INCM,      // inc qword [a]
+  I_DECM,      // dec qword [a]: the flags say whether it reached zero
+  I_CMPM8,     // flags of qword [a + imm] - imm2 (a byte, sign-extended)
+  I_CMPRM,     // flags of d - qword [a + imm]
+  I_STI,       // qword [a + imm] = imm2 (32 bits, sign-extended)
+  I_LOADX,     // d = zero-extended aux bits at [a + (b << w) + imm]
+  I_STOREX,    // aux bits at [a + (b << w) + imm] = d
+  I_CALLSAVE,  // a call of label aux, the arguments on the stack, keeping every register live across it; w: it
+               // has a result (in rax)
+  I_COLDB,     // the code from here to I_COLDE goes after the function: a path seldom taken
+  I_COLDE,
+  I_REP,       // rep movsb (aux 0xA4: rdi, rsi, rcx) or rep stosb (aux 0xAA: rdi, al, rcx)
+  I_MEMEQ,     // rax = whether the rcx bytes at rsi and rdi are equal
+  I_ATOM,      // aux = IN_CAS32 or IN_CAS64 (lock cmpxchg [rdi], rsi, expecting rax), IN_XADD64, IN_XCHG32 ([rdi], rax)
+  I_MCALL,     // call rax, with rdi, rsi and rdx (IN_CALL)
+  I_BLOB,      // emit_blob(aux), on fixed registers
   I_NOP,
 };
 
 typedef struct {
   u8 op, w;
   signed char cc;
-  int d, a;
+  u8 nargs;     // I_CALLSAVE: how many arguments
+  int d, a, b;
   int aux;
   i64 imm, imm2;
+  int args[4];  // I_CALLSAVE: the arguments' registers (0: the number in iargs)
+  i64 iargs[4];
 } Ins;
 
 static Ins *ins;
@@ -176,6 +195,25 @@ static int ins_uses(Ins *i, int *u) {
   case I_SYSCALL: u[n++] = RAX; u[n++] = RDI; u[n++] = RSI; u[n++] = RDX; u[n++] = R10; u[n++] = R8; u[n++] = R9; break;
   case I_RET: if (i->aux) u[n++] = RAX; break;
   case I_SPST: u[n++] = i->d; break;
+  case I_INCM: case I_DECM: case I_CMPM8: case I_STI: u[n++] = i->a; break;
+  case I_CMPRM: u[n++] = i->d; u[n++] = i->a; break;
+  case I_LOADX: u[n++] = i->a; u[n++] = i->b; break;
+  case I_STOREX: u[n++] = i->a; u[n++] = i->b; u[n++] = i->d; break;
+  case I_CALLSAVE:
+    for (int k = 0; k < i->nargs; k++)
+      if (i->args[k]) u[n++] = i->args[k];
+    break;
+  case I_REP: u[n++] = RDI; u[n++] = i->aux == 0xA4 ? RSI : RAX; u[n++] = RCX; break;
+  case I_MEMEQ: u[n++] = RSI; u[n++] = RDI; u[n++] = RCX; break;
+  case I_ATOM:
+    u[n++] = RDI; u[n++] = RAX;
+    if (i->aux == IN_CAS32 || i->aux == IN_CAS64) u[n++] = RSI;
+    break;
+  case I_MCALL: u[n++] = RAX; u[n++] = RDI; u[n++] = RSI; u[n++] = RDX; break;
+  case I_BLOB:
+    if (i->aux != IN_ZERORUN && i->aux != IN_PLAINRUN) u[n++] = RDI;
+    u[n++] = RSI; u[n++] = RCX;
+    break;
   }
   return n;
 }
@@ -189,6 +227,15 @@ static int ins_defs(Ins *i, int *d) {
   case I_MULX: case I_DIVX: case I_RDTSC: d[n++] = RAX; d[n++] = RDX; break;
   case I_CALL: d[n++] = RAX; break;
   case I_SYSCALL: d[n++] = RAX; break;
+  case I_LOADX: d[n++] = i->d; break;
+  case I_CALLSAVE: if (i->w) d[n++] = RAX; break;
+  case I_REP: d[n++] = RDI; d[n++] = RCX; if (i->aux == 0xA4) d[n++] = RSI; break;
+  case I_MEMEQ: d[n++] = RAX; d[n++] = RSI; d[n++] = RDI; d[n++] = RCX; break;
+  case I_ATOM: case I_MCALL: d[n++] = RAX; break;
+  case I_BLOB:
+    if (i->aux == IN_MOVE) { d[n++] = RAX; d[n++] = RDX; d[n++] = RSI; d[n++] = RDI; d[n++] = RCX; }
+    else if (i->aux != IN_SHA256) { d[n++] = RAX; d[n++] = RDX; }
+    break;
   }
   return n;
 }
@@ -196,6 +243,8 @@ static u32 ins_clobbers(Ins *i) {
   switch (i->op) {
   case I_CALL: case I_GLOBAL: return CALLER_SAVED;
   case I_SYSCALL: return (1u << RCX) | (1u << R11);
+  case I_MCALL: return CALLER_SAVED;
+  case I_BLOB: return i->aux == IN_SHA256 ? CALLER_SAVED : 0;
   }
   return 0;
 }
@@ -208,7 +257,7 @@ static int cap_isvar;
 static int ret_reg, exit_label;
 
 typedef struct RLoop {
-  int brk, cont;
+  int brk, cont, depth;
   struct RLoop *up;
 } RLoop;
 static RLoop *rloop;
@@ -348,17 +397,6 @@ static int log2_exact(u64 v) {
   int n = 0;
   while (v >>= 1) n++;
   return n;
-}
-
-// The operator's operands in live.c's order: the compound ones first, in order, then the deferred ones
-// (variables and literals), which are read when the operator runs.
-static void lower_operands(Expr *e, int *vs) {
-  char modes[64];
-  op_modes(e, modes);
-  for (int i = 0; i < e->nargs; i++)
-    if (!operand_deferred(e->args[i], modes[i])) vs[i] = lower(e->args[i]);
-  for (int i = 0; i < e->nargs; i++)
-    if (operand_deferred(e->args[i], modes[i])) vs[i] = lower(e->args[i]);
 }
 
 static int lower_arith(Expr *e) {
@@ -548,25 +586,301 @@ static int lower_arith(Expr *e) {
   fatal("internal: ra: arithmetic op %d", op);
 }
 
+// ------------------------------------------------------- reference counting
+// The pointer variables in scope, as gen.c keeps them: released when their scope ends (or a jump leaves it),
+// unless moved out, which leaves 0 behind.
+static Var *rscope[4096];
+static int nrscope;
+typedef struct {
+  Expr *e;
+  int depth;
+} RBlock;
+static RBlock rblocks[512];
+static int nrblocks;
+
+static void scope_push(Var *v) {
+  if (!ty_is_ptr(v->type)) return;
+  if (nrscope == 4096) fatal("scope too deep");
+  rscope[nrscope++] = v;
+}
+
+// A call on a path seldom taken: placed after the function, it keeps every register live there.
+static Ins *e_callsave(int label, bool result) {
+  Ins *c = emit(I_CALLSAVE);
+  c->aux = label;
+  c->w = result;
+  return c;
+}
+static void arg_reg(Ins *c, int v) { c->args[c->nargs++] = v; }
+static void arg_imm(Ins *c, i64 imm) {
+  c->iargs[c->nargs] = imm;
+  c->args[c->nargs++] = 0;
+}
+
+// Drops the reference in x: the count goes down, and at zero the drop routine runs (out of line).
+static void e_release(int x, Type *t) {
+  emit(I_DECM)->a = x;
+  int cold = new_label(), back = new_label();
+  e_jcc(CC_E, cold);
+  e_jmp(back);
+  emit(I_COLDB);
+  e_label(cold);
+  arg_reg(e_callsave(drop_label(t), false), x);
+  e_jmp(back);
+  emit(I_COLDE);
+  e_label(back);
+}
+
+static void release_var(Var *v) {
+  int x = vreg_of(v);
+  int skip = 0;
+  if (v->moved) {
+    skip = new_label();
+    e_test(x);
+    e_jcc(CC_E, skip);
+  }
+  e_release(x, v->type);
+  if (skip) e_label(skip);
+}
+static void cleanup_to(int depth) {
+  for (int i = nrscope - 1; i >= depth; i--) release_var(rscope[i]);
+}
+static void scope_pop_to(int depth) {
+  cleanup_to(depth);
+  nrscope = depth;
+}
+
+// x unless it is shared: then `label` (Rt.arrUnique and the like) makes a copy of its own, which becomes x.
+static void e_unique(int x, int label, int extra) {
+  Ins *c = emit(I_CMPM8);
+  c->a = x;
+  c->imm = 0;
+  c->imm2 = 1;
+  int cold = new_label(), back = new_label();
+  e_jcc(CC_NE, cold);
+  e_jmp(back);
+  emit(I_COLDB);
+  e_label(cold);
+  Ins *k = e_callsave(label, true);
+  arg_reg(k, x);
+  if (extra >= 0) arg_imm(k, extra);
+  e_mov(x, RAX);
+  e_jmp(back);
+  emit(I_COLDE);
+  e_label(back);
+}
+
+// A new block of `size` bytes: from its free list when that has one, else by Rt.alloc (out of line).
+static int e_alloc(u32 size) {
+  int d = newv();
+  if (size > SMALL_MOST) {
+    arg_imm(e_callsave(rt_label("Rt.alloc"), true), size);
+    e_mov(d, RAX);
+    return d;
+  }
+  int p = newv(), n = newv();
+  e_li(p, free_list(size));
+  Ins *l = emit(I_LOAD);
+  l->d = d, l->a = p, l->aux = 64;
+  e_test(d);
+  int cold = new_label(), back = new_label();
+  e_jcc(CC_E, cold);
+  l = emit(I_LOAD);
+  l->d = n, l->a = d, l->aux = 64;
+  Ins *s = emit(I_STORE);
+  s->a = p, s->d = n, s->aux = 64;
+  e_jmp(back);
+  emit(I_COLDB);
+  e_label(cold);
+  arg_imm(e_callsave(rt_label("Rt.alloc"), true), size);
+  e_mov(d, RAX);
+  e_jmp(back);
+  emit(I_COLDE);
+  e_label(back);
+  return d;
+}
+
+// Gives back the block at x, of `size` bytes, as Rt.free does.
+static void e_free(int x, u32 size) {
+  if (size > SMALL_MOST) {
+    Ins *c = e_callsave(rt_label("Rt.free"), false);
+    arg_reg(c, x);
+    arg_imm(c, size);
+    return;
+  }
+  int p = newv(), n = newv();
+  e_li(p, free_list(size));
+  Ins *l = emit(I_LOAD);
+  l->d = n, l->a = p, l->aux = 64;
+  Ins *s = emit(I_STORE);
+  s->a = x, s->d = n, s->aux = 64;
+  s = emit(I_STORE);
+  s->a = p, s->d = x, s->aux = 64;
+}
+
+static int e_load(int base, i64 disp, int bits) {
+  Ins *l = emit(I_LOAD);
+  l->d = newv(), l->a = base, l->imm = disp, l->aux = bits;
+  return l->d;
+}
+static void e_store(int base, i64 disp, int v, int bits) {
+  Ins *s = emit(I_STORE);
+  s->a = base, s->imm = disp, s->d = v, s->aux = bits;
+}
+static void e_sti(int base, i64 disp, u32 imm) {
+  Ins *s = emit(I_STI);
+  s->a = base, s->imm = disp, s->imm2 = (i64)(int)imm;
+}
+static void e_incm(int x) { emit(I_INCM)->a = x; }
+static int e_loadx(int base, int index, int shift, int bits) {
+  Ins *l = emit(I_LOADX);
+  l->d = newv(), l->a = base, l->b = index, l->w = (u8)shift, l->imm = 24, l->aux = bits;
+  return l->d;
+}
+static void e_storex(int base, int index, int shift, int v, int bits) {
+  Ins *s = emit(I_STOREX);
+  s->a = base, s->b = index, s->w = (u8)shift, s->imm = 24, s->d = v, s->aux = bits;
+}
+static void e_cmprm(int d, int base, i64 disp) {
+  Ins *c = emit(I_CMPRM);
+  c->d = d, c->a = base, c->imm = disp;
+}
+static void e_cmpm8(int base, i64 disp, int imm) {
+  Ins *c = emit(I_CMPM8);
+  c->a = base, c->imm = disp, c->imm2 = imm;
+}
+
+// --------------------------------------------------------------- operands
+// A borrowed pointer (or a number) reachable through a path of fields from a variable or a constant.
+static int lower_path(Expr *e) {
+  if (e->kind == E_LOCAL) return vreg_of(e->var);
+  if (e->kind == E_GLOBAL) {
+    Ins *i = emit(I_GLOBAL);
+    i->d = newv();
+    i->aux = e->glob->index;
+    i->imm = (i64)global_addr(e->glob);
+    return i->d;
+  }
+  return e_load(lower_path(e->a), 16 + 8 * (i64)e->num, 64);
+}
+
+// A deferred operand, read when the operator runs: borrowed (no new reference), or owned as an E_LOCAL is.
+static int lower_deferred(Expr *a, char mode) {
+  if (a->kind == E_LOCAL && mode == 'b') return vreg_of(a->var);
+  if (a->kind != E_LOCAL && a->kind != E_INT && a->kind != E_STR) return lower_path(a);
+  return lower(a);
+}
+
+// The operator's operands in live.c's order: the compound ones first, in order, then the deferred ones.
+// temps[i]: a borrowed operand that is a new reference all the same, to release after the operator.
+// An operand that only reads: what comes after it cannot change a variable through it.
+static bool reads_only(Expr *a) { return (a->kind == E_LOCAL && !a->move) || a->kind == E_INT || a->kind == E_STR; }
+
+static void lower_operands(Expr **args, int n, const char *modes, int *vs, bool *temps) {
+  // in live.c's order: the compound operands, then the deferred ones
+  int order[66], k = 0; // (a structure update has up to 65)
+  for (int i = 0; i < n; i++)
+    if (!operand_deferred(args[i], modes[i])) order[k++] = i;
+  for (int i = 0; i < n; i++)
+    if (operand_deferred(args[i], modes[i])) order[k++] = i;
+  for (int q = 0; q < n; q++) {
+    int i = order[q];
+    bool deferred = operand_deferred(args[i], modes[i]);
+    temps[i] = !deferred && modes[i] == 'b' && ty_is_ptr(args[i]->type);
+    vs[i] = deferred ? lower_deferred(args[i], modes[i]) : lower(args[i]);
+    // A variable's own register is the value only until the variable changes: a later operand may move it
+    // (#[x, x] leaves 0 in x before the stores) or assign it. Then the value goes into a register of its own.
+    if (is_varv(vs[i]))
+      for (int r = q + 1; r < n; r++)
+        if (!reads_only(args[order[r]])) {
+          int c = newv();
+          e_mov(c, vs[i]);
+          vs[i] = c;
+          break;
+        }
+  }
+}
+
+// A call with gen.c's convention: the arguments in an area on the stack, filled as live.c orders them (a
+// compound operand's value goes there as soon as it is made), `extra` more numbers after them.
+static int lower_call_to(int label, Expr **args, int n, const char *modes, const i64 *extra, int nextra, bool value) {
+  int total = n + nextra;
+  int vs[64];
+  bool temps[64];
+  if (total) emit(I_SUBRSP)->imm = 8 * total;
+  for (int pass = 0; pass < 2; pass++)
+    for (int i = 0; i < n; i++) {
+      Expr *a = args[i];
+      bool deferred = operand_deferred(a, modes[i]);
+      if (deferred != (pass == 1)) continue;
+      temps[i] = !deferred && modes[i] == 'b' && ty_is_ptr(a->type);
+      if (a->kind == E_INT && a->num <= 0x7fffffff) {
+        Ins *s = emit(I_STARGI);
+        s->imm = 8 * i;
+        s->imm2 = (i64)a->num;
+        vs[i] = 0;
+        continue;
+      }
+      int v = deferred ? lower_deferred(a, modes[i]) : lower(a);
+      vs[i] = v;
+      if (!v && !ty_is_ptr(a->type)) continue; // a Unit: nothing to pass
+      Ins *s = emit(I_STARG);
+      s->imm = 8 * i;
+      s->a = v;
+    }
+  for (int k = 0; k < nextra; k++) {
+    Ins *s = emit(I_STARGI);
+    s->imm = 8 * (n + k);
+    s->imm2 = extra[k];
+  }
+  emit(I_CALL)->aux = label;
+  int v = 0;
+  if (value) {
+    v = newv();
+    e_mov(v, RAX);
+  }
+  for (int i = 0; i < n; i++)
+    if (temps[i]) e_release(vs[i], args[i]->type);
+  if (total) emit(I_ADDRSP)->imm = 8 * total;
+  return v;
+}
+
+// Borrowed read of an indexable object: a pointer to it, and the index's value (if any). *temp: the pointer
+// is a new reference, to release after the read.
+static int lower_borrow(Expr *obj, Expr *idx, int *vi, bool *temp) {
+  if (expr_is_path(obj)) {
+    if (idx) *vi = lower(idx);
+    *temp = false;
+    return lower_path(obj);
+  }
+  int o = lower(obj);
+  if (idx) *vi = lower(idx);
+  *temp = true;
+  return o;
+}
+
 static int lower_intrin(Expr *e) {
+  int which = (int)e->num2, n = e->nargs;
+  if (which == IN_PTR) {
+    // The address of a heap object, only meaningful while the caller keeps the object alive in a variable.
+    Expr *a = e->args[0];
+    if (!expr_is_path(a)) fatal("line %d: leanc_ptr needs a variable (the object must outlive the pointer)", e->line);
+    return lower_path(a);
+  }
+  if (which == IN_OFPTR || which == IN_DROPPED) return lower(e->args[0]);
+  char modes[16];
+  bool temps[16];
   int vs[16];
-  lower_operands(e, vs);
-  int which = (int)e->num2;
+  op_modes(e, modes);
+  lower_operands(e->args, n, modes, vs, temps);
   switch (which) {
   case IN_LOAD8: case IN_LOAD16: case IN_LOAD32: case IN_LOAD64: {
     static const int w[] = {8, 16, 32, 64};
-    Ins *i = emit(I_LOAD);
-    i->d = newv();
-    i->a = vs[0];
-    i->aux = w[which - IN_LOAD8];
-    return i->d;
+    return e_load(vs[0], 0, w[which - IN_LOAD8]);
   }
   case IN_STORE8: case IN_STORE16: case IN_STORE32: case IN_STORE64: {
     static const int w[] = {8, 16, 32, 64};
-    Ins *i = emit(I_STORE);
-    i->a = vs[0];
-    i->d = vs[1];
-    i->aux = w[which - IN_STORE8];
+    e_store(vs[0], 0, vs[1], w[which - IN_STORE8]);
     return 0;
   }
   case IN_SYSCALL: {
@@ -584,13 +898,64 @@ static int lower_intrin(Expr *e) {
     return v;
   }
   case IN_PAUSE: emit(I_PAUSE); return 0;
+  case IN_COPY: case IN_FILL:
+    e_mov(RDI, vs[0]);
+    e_mov(which == IN_COPY ? RSI : RAX, vs[1]);
+    e_mov(RCX, vs[2]);
+    emit(I_REP)->aux = which == IN_COPY ? 0xA4 : 0xAA;
+    return 0;
+  case IN_MEMEQ: {
+    e_mov(RSI, vs[0]);
+    e_mov(RDI, vs[1]);
+    e_mov(RCX, vs[2]);
+    emit(I_MEMEQ);
+    int v = newv();
+    e_mov(v, RAX);
+    return v;
+  }
+  case IN_CAS32: case IN_CAS64: case IN_XADD64: case IN_XCHG32: {
+    e_mov(RDI, vs[0]);
+    e_mov(RAX, vs[1]);
+    if (which == IN_CAS32 || which == IN_CAS64) e_mov(RSI, vs[2]);
+    emit(I_ATOM)->aux = which;
+    int v = newv();
+    e_mov(v, RAX);
+    return v;
+  }
+  case IN_MOVE: case IN_SHA256:
+    e_mov(RDI, vs[0]);
+    e_mov(RSI, vs[1]);
+    e_mov(RCX, vs[2]);
+    emit(I_BLOB)->aux = which;
+    return 0;
+  case IN_ZERORUN: case IN_PLAINRUN: {
+    e_mov(RSI, vs[0]);
+    e_mov(RCX, vs[1]);
+    emit(I_BLOB)->aux = which;
+    int v = newv();
+    e_mov(v, RAX);
+    return v;
+  }
+  case IN_CALL: {
+    e_mov(RAX, vs[0]);
+    e_mov(RDI, vs[1]);
+    e_mov(RSI, vs[2]);
+    e_mov(RDX, vs[3]);
+    emit(I_MCALL);
+    int v = newv();
+    e_mov(v, RAX);
+    return v;
+  }
   }
   fatal("internal: ra: intrinsic %d", which);
 }
 
 static int lower_op(Expr *e) {
-  int op = (int)e->num;
+  int op = (int)e->num, n = e->nargs;
   Type *t = ty_strip(e->type);
+  char modes[64];
+  bool temps[64];
+  int vs[64];
   switch (op) {
   case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: case OP_AND: case OP_OR: case OP_XOR:
   case OP_SHL: case OP_SHR:
@@ -622,7 +987,7 @@ static int lower_op(Expr *e) {
     }
     return v;
   }
-  case OP_HOT: return lower(e->args[0]);
+  case OP_CAST: case OP_HOT: return lower(e->args[0]);
   case OP_MULHI: {
     int va, vb;
     lower_two(e->args[0], e->args[1], &va, &vb);
@@ -632,73 +997,412 @@ static int lower_op(Expr *e) {
     e_mov(v, RDX);
     return v;
   }
+  case OP_ARR_GET: case OP_BA_GET: {
+    int vi;
+    bool temp;
+    int o = lower_borrow(e->args[0], e->args[1], &vi, &temp);
+    if (emits_check(e)) e_cmprm(vi, o, 8);
+    check(e, CC_AE, PANIC_BOUNDS);
+    int d;
+    if (op == OP_BA_GET) {
+      d = e_loadx(o, vi, 0, 8);
+    } else {
+      d = e_loadx(o, vi, 3, 64);
+      if (ty_is_ptr(t)) e_incm(d);
+    }
+    if (temp) e_release(o, e->args[0]->type);
+    return d;
+  }
+  case OP_ARR_SIZE: case OP_BA_SIZE: case OP_TAG: {
+    bool temp;
+    int o = lower_borrow(e->args[0], NULL, NULL, &temp);
+    int d = e_load(o, 8, 64);
+    if (temp) e_release(o, e->args[0]->type);
+    return d;
+  }
+  case OP_OPT_GET: {
+    bool temp;
+    int o = lower_borrow(e->args[0], NULL, NULL, &temp);
+    e_cmpm8(o, 8, 0);
+    check(e, CC_E, PANIC_OPTION);
+    int d = e_load(o, 16, 64);
+    if (ty_is_ptr(t)) e_incm(d);
+    if (temp) e_release(o, e->args[0]->type);
+    return d;
+  }
+  case OP_ARR_SET: case OP_BA_SET: {
+    bool ba = op == OP_BA_SET;
+    Type *et = ba ? ty_u8 : t->elem;
+    op_modes(e, modes);
+    lower_operands(e->args, 3, modes, vs, temps);
+    int a = own(vs[0]);
+    e_unique(a, rt_label(ba ? "Rt.baUnique" : "Rt.arrUnique"), ba ? -1 : ty_is_ptr(et));
+    e_cmprm(vs[1], a, 8);
+    check(e, CC_AE, PANIC_BOUNDS);
+    if (ba) {
+      e_storex(a, vs[1], 0, vs[2], 8);
+    } else {
+      int old = ty_is_ptr(et) ? e_loadx(a, vs[1], 3, 64) : 0;
+      e_storex(a, vs[1], 3, vs[2], 64);
+      if (old) e_release(old, et);
+    }
+    return a;
+  }
+  case OP_ARR_PUSH: case OP_BA_PUSH: {
+    bool ba = op == OP_BA_PUSH;
+    Type *et = ba ? ty_u8 : t->elem;
+    op_modes(e, modes);
+    lower_operands(e->args, 2, modes, vs, temps);
+    int a = own(vs[0]);
+    int slow = new_label(), back = new_label();
+    e_cmpm8(a, 0, 1);
+    e_jcc(CC_NE, slow);
+    int s = e_load(a, 8, 64);
+    e_cmprm(s, a, 16);
+    e_jcc(CC_AE, slow);
+    e_storex(a, s, ba ? 0 : 3, vs[1], ba ? 8 : 64);
+    e_alui(ALU_ADD, s, 1);
+    e_store(a, 8, s, 64);
+    e_jmp(back);
+    emit(I_COLDB);
+    e_label(slow);
+    Ins *c = e_callsave(rt_label(ba ? "Rt.baPush" : "Rt.arrPush"), true);
+    arg_reg(c, a);
+    arg_reg(c, vs[1]);
+    arg_imm(c, ty_is_ptr(et));
+    e_mov(a, RAX);
+    e_jmp(back);
+    emit(I_COLDE);
+    e_label(back);
+    return a;
+  }
+  case OP_ARR_POP: {
+    Type *et = t->elem;
+    int a = own(lower(e->args[0]));
+    e_unique(a, rt_label("Rt.arrUnique"), ty_is_ptr(et));
+    int s = e_load(a, 8, 64);
+    int empty = new_label();
+    e_test(s);
+    e_jcc(CC_E, empty);
+    e_alui(ALU_SUB, s, 1);
+    e_store(a, 8, s, 64);
+    if (ty_is_ptr(et)) e_release(e_loadx(a, s, 3, 64), et);
+    e_label(empty);
+    return a;
+  }
+  case OP_ARR_REPLICATE: {
+    op_modes(e, modes);
+    i64 extra = ty_is_ptr(t->elem);
+    return lower_call_to(rt_label("Rt.arrReplicate"), e->args, 2, modes, &extra, 1, true);
+  }
+  case OP_ARR_EMPTY: {
+    op_modes(e, modes);
+    return lower_call_to(rt_label("Rt.arrNew"), e->args, 1, modes, NULL, 0, true);
+  }
+  case OP_PANIC: {
+    op_modes(e, modes);
+    i64 extra = e->line;
+    lower_call_to(fn_label(e->fn), e->args, 1, modes, &extra, 1, false);
+    if (!has_value(e->type)) return 0;
+    int v = newv(); // (never reached: the call stops the program)
+    e_li(v, 0);
+    return v;
+  }
+  case OP_BA_LE: {
+    int w = (int)e->num2;
+    int vi;
+    bool temp;
+    int o = lower_borrow(e->args[0], e->args[1], &vi, &temp);
+    int s = e_load(o, 8, 64);
+    int slow = new_label(), back = new_label();
+    e_alui(ALU_SUB, s, w);
+    e_jcc(CC_B, slow);
+    e_cmp(vi, s);
+    e_jcc(CC_A, slow);
+    Ins *l = emit(I_LOADX);
+    int d = newv();
+    l->d = d, l->a = o, l->b = vi, l->w = 0, l->imm = 24, l->aux = w == 8 ? 64 : w == 4 ? 32 : 16;
+    e_jmp(back);
+    emit(I_COLDB);
+    e_label(slow);
+    Ins *c = e_callsave(rt_label("Rt.baLe"), true);
+    arg_reg(c, o);
+    arg_reg(c, vi);
+    arg_imm(c, w);
+    e_mov(d, RAX);
+    e_jmp(back);
+    emit(I_COLDE);
+    e_label(back);
+    if (temp) e_release(o, e->args[0]->type);
+    return d;
+  }
+  case OP_BA_PUTLE: {
+    int w = (int)e->num2;
+    op_modes(e, modes);
+    lower_operands(e->args, 3, modes, vs, temps);
+    int a = own(vs[0]);
+    e_unique(a, rt_label("Rt.baUnique"), -1);
+    if (emits_check(e)) {
+      int s = e_load(a, 8, 64);
+      e_alui(ALU_SUB, s, w);
+      check(e, CC_B, PANIC_BOUNDS);
+      e_cmp(vs[1], s);
+      check(e, CC_A, PANIC_BOUNDS);
+    }
+    e_storex(a, vs[1], 0, vs[2], w == 8 ? 64 : w == 2 ? 16 : 32);
+    return a;
+  }
+  case OP_RTCALL:
+    op_modes(e, modes);
+    return lower_call_to(fn_label(e->fn), e->args, n, modes, NULL, 0, has_value(e->type));
   case OP_INTRIN: return lower_intrin(e);
   }
   fatal("internal: ra: op %d", op);
 }
 
-static int lower_call(Expr *e) {
+static int lower_ctor(Expr *e) {
   int n = e->nargs;
+  if (n == 0) {
+    int v = newv();
+    e_li(v, tag_addr((int)e->num));
+    return v;
+  }
+  if (n > 60) fatal("line %d: constructors with more than 60 fields are not supported", e->line);
   char modes[64];
+  bool temps[64];
+  int vs[64];
   op_modes(e, modes);
-  if (n) emit(I_SUBRSP)->imm = 8 * n;
-  for (int pass = 0; pass < 2; pass++)
-    for (int i = 0; i < n; i++) {
-      Expr *a = e->args[i];
-      if (operand_deferred(a, modes[i]) != (pass == 1)) continue;
-      if (small(a)) {
-        Ins *s = emit(I_STARGI);
-        s->imm = 8 * i;
-        s->imm2 = (i64)a->num;
-        continue;
+  lower_operands(e->args, n, modes, vs, temps);
+  int d = e_alloc((u32)(16 + 8 * n));
+  e_sti(d, 0, 1);
+  e_sti(d, 8, (u32)e->num);
+  for (int i = 0; i < n; i++)
+    if (vs[i] || ty_is_ptr(e->args[i]->type)) e_store(d, 16 + 8 * (i64)i, vs[i], 64);
+  return d;
+}
+
+static int lower_arrlit(Expr *e) {
+  int n = e->nargs;
+  if (n > 60) {
+    // Long literals are filled in place, in the same order the operand contract prescribes: compound
+    // elements first, then plain ones.
+    Ins *c = e_callsave(rt_label("Rt.arrNew"), true);
+    arg_imm(c, n);
+    int a = newv();
+    e_mov(a, RAX);
+    e_sti(a, 8, (u32)n);
+    for (int pass = 0; pass < 2; pass++)
+      for (int i = 0; i < n; i++) {
+        if (operand_deferred(e->args[i], 'o') != (pass == 1)) continue;
+        int v = pass ? lower_deferred(e->args[i], 'o') : lower(e->args[i]);
+        e_store(a, 24 + 8 * (i64)i, v, 64);
       }
-      int v = lower(a);
-      if (!v) continue; // a Unit: nothing to pass
-      Ins *s = emit(I_STARG);
-      s->imm = 8 * i;
-      s->a = v;
+    return a;
+  }
+  char modes[64];
+  bool temps[64];
+  int vs[64];
+  op_modes(e, modes);
+  lower_operands(e->args, n, modes, vs, temps);
+  Ins *c = e_callsave(rt_label("Rt.arrNew"), true);
+  arg_imm(c, n);
+  int a = newv();
+  e_mov(a, RAX);
+  e_sti(a, 8, (u32)n);
+  for (int i = 0; i < n; i++) e_store(a, 24 + 8 * (i64)i, vs[i], 64);
+  return a;
+}
+
+static int lower_update(Expr *e) {
+  int n = e->nargs;
+  Type *t = ty_strip(e->type);
+  int nf = ty_ctor_nfields(t, 0);
+  if (nf > 64) fatal("line %d: structure update on a structure with more than 64 fields", e->line);
+  Expr *ops[64];
+  char modes[64];
+  bool temps[64];
+  int vs[64];
+  for (int i = 0; i < n; i++) ops[i] = e->args[i], modes[i] = 'o';
+  ops[n] = e->a;
+  modes[n] = 'o';
+  lower_operands(ops, n + 1, modes, vs, temps);
+  int b = own(vs[n]);
+  u64 mask = 0;
+  for (int i = 0; i < nf; i++)
+    if (ty_is_ptr(ty_ctor_field(t, 0, i))) mask |= 1ull << i;
+  e_cmpm8(b, 0, 1);
+  int cold = new_label(), back = new_label();
+  e_jcc(CC_NE, cold);
+  e_jmp(back);
+  emit(I_COLDB);
+  e_label(cold);
+  int m = newv();
+  e_li(m, mask);
+  Ins *c = e_callsave(rt_label("Rt.objUnique"), true);
+  arg_reg(c, b);
+  arg_imm(c, nf);
+  arg_reg(c, m);
+  e_mov(b, RAX);
+  e_jmp(back);
+  emit(I_COLDE);
+  e_label(back);
+  int olds[64];
+  for (int i = 0; i < n; i++) {
+    i64 off = 16 + 8 * (i64)e->fields[i];
+    olds[i] = ty_is_ptr(e->args[i]->type) ? e_load(b, off, 64) : 0;
+    e_store(b, off, vs[i], 64);
+  }
+  for (int i = 0; i < n; i++)
+    if (olds[i]) e_release(olds[i], e->args[i]->type);
+  return b;
+}
+
+// --------------------------------------------------------------- matching
+static int pat_load(int root, int *path, int depth) {
+  int r = root;
+  for (int i = 0; i < depth; i++) r = e_load(r, 16 + 8 * path[i], 64);
+  return r;
+}
+
+static void pat_test(Pat *p, int root, int *path, int depth, int fail) {
+  if (p->kind == P_INT) {
+    int v = pat_load(root, path, depth);
+    if (p->num <= 0x7fffffff) {
+      e_cmpi(v, (i64)p->num);
+    } else {
+      int c = newv();
+      e_li(c, p->num);
+      e_cmp(v, c);
     }
-  emit(I_CALL)->aux = fn_label(e->fn);
-  if (n) emit(I_ADDRSP)->imm = 8 * n;
-  if (!has_value(e->type)) return 0;
-  int v = newv();
-  e_mov(v, RAX);
-  return v;
+    e_jcc(CC_NE, fail);
+  } else if (p->kind == P_CTOR) {
+    if (ty_nctors(p->type) > 1) {
+      e_cmpm8(pat_load(root, path, depth), 8, (int)p->num);
+      e_jcc(CC_NE, fail);
+    }
+    for (int i = 0; i < p->nsub; i++) {
+      path[depth] = i;
+      pat_test(p->sub[i], root, path, depth + 1, fail);
+    }
+  }
+}
+
+static void pat_bind(Pat *p, int root, int *path, int depth) {
+  if (p->kind == P_VAR) {
+    int v = pat_load(root, path, depth);
+    if (ty_is_ptr(p->type)) e_incm(v);
+    int x = vreg_of(p->var);
+    if (x) e_mov(x, v);
+    scope_push(p->var);
+  } else if (p->kind == P_CTOR) {
+    for (int i = 0; i < p->nsub; i++) {
+      path[depth] = i;
+      pat_bind(p->sub[i], root, path, depth + 1);
+    }
+  }
+}
+
+// A constructor pattern whose fields are all bound directly takes the fields out of a uniquely referenced
+// scrutinee instead of copying them (as gen.c does).
+static bool pat_can_steal(Pat *p) {
+  if (p->kind != P_CTOR || p->nsub == 0) return false;
+  for (int i = 0; i < p->nsub; i++) {
+    Pat *s = p->sub[i];
+    if (s->kind == P_VAR) continue;
+    if (s->kind == P_WILD && !ty_is_ptr(s->type)) continue;
+    return false;
+  }
+  return true;
 }
 
 static int lower_match(Expr *e) {
   int end = new_label();
+  int path[32];
   int r = has_value(e->type) ? newv() : 0;
   for (int a = 0; a < e->narms; a++) {
     Arm *arm = &e->arms[a];
     int next = new_label();
+    int depth = nrscope;
+    for (int i = 0; i < arm->npats; i++) pat_test(arm->pats[i], vreg_of(e->args[i]->var), path, 0, next);
     for (int i = 0; i < arm->npats; i++) {
       Pat *p = arm->pats[i];
-      if (p->kind != P_INT) continue;
-      int s = vreg_of(e->args[i]->var);
-      if (p->num <= 0x7fffffff) {
-        e_cmpi(s, (i64)p->num);
+      Var *root = e->args[i]->var;
+      int rv = vreg_of(root);
+      if (pat_can_steal(p)) {
+        root->moved = true;
+        int shared = new_label(), bound = new_label();
+        e_cmpm8(rv, 0, 1);
+        e_jcc(CC_NE, shared);
+        for (int k = 0; k < p->nsub; k++)
+          if (p->sub[k]->kind == P_VAR) {
+            int f = e_load(rv, 16 + 8 * k, 64);
+            int x = vreg_of(p->sub[k]->var);
+            if (x) e_mov(x, f);
+          }
+        e_free(rv, (u32)(16 + 8 * p->nsub));
+        e_li(rv, 0);
+        e_jmp(bound);
+        e_label(shared);
+        for (int k = 0; k < p->nsub; k++)
+          if (p->sub[k]->kind == P_VAR) {
+            int f = e_load(rv, 16 + 8 * k, 64);
+            if (ty_is_ptr(p->sub[k]->type)) e_incm(f);
+            int x = vreg_of(p->sub[k]->var);
+            if (x) e_mov(x, f);
+          }
+        e_label(bound);
+        for (int k = 0; k < p->nsub; k++)
+          if (p->sub[k]->kind == P_VAR) scope_push(p->sub[k]->var);
       } else {
-        int c = newv();
-        e_li(c, p->num);
-        e_cmp(s, c);
+        pat_bind(p, rv, path, 0);
       }
-      e_jcc(CC_NE, next);
-    }
-    for (int i = 0; i < arm->npats; i++) {
-      Pat *p = arm->pats[i];
-      if (p->kind != P_VAR) continue;
-      int pv = vreg_of(p->var);
-      if (pv) e_mov(pv, vreg_of(e->args[i]->var));
     }
     int v = lower(arm->body);
     if (r && v) e_mov(r, v);
+    scope_pop_to(depth);
     e_jmp(end);
     e_label(next);
   }
   check(e, -1, PANIC_MATCH);
   e_label(end);
   return r;
+}
+
+// `x := x.set! i v` (or a wider store), the last use of the old x: stored in place when nobody else holds the
+// array, as gen.c does.
+static bool lower_assign_inplace(Expr *e) {
+  Expr *u = e->a;
+  if (!(u->kind == E_OP && (u->num == OP_ARR_SET || u->num == OP_BA_SET || u->num == OP_BA_PUTLE) &&
+        u->args[0]->kind == E_LOCAL && u->args[0]->var == e->var && u->args[0]->move &&
+        !(u->num == OP_ARR_SET && ty_is_ptr(ty_strip(u->type)->elem))))
+    return false;
+  bool ba = u->num != OP_ARR_SET;
+  int w = u->num == OP_BA_PUTLE ? (int)u->num2 : u->num == OP_BA_SET ? 1 : 8;
+  Expr *idx = u->args[1], *val = u->args[2];
+  int vi, vv;
+  if (is_simple(idx)) {
+    vv = lower(val);
+    vi = lower(idx);
+  } else {
+    vi = lower(idx);
+    if (idx->kind == E_LOCAL && var_mut[idx->var->id]) vi = own(vi);
+    vv = lower(val);
+  }
+  int x = vreg_of(e->var);
+  e_unique(x, rt_label(ba ? "Rt.baUnique" : "Rt.arrUnique"), ba ? -1 : 0);
+  if (w == 1 || !ba) {
+    e_cmprm(vi, x, 8);
+    check(u, CC_AE, PANIC_BOUNDS);
+  } else if (emits_check(u)) {
+    int s = e_load(x, 8, 64);
+    e_alui(ALU_SUB, s, w);
+    check(u, CC_B, PANIC_BOUNDS);
+    e_cmp(vi, s);
+    check(u, CC_A, PANIC_BOUNDS);
+  }
+  if (!ba) e_storex(x, vi, 3, vv, 64);
+  else e_storex(x, vi, 0, vv, w == 1 ? 8 : w == 2 ? 16 : w == 8 ? 64 : 32);
+  return true;
 }
 
 static int lower(Expr *e) {
@@ -709,16 +1413,51 @@ static int lower(Expr *e) {
     return v;
   }
   case E_UNIT: return 0;
-  case E_LOCAL: return vreg_of(e->var);
-  case E_GLOBAL: {
-    Ins *i = emit(I_GLOBAL);
-    i->d = newv();
-    i->aux = e->glob->index;
-    i->imm = (i64)global_addr(e->glob);
-    return i->d;
+  case E_STR: {
+    int v = newv();
+    e_li(v, str_addr((int)e->num));
+    return v;
   }
-  case E_CALL: return lower_call(e);
+  case E_LOCAL: {
+    int x = vreg_of(e->var);
+    if (!x || !ty_is_ptr(e->type)) return x;
+    if (e->move) { // the value leaves the variable, which keeps 0 (its release at the end then does nothing)
+      int t = newv();
+      e_mov(t, x);
+      e_li(x, 0);
+      return t;
+    }
+    e_incm(x);
+    return x;
+  }
+  case E_GLOBAL: {
+    int v = lower_path(e);
+    if (ty_is_ptr(e->type)) e_incm(v);
+    return v;
+  }
+  case E_CALL: {
+    if (e->nargs > 60) fatal("line %d: too many arguments", e->line);
+    char modes[64];
+    op_modes(e, modes);
+    return lower_call_to(fn_label(e->fn), e->args, e->nargs, modes, NULL, 0, has_value(e->type));
+  }
   case E_OP: return lower_op(e);
+  case E_CTOR: return lower_ctor(e);
+  case E_ARRLIT: return lower_arrlit(e);
+  case E_PROJ: {
+    i64 off = 16 + 8 * (i64)e->num;
+    if (expr_is_path(e->a)) {
+      int d = e_load(lower_path(e->a), off, 64);
+      if (ty_is_ptr(e->type)) e_incm(d);
+      return d;
+    }
+    int o = lower(e->a);
+    int d = e_load(o, off, 64);
+    if (ty_is_ptr(e->type)) e_incm(d);
+    e_release(o, e->a->type);
+    return d;
+  }
+  case E_UPDATE: return lower_update(e);
   case E_IF: {
     int r = has_value(e->type) ? newv() : 0;
     int els = new_label(), end = new_label();
@@ -740,21 +1479,49 @@ static int lower(Expr *e) {
     int v = lower(e->a);
     int x = vreg_of(e->var);
     if (x && v) e_mov(x, v);
-    return lower(e->b);
+    int depth = nrscope;
+    scope_push(e->var);
+    int r = lower(e->b);
+    if (nrscope > depth && r && is_varv(r)) { // (a variable's register is not the value once its scope ends)
+      int t = newv();
+      e_mov(t, r);
+      r = t;
+    }
+    scope_pop_to(depth);
+    return r;
   }
   case E_SEQ: {
     int v = 0;
-    for (int i = 0; i < e->nargs; i++) v = lower(e->args[i]);
+    for (int i = 0; i < e->nargs; i++) {
+      v = lower(e->args[i]);
+      if (i < e->nargs - 1 && ty_is_ptr(e->args[i]->type) && v) e_release(v, e->args[i]->type);
+    }
     return v;
   }
   case E_ASSIGN: {
+    if (lower_assign_inplace(e)) return 0;
     int v = lower(e->a);
     int x = vreg_of(e->var);
-    if (x && v) e_mov(x, v);
+    if (!x || !v) return 0;
+    if (ty_is_ptr(e->var->type)) {
+      int o = newv();
+      e_mov(o, x);
+      e_mov(x, v);
+      int skip = 0;
+      if (e->var->moved) {
+        skip = new_label();
+        e_test(o);
+        e_jcc(CC_E, skip);
+      }
+      e_release(o, e->var->type);
+      if (skip) e_label(skip);
+    } else {
+      e_mov(x, v);
+    }
     return 0;
   }
   case E_LOOP: {
-    RLoop l = {new_label(), new_label(), rloop};
+    RLoop l = {new_label(), new_label(), nrscope, rloop};
     int head = new_label();
     e_label(head);
     if (e->a) lower_branch(e->a, l.brk, false);
@@ -767,27 +1534,38 @@ static int lower(Expr *e) {
     e_label(l.brk);
     return 0;
   }
-  case E_BREAK: e_jmp(rloop->brk); return 0;
-  case E_CONTINUE: e_jmp(rloop->cont); return 0;
+  case E_BREAK:
+    cleanup_to(rloop->depth);
+    e_jmp(rloop->brk);
+    return 0;
+  case E_CONTINUE:
+    cleanup_to(rloop->depth);
+    e_jmp(rloop->cont);
+    return 0;
   case E_RETURN: {
     int v = lower(e->a);
-    if (e->block) {
-      if (e->block->depth && v) e_mov(e->block->depth, v);
-      e_jmp(e->block->label);
-    } else {
-      if (ret_reg && v) e_mov(ret_reg, v);
-      e_jmp(exit_label);
-    }
+    int depth = 0;
+    int k = nrblocks - 1;
+    while (k >= 0 && rblocks[k].e != e->block) k--;
+    if (k < 0) fatal("internal: ra: return target not found");
+    depth = rblocks[k].depth;
+    if (e->block->depth && v) e_mov(e->block->depth, v);
+    cleanup_to(depth);
+    e_jmp(e->block->label);
     return 0;
   }
   case E_BLOCK: {
     RLoop *save = rloop;
     rloop = NULL;
+    if (nrblocks == 512) fatal("blocks nested too deep");
+    rblocks[nrblocks].e = e;
+    rblocks[nrblocks++].depth = nrscope;
     e->label = new_label();
     e->depth = has_value(e->type) ? newv() : 0;
     int v = lower(e->a);
     if (e->depth && v) e_mov(e->depth, v);
     e_label(e->label);
+    nrblocks--;
     rloop = save;
     return e->depth;
   }
@@ -797,52 +1575,16 @@ static int lower(Expr *e) {
 }
 
 // ------------------------------------------------------------------ support
-// Whether this backend compiles the function: everything in it is a plain number.
-
+// Whether this backend compiles the function: all but the operations on vector registers and the machine-code
+// routines of the curves (gen.c's, for now).
 static bool supported(Expr *e) {
   if (!e) return true;
-  switch (e->kind) {
-  case E_INT: case E_UNIT: case E_BREAK: case E_CONTINUE: break;
-  case E_LOCAL: if (ty_is_ptr(e->type)) return false; break;
-  case E_GLOBAL: if (ty_is_ptr(e->type)) return false; break;
-  case E_CALL:
-    if (ty_is_ptr(e->type) || e->nargs > 60 || !e->fn) return false;
-    for (int i = 0; i < e->nargs; i++)
-      if (ty_is_ptr(e->args[i]->type)) return false;
-    break;
-  case E_OP:
-    if (ty_is_ptr(e->type)) return false;
-    for (int i = 0; i < e->nargs; i++)
-      if (ty_is_ptr(e->args[i]->type)) return false;
+  if (e->kind == E_OP) {
     switch (e->num) {
-    case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: case OP_AND: case OP_OR: case OP_XOR:
-    case OP_SHL: case OP_SHR: case OP_NOT: case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE:
-    case OP_LNOT: case OP_CONV: case OP_HOT: case OP_MULHI:
-      break;
-    case OP_INTRIN:
-      switch (e->num2) {
-      case IN_LOAD8: case IN_LOAD16: case IN_LOAD32: case IN_LOAD64: case IN_STORE8: case IN_STORE16:
-      case IN_STORE32: case IN_STORE64: case IN_SYSCALL: case IN_RDTSC: case IN_PAUSE:
-        break;
-      default: return false;
-      }
-      break;
-    default: return false;
+    case OP_VEC: case OP_CPU: case OP_FIELD6: case OP_FE25519: case OP_POINT: return false;
     }
-    break;
-  case E_IF: case E_LET: case E_SEQ: case E_ASSIGN: case E_LOOP: case E_RETURN: case E_BLOCK: break;
-  case E_MATCH:
-    for (int i = 0; i < e->nargs; i++)
-      if (e->args[i]->kind != E_LOCAL || ty_is_ptr(e->args[i]->type)) return false;
-    for (int a = 0; a < e->narms; a++)
-      for (int i = 0; i < e->arms[a].npats; i++) {
-        Pat *p = e->arms[a].pats[i];
-        if (p->kind != P_INT && p->kind != P_VAR && p->kind != P_WILD) return false;
-        if (p->kind == P_VAR && ty_is_ptr(p->var->type)) return false;
-      }
-    break;
-  default: return false;
   }
+  if (e->kind == E_CALL && (e->nargs > 60 || !e->fn)) return false;
   if (!supported(e->a) || !supported(e->b) || !supported(e->c)) return false;
   for (int i = 0; i < e->nargs; i++)
     if (!supported(e->args[i])) return false;
@@ -851,12 +1593,7 @@ static bool supported(Expr *e) {
   return true;
 }
 
-bool ra_supports(Func *f) {
-  if (!f->body || ty_is_ptr(f->ret)) return false;
-  for (int i = 0; i < f->nvars; i++)
-    if (ty_is_ptr(f->vars[i]->type)) return false;
-  return supported(f->body);
-}
+bool ra_supports(Func *f) { return f->body && supported(f->body); }
 
 static void mark_assigned(Expr *e) {
   if (!e) return;
@@ -1015,7 +1752,9 @@ static void liveness(void) {
     int r[8], n = ins_uses(&ins[k], r);
     for (int j = 0; j < n; j++)
       if (r[j] < NPHYS) {
-        if (open[r[j]] < 0) fatal("internal: ra: machine register %d read before it is written", r[j]);
+        if (open[r[j]] < 0)
+          fatal("internal: ra: machine register %d read before it is written (%s, instruction %d of %d: op %d)", r[j],
+                cur_fn->name, k, nins, ins[k].op);
         fixed_add(r[j], open[r[j]], 2 * k);
       }
     u32 c = ins_clobbers(&ins[k]);
@@ -1156,10 +1895,14 @@ static void rewrite_spills(void) {
       continue;
     }
     int u[8], nu = ins_uses(&i, u), d[8], nd = ins_defs(&i, d);
-    int tmp_of[4] = {0}, vreg_of_tmp[4] = {0}, nt = 0;
+    int tmp_of[8] = {0}, vreg_of_tmp[8] = {0}, nt = 0;
     // the operand fields that name a spilled register get a temporary (one per register)
-    int *fields[2] = {&i.d, &i.a};
-    for (int f = 0; f < 2; f++) {
+    int *fields[7] = {&i.d, &i.a, &i.b};
+    int nfields = 3;
+    if (i.op == I_CALLSAVE)
+      for (int q = 0; q < i.nargs; q++)
+        if (i.args[q]) fields[nfields++] = &i.args[q];
+    for (int f = 0; f < nfields; f++) {
       int v = *fields[f];
       if (v < NPHYS || !spill_disp[v]) continue;
       int t = -1;
@@ -1226,16 +1969,49 @@ static void movzx8(int r) {
   b1(0x0F), b1(0xB6), b1(0xC0 | (r & 7) << 3 | (r & 7));
 }
 
-static void emit_code(int nkept, const int *kept) {
-  for (int k = 0; k < nins; k++) {
+// The code is emitted in two passes: first all but the paths seldom taken, then those (each ends in a jump back).
+static int emit_pass;
+static int next_emitted(int k) {
+  int j = k + 1;
+  while (emit_pass == 0 && j < nins && ins[j].op == I_COLDB) {
+    while (j < nins && ins[j].op != I_COLDE) j++;
+    j++;
+  }
+  return j;
+}
+
+// save_mask[k]: the registers a call may clobber that hold a value live across instruction k (an I_CALLSAVE)
+static u32 *save_mask;
+
+static void compute_save_masks(void) {
+  save_mask = xalloc(sizeof(u32) * (u64)(nins + 1));
+  int *calls = xalloc(sizeof(int) * (u64)(nins + 1)), nc = 0;
+  for (int k = 0; k < nins; k++)
+    if (ins[k].op == I_CALLSAVE) calls[nc++] = k;
+  if (!nc) return;
+  for (int x = NPHYS; x < nvregs; x++) {
+    int r = iv[x].reg;
+    if (iv[x].end < 0 || r < 0 || !(CALLER_SAVED >> r & 1)) continue;
+    int lo = 0, hi = nc; // the first call after the interval's start
+    while (lo < hi) {
+      int mid = (lo + hi) / 2;
+      if (2 * calls[mid] > iv[x].start) hi = mid;
+      else lo = mid + 1;
+    }
+    for (int c = lo; c < nc && 2 * calls[c] + 1 < iv[x].end; c++) save_mask[calls[c]] |= 1u << r;
+  }
+}
+
+static void emit_ins(int k, int nkept, const int *kept) {
+  {
     Ins *i = &ins[k];
-    int d = i->d ? R(i->d) : 0, a = i->a ? R(i->a) : 0;
+    int d = i->d ? R(i->d) : 0, a = i->a ? R(i->a) : 0, b = i->b ? R(i->b) : 0;
     switch (i->op) {
-    case I_NOP: break;
+    case I_NOP: case I_COLDB: case I_COLDE: break;
     case I_LABEL: place(i->aux); break;
     case I_JMP: {
-      int j = k + 1; // a jump to the label that follows is no jump
-      while (j < nins && ins[j].op == I_LABEL && ins[j].aux != i->aux) j++;
+      int j = next_emitted(k); // a jump to the label that follows is no jump
+      while (j < nins && ins[j].op == I_LABEL && ins[j].aux != i->aux) j = next_emitted(j);
       if (j < nins && ins[j].op == I_LABEL && ins[j].aux == i->aux) break;
       jmp(i->aux);
       break;
@@ -1338,9 +2114,116 @@ static void emit_code(int nkept, const int *kept) {
       break;
     case I_SPLD: mov_rm(d, RBP, i->imm); break;
     case I_SPST: mov_mr(RBP, i->imm, d); break;
+    case I_INCM: inc_mem(a); break;
+    case I_DECM: dec_mem(a); break;
+    case I_CMPM8: cmp_mem_imm8(a, i->imm, (int)i->imm2); break;
+    case I_CMPRM: alu_rm(ALU_CMP, d, a, i->imm); break;
+    case I_STI: store_imm(a, i->imm, (u32)i->imm2); break;
+    case I_LOADX:
+      if (i->aux == 8) ins_idx(0, 0x0F, 0xB6, d, a, b, i->w, (int)i->imm);
+      else if (i->aux == 16) ins_idx(0, 0x0F, 0xB7, d, a, b, i->w, (int)i->imm);
+      else if (i->aux == 32) ins_idx(0, 0x8B, -1, d, a, b, i->w, (int)i->imm);
+      else ins_idx(1, 0x8B, -1, d, a, b, i->w, (int)i->imm);
+      break;
+    case I_STOREX:
+      if (i->aux == 8) {
+        if (d >= 4 && d < 8 && a < 8 && b < 8) b1(0x40); // (sil and dil need a REX prefix)
+        ins_idx(0, 0x88, -1, d, a, b, i->w, (int)i->imm);
+      } else if (i->aux == 16) {
+        b1(0x66);
+        ins_idx(0, 0x89, -1, d, a, b, i->w, (int)i->imm);
+      } else {
+        ins_idx(i->aux == 64, 0x89, -1, d, a, b, i->w, (int)i->imm);
+      }
+      break;
+    case I_CALLSAVE: {
+      u32 m = save_mask[k] & ~(i->w ? 1u << RAX : 0);
+      for (int r = 0; r < NPHYS; r++)
+        if (m >> r & 1) push_r(r);
+      for (int q = i->nargs - 1; q >= 0; q--) {
+        if (i->args[q]) push_r(R(i->args[q]));
+        else push_imm((u32)i->iargs[q]);
+      }
+      call(i->aux);
+      if (i->nargs) alu_ri(ALU_ADD, RSP, 8 * i->nargs);
+      for (int r = NPHYS - 1; r >= 0; r--)
+        if (m >> r & 1) pop_r(r);
+      break;
+    }
+    case I_REP: b1(0xF3), b1(i->aux); break;
+    case I_MEMEQ: {
+      // eight bytes at a time while eight are left, then `repe cmpsb` for the rest (gen.c's sequence)
+      int top = (int)code.len;
+      alu_ri(ALU_CMP, RCX, 8);
+      int tail = jcc8(CC_B);
+      mov_rm(RAX, RSI, 0);
+      ins_mem(1, 0x3B, -1, RAX, RDI, 0); // cmp rax, [rdi]
+      int differ = jcc8(CC_NE);
+      alu_ri(ALU_ADD, RSI, 8);
+      alu_ri(ALU_ADD, RDI, 8);
+      alu_ri(ALU_SUB, RCX, 8);
+      b1(0xEB), b1((u8)(top - ((int)code.len + 1)));
+      patch8(tail);
+      alu_rr(ALU_CMP, RAX, RAX); // ZF = 1 so that nothing left compares equal
+      b1(0xF3), b1(0xA6);
+      patch8(differ);
+      setcc_movzx(CC_E);
+      break;
+    }
+    case I_ATOM:
+      if (i->aux == IN_CAS32 || i->aux == IN_CAS64) {
+        b1(0xF0);
+        ins_mem(i->aux == IN_CAS64, 0x0F, 0xB1, RSI, RDI, 0);
+        if (i->aux == IN_CAS32) ins_rr(0, 0x89, -1, RAX, RAX);
+      } else if (i->aux == IN_XADD64) {
+        b1(0xF0);
+        ins_mem(1, 0x0F, 0xC1, RAX, RDI, 0);
+      } else {
+        ins_mem(0, 0x87, -1, RAX, RDI, 0);
+        ins_rr(0, 0x89, -1, RAX, RAX);
+      }
+      break;
+    case I_MCALL: b1(0xFF), b1(0xD0); break;
+    case I_BLOB: emit_blob(i->aux); break;
     default: fatal("internal: ra: cannot emit %d", i->op);
     }
   }
+}
+
+static void emit_code(int nkept, const int *kept) {
+  compute_save_masks();
+  for (emit_pass = 0; emit_pass < 2; emit_pass++) {
+    bool cold = false;
+    for (int k = 0; k < nins; k++) {
+      if (ins[k].op == I_COLDB) cold = true;
+      if (cold == (emit_pass == 1)) emit_ins(k, nkept, kept);
+      if (ins[k].op == I_COLDE) cold = false;
+    }
+  }
+}
+
+// --regalloc-dump: the IR of every function this backend compiles, with the registers given, on stderr.
+static void dump(Func *f) {
+  static const char *names[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
+                                "r12", "r13", "r14", "r15"};
+  Buf b = {0};
+  buf_fmt(&b, "== %s\n", f->name);
+  for (int k = 0; k < nins; k++) {
+    Ins *i = &ins[k];
+    buf_fmt(&b, "%d op%d", k, i->op);
+    int *fs[3] = {&i->d, &i->a, &i->b};
+    for (int q = 0; q < 3; q++) {
+      int v = *fs[q];
+      if (v >= NPHYS) buf_fmt(&b, " v%d=%s[%d,%d]%s", v, iv[v].reg >= 0 ? names[iv[v].reg] : iv[v].reg == -1 ? "spilled" : "none", iv[v].start, iv[v].end, spill_disp[v] ? "(slot)" : "");
+      else if (v) buf_fmt(&b, " %s", names[v]);
+      else buf_fmt(&b, " -");
+    }
+    for (int q = 0; q < i->nargs; q++)
+      if (i->args[q]) buf_fmt(&b, " arg v%d=%s", i->args[q], names[iv[i->args[q]].reg]);
+      else buf_fmt(&b, " arg #%ld", (long)i->iargs[q]);
+    buf_fmt(&b, " imm=%ld aux=%d cc=%d w=%d\n", (long)i->imm, i->aux, i->cc, i->w);
+  }
+  plat_write(2, b.p, b.len);
 }
 
 void ra_gen_func(Func *f) {
@@ -1349,6 +2232,8 @@ void ra_gen_func(Func *f) {
   nvregs = NPHYS;
   nrstubs = 0;
   rloop = NULL;
+  nrscope = 0;
+  nrblocks = 0;
   var_reg = xalloc(sizeof(int) * (u64)(f->nvars + 1));
   var_mut = xalloc(sizeof(bool) * (u64)(f->nvars + 1));
   is_var_reg = NULL;
@@ -1367,8 +2252,10 @@ void ra_gen_func(Func *f) {
     i->d = v;
     i->imm = k;
   }
+  for (int k = 0; k < nparams; k++) scope_push(f->vars[k]);
   int v = lower(f->body);
   if (ret_reg && v) e_mov(ret_reg, v);
+  scope_pop_to(0);
   e_label(exit_label);
   if (ret_reg) e_mov(RAX, ret_reg);
   emit(I_RET)->aux = ret_reg != 0;
@@ -1394,11 +2281,21 @@ void ra_gen_func(Func *f) {
     iv = xalloc(sizeof(Interval) * (u64)(nvregs + 1));
     for (int k = 0; k < nvregs; k++) iv[k].hint = -1, iv[k].nospill = k >= first_tmp;
     liveness();
-    if (scan()) break;
+    bool done = scan();
+    if (opt_ra_dump) {
+      Buf b = {0};
+      buf_fmt(&b, "round %d: %d instructions, %d registers, done %d; spilled:", round, nins, nvregs, done);
+      for (int v = NPHYS; v < nvregs; v++)
+        if (iv[v].reg == -1) buf_fmt(&b, " v%d", v);
+      buf_fmt(&b, "\n");
+      plat_write(2, b.p, b.len);
+    }
+    if (done) break;
     if (first_tmp > nvregs) first_tmp = nvregs; // the temporaries a rewrite makes, from here on, must not spill
     rewrite_spills();
   }
 
+  if (opt_ra_dump) dump(f);
   // callee-saved registers in use
   static const int keep[] = {RBX, R12, R13, R14, R15};
   int kept[5], nkept = 0;

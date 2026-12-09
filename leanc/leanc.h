@@ -483,5 +483,6 @@ extern const char *opt_map;
 extern bool opt_regalloc;          // --regalloc: the register-allocating backend (ra.c) where it applies
 extern int opt_ra_lo, opt_ra_hi;   // --regalloc-only LO:HI: only for work-list positions LO to HI-1
 extern int ra_funcs, ra_bytes;
+extern bool opt_ra_dump;           // --regalloc-dump: its IR and registers, on stderr
 
 #endif
