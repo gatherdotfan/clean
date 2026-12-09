@@ -12,7 +12,9 @@ Three fetchers, slots wanted from 101 up:
   1 s, not the other's 30 s); a fetcher that held a slot too long and reports it late does not take it out
   of the hand of the fetcher asked for it since;
 - a fetcher that has ended with its room full (it reports nothing more, and is never written to again) gives
-  its slots to the others at once, and a late report of it does not give it room again. -/
+  its slots to the others at once, and a late report of it does not give it room again;
+- a fetcher that is still there but reports nothing (stuck) holds its slots for `lostAfter` at most: then they
+  are asked of the others, and it is given nothing more until it reports; once it does, it has room again. -/
 
 def shown (sends : Array (UInt64 × Nat)) : String := Id.run do
   let mut s := ""
@@ -116,3 +118,14 @@ def main : IO Unit := do
   let f5 := f4.took (reports #[(402, 0, Asking.fetchedNow)]) 1000
   IO.println s!"401-404 given:{shown s13}; f0 ends, 60 s on: asked{shown s14} (its slots wait out lostAfter, its room never comes back)"
   IO.println s!"  seen ended: {f2.left} of 2 left; f1 reports 403:{shown s15}; f0's late report: load{loads f5}, f0 gone {f5.isGone 0}"
+  -- 12. two fetchers, both full; f0 is stuck (it is there, and reports nothing): its slots wait out lostAfter, then
+  -- go to f1 as f1 makes room, f0 being given nothing; f0's late reports give it room again
+  let (s16, g1) := (Asking.create 2).pick #[501, 502, 503, 504] 0 0
+  let g2 := g1.took (reports #[(501, 1, Asking.fetchedNow), (503, 1, Asking.fetchedNow)]) 1000
+  let (s17, g3) := g2.pick #[502, 504, 505, 506] 0 1000
+  let g4 := g3.took (reports #[(505, 1, Asking.fetchedNow), (506, 1, Asking.fetchedNow)]) 2000
+  let (s18, g5) := g4.pick #[502, 504, 507, 508] 0 30000
+  let g6 := g5.took (reports #[(502, 0, Asking.fetchedNow), (504, 0, Asking.fetchedNow)]) 40000
+  let (s19, _) := g6.pick #[509, 510] 0 40000
+  IO.println s!"501-504 given:{shown s16}; f0 stuck, f1 reports: asked{shown s17}; 30 s on:{shown s18}"
+  IO.println s!"  f0 not given more while stuck: load{loads g5}; f0 reports late: load{loads g6}, asked{shown s19}"
