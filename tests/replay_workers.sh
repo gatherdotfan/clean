@@ -41,6 +41,10 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --work
 # (and with what the block before stood in the way of counted: `--conflicts`, `RunReplay.Conflicts`, with workers and without)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --conflicts --signatures 0 > $W/w3x.out 2>&1
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --conflicts --signatures 0 > $W/w0x.out 2>&1
+# (and with the workers' record of the programs that passed the verifier: `--verified-record`, `Verified`; twice, the
+# second run starting with what the first wrote)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --verified-record --signatures 0 > $W/w3v.out 2>&1
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --verified-record --signatures 0 > $W/w3v2.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -69,6 +73,9 @@ check "the same with workers as without" [ "$(grep '^conflicts:' $W/w3x.out)" = 
 check "in each the parts add up ($sums of $((BLOCKS - 1)))" [ "$sums" = $((BLOCKS - 1)) ]
 check "after the block that funded every account, none is free: $(grep -m1 '^conflicts:' $W/w0x.out)" \
   sh -c "grep -m1 '^conflicts:' $W/w0x.out | grep -qE '; 0 free$'"
+check "and those with --verified-record, twice" [ "$(hashes $W/w3v.out)" = "$(hashes $W/w0.out)" -a "$(hashes $W/w3v2.out)" = "$(hashes $W/w0.out)" ]
+check "its record begins as one: $(head -c 16 $W/store/replay/verified.bin | od -An -c | tr -s ' ')" \
+  [ "$(head -c 8 $W/store/replay/verified.bin)" = "LSVERIF1" ]
 check "with --timing, each block says its longest run of transactions waiting one on another" \
   [ "$(grep -cE '^timing: slot [0-9]+: dispatch 15: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)

@@ -53,7 +53,7 @@ def executor : IO Unit := do
     let pid ← Sys.fork
     if pid == 0 then
       Sys.dieWithParent
-      Parallel.worker ask hear s!"build/tests/worker_exit-programs-{wi}.bin" Parallel.spinDefault 0
+      Parallel.worker ask hear s!"build/tests/worker_exit-programs-{wi}.bin" Parallel.spinDefault 0 ""
       Sys.exit 0
     pids := pids.push pid
     pool := pool.push ⟨ask, hear, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),

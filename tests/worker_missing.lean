@@ -52,7 +52,7 @@ def main : IO Unit := do
   let pid ← Sys.fork
   if pid == 0 then
     Sys.dieWithParent
-    Parallel.worker ask0 hearRing "build/tests/worker_missing-programs.bin" Parallel.spinDefault 0
+    Parallel.worker ask0 hearRing "build/tests/worker_missing-programs.bin" Parallel.spinDefault 0 ""
     Sys.exit 0
   let mut worker : Parallel.Worker := ⟨ask0, hearRing, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
     Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid, Array.emptyWithCapacity 0⟩
