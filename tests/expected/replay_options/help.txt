@@ -36,7 +36,9 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  2,000,000 times, a few milliseconds, as fast as it can
   --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go
                  may wait behind others in a worker's ring when no worker is empty; 2, those free to go go
-                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3
+                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one
+                 follows on a worker only behind those it waits for, not behind others it would wait for
+                 for nothing
                  (default 0: free ones go only to an empty worker, first in the block first)
   --critical-path  with --workers: after each block, a `timing` line that follows the chain of what the
                  last transaction kept waited on back to the block's start, and splits its time: the

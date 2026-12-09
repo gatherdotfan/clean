@@ -6,7 +6,7 @@
 #    another (each transfer waits for the one before);
 #  - then blocks of transfers among those accounts, a quarter of them to one of four busy accounts, so that
 #    some wait for others and some are sent ahead to the worker those went to.
-# Run again with `--worker-spin-us 0` (workers that sleep between transactions), and with `--dispatch 7` (every
+# Run again with `--worker-spin-us 0` (workers that sleep between transactions), and with `--dispatch 15` (every
 # way of picking what to send next: `Parallel.choose`): the hashes must be the same.
 # No signature is made (`--signatures 0`). With three workers every transaction is answered once, and was
 # sent either behind others or to an empty worker: the answers add up to what `phases` says ran on the
@@ -34,8 +34,8 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --work
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --timing --signatures 0 > $W/w0.out 2>&1
 # (and with workers that sleep as soon as they have nothing to do: each transaction wakes its worker)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --worker-spin-us 0 --signatures 0 > $W/w3s.out 2>&1
-# (and with every way of picking what to send next turned on: `--dispatch 7`)
-timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --dispatch 7 --timing --signatures 0 > $W/w3d.out 2>&1
+# (and with every way of picking what to send next turned on: `--dispatch 15`)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --dispatch 15 --timing --signatures 0 > $W/w3d.out 2>&1
 # (and with where each block's critical path went said: `--critical-path`, `RunReplay.CritPath`)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --critical-path --signatures 0 > $W/w3c.out 2>&1
 
@@ -51,10 +51,10 @@ check "each worker's mem line is this run's, not an earlier process's: $(grep '^
   sh -c "grep -q '^mem          worker 0: ' $W/w3.out && ! grep -q 'sample-from-an-earlier-process' $W/w3.out"
 check "the bank hashes with workers are those without" [ -n "$(hashes $W/w0.out)" -a "$(hashes $W/w3.out)" = "$(hashes $W/w0.out)" ]
 check "and so are those with workers that sleep at once (--worker-spin-us 0)" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
-check "and those with --dispatch 7" [ "$(hashes $W/w3d.out)" = "$(hashes $W/w0.out)" ]
+check "and those with --dispatch 15" [ "$(hashes $W/w3d.out)" = "$(hashes $W/w0.out)" ]
 check "and those with --critical-path" [ "$(hashes $W/w3c.out)" = "$(hashes $W/w0.out)" ]
 check "with --timing, each block says its longest run of transactions waiting one on another" \
-  [ "$(grep -cE '^timing: slot [0-9]+: dispatch 7: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
+  [ "$(grep -cE '^timing: slot [0-9]+: dispatch 15: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)
 workers=$(grep '^workers ' $W/w3.out | tail -n 1)
 F='[0-9]+\.[0-9]'
@@ -96,7 +96,7 @@ check "and without it, no such line" [ "$(grep -c ': critical path: ' $W/w3.out)
 check "no workers line without workers" [ "$(grep -c '^workers ' $W/w0.out)" = 0 ]
 # a value these options do not take is refused, before anything is read
 refused() { ! timeout 60 $B replay --state $W/no-such-store --blocks $W/blocks "$@" > $W/refused.out 2>&1 && grep -q -- "$1 takes" $W/refused.out; }
-check "--dispatch 8 is refused" refused --dispatch 8
+check "--dispatch 16 is refused" refused --dispatch 16
 check "--dispatch x is refused" refused --dispatch x
 check "--worker-spin-us abc is refused" refused --worker-spin-us abc
 

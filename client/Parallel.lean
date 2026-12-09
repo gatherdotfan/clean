@@ -1477,12 +1477,16 @@ sum of these bits; 0, the default, is how it always picked):
 - `byChain`: those free to go go longest chain first (`chainLengths`: the most transactions that wait one on
   another from it), not first in the block first;
 - `deeper`: a worker may have `deepDepth` transactions in hand, not `depth`, so that a longer run of transactions
-  that wait one on another may follow on it (`follows`); its rings have `deepSlots` slots.
+  that wait one on another may follow on it (`follows`); its rings have `deepSlots` slots;
+- `behindOwn`: a transaction follows on a worker only if it waits for every one the worker has in hand
+  (`waitsOn`), not behind one it does not wait for, which would hold it up for nothing; else it waits for those
+  it waits for to be kept, and goes as one free to go (`chooseBy`).
 None of them changes what a transaction is run on: only when and where it runs. -/
 
 def queueReady : Nat := 1
 def byChain : Nat := 2
 def deeper : Nat := 4
+def behindOwn : Nat := 8
 
 /-- The most transactions a worker has in hand with `deeper`, and the slots of its rings then (one more, for the
 block's message). -/
@@ -1576,20 +1580,36 @@ def waitsOn (deps : Array (Array Nat)) (t p : Nat) : Bool := Id.run do
         todo := todo.push d
   return false
 
-/-- What to send next under `policy`, looking at the workers from `from_` on (of the first `workers`, with
-`inHand` transactions in hand each): to the first that has fewer than its most in hand, one that may follow what
-it has (`chained`), or, if it has none in hand, the first free to go (`ready`); with `queueReady`, if no worker
-took one, the first free to go to the worker with the fewest in hand, if one has room. Returns the worker and the
-transaction (`idle`, `idle` for none), and `chained` and `ready` without those passed over, already sent. -/
-def choose (policy from_ workers : Nat) (inHand : Array Nat) (chained0 : Array (Array Nat)) (ready0 : Array Nat)
-    (onWorker : Array Nat) : Nat × Nat × Array (Array Nat) × Array Nat := Id.run do
+/-- The first of `list` not sent yet (`onWorker`) that waits for every one of `inHand` (`waitsOn`), and the list
+without it and those before it: those that do not are passed over, as one that may not go ahead (`mayGo`). -/
+def firstBehindOwn (list0 : Array Nat) (onWorker : Array Nat) (inHand : Array Nat) (deps : Array (Array Nat)) : Nat × Array Nat := Id.run do
+  let mut list := list0
+  while list.size != 0 do
+    let x := if hl : 0 < list.size then list[0] else 0
+    list := removeAt list 0
+    if (if ho : x < onWorker.size then onWorker[x] else 0) == idle then
+      let mut all := true
+      for q in inHand do
+        if all && !waitsOn deps x q then
+          all := false
+      if all then
+        return (x, list)
+  return (idle, list)
+
+/-- `choose`, with what each worker has in hand (`queues`) and what each transaction waits for (`deps`), for
+`behindOwn` (without it they are not looked at). -/
+def chooseBy (policy from_ workers : Nat) (inHand : Array Nat) (chained0 : Array (Array Nat)) (ready0 : Array Nat)
+    (onWorker : Array Nat) (queues : Array (Array Nat)) (deps : Array (Array Nat)) : Nat × Nat × Array (Array Nat) × Array Nat := Id.run do
   let most := depthOf policy
   let mut chained := chained0
   let mut ready := ready0
   for wi in [from_:workers] do
     let held := if h : wi < inHand.size then inHand[wi] else most
     if held < most then
-      let (u, list) := firstIdle (if hc : wi < chained.size then chained[wi] else Array.emptyWithCapacity 0) onWorker
+      let list0 := if hc : wi < chained.size then chained[wi] else Array.emptyWithCapacity 0
+      let (u, list) := if policy &&& behindOwn != 0 && held != 0 then
+          firstBehindOwn list0 onWorker (if hq : wi < queues.size then queues[wi] else Array.emptyWithCapacity 0) deps
+        else firstIdle list0 onWorker
       if hc : wi < chained.size then
         chained := chained.set wi list hc
       if u != idle then
@@ -1613,5 +1633,14 @@ def choose (policy from_ workers : Nat) (inHand : Array Nat) (chained0 : Array (
       if v != idle then
         return (best, v, chained, ready)
   return (idle, idle, chained, ready)
+
+/-- What to send next under `policy`, looking at the workers from `from_` on (of the first `workers`, with
+`inHand` transactions in hand each): to the first that has fewer than its most in hand, one that may follow what
+it has (`chained`), or, if it has none in hand, the first free to go (`ready`); with `queueReady`, if no worker
+took one, the first free to go to the worker with the fewest in hand, if one has room. Returns the worker and the
+transaction (`idle`, `idle` for none), and `chained` and `ready` without those passed over, already sent. -/
+def choose (policy from_ workers : Nat) (inHand : Array Nat) (chained0 : Array (Array Nat)) (ready0 : Array Nat)
+    (onWorker : Array Nat) : Nat × Nat × Array (Array Nat) × Array Nat :=
+  chooseBy policy from_ workers inHand chained0 ready0 onWorker (Array.emptyWithCapacity 0) (Array.emptyWithCapacity 0)
 
 end Parallel

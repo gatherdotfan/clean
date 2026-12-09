@@ -5,7 +5,7 @@ stderr
 dispatch exit 1
 stdout
 stderr
-leansol replay: --dispatch takes 0 to 7 (a sum of 1, 2 and 4), not 8
+leansol replay: --dispatch takes 0 to 15 (a sum of 1, 2, 4 and 8), not 16
 spin exit 1
 stdout
 stderr
