@@ -38,8 +38,11 @@
 # --blake3 native --store-hints"; not those this script sets itself: WORKERS, FETCHERS, TIMING and ARCHIVE are
 # for those), SNAPSHOT_FLAGS (empty: more flags for every snapshot load, the full one and each incremental,
 # e.g. "--zstd libzstd --decoders 16"; a --workers there replaces the full load's 16, and an incremental takes
-# the store's shards whatever it says). Each is split at spaces; both are said in watch.log and written to
-# $DATA/step2/replay-flags and snapshot-flags, so that the run's record shows what it ran with.
+# the store's shards whatever it says). Each is split at whitespace into words, one argument each, and nothing
+# more: no quoting is undone and nothing is expanded, so a value cannot hold a space (none of those used does;
+# a path given there must have none), and one holding a quote, a backslash, a $ or a backtick, which would mean
+# shell parsing was expected, is refused. Both are said in watch.log and written to $DATA/step2/replay-flags and
+# snapshot-flags, so that the run's record shows what it ran with.
 #
 # One watcher at a time: `run` and `watch` record their own pid in $DATA/step2/watch.pid and refuse to
 # start while another is alive. A watcher stops only the node and executor it found running when it
@@ -85,7 +88,7 @@ STATE="$DATA/state"
 SPOOL="$DATA/spool"
 BLOCKS_KEPT="$RUN/blocks"  # (with ARCHIVE=1: every block of the run, kept: `replay --keep-blocks`, keep_blocks)
 IDENTITY="$DATA/identity.key"
-mkdir -p "$RUN"
+mkdir -p "$RUN" || { echo "step2: cannot make $RUN"; exit 1; }
 
 [ "$(id -u)" != 0 ] || { echo "step2: run as the test user, not as root"; exit 1; }
 [ -x "$BIN" ] || { echo "step2: build first (deploy/ec2/setup.sh)"; exit 1; }
@@ -225,7 +228,13 @@ machine_sample() {  # one machine sample: the change since the last one, appende
 start_node() {  # start_node EXTRA_ARGS...: the node, in the background, its log in $RUN/node.log
   setsid "$BIN" --plain --identity "$IDENTITY" --port "$PORT" --metrics "$METRICS" "$@" \
     >> "$RUN/node.log" 2>&1 < /dev/null &
-  echo $! > "$RUN/node.pid"
+  local pid=$!
+  # (a node whose pid is not written down could be neither watched nor stopped: it is stopped now instead)
+  if ! echo "$pid" > "$RUN/node.pid"; then
+    kill -TERM "$pid" 2>/dev/null
+    echo "step2: cannot write $RUN/node.pid: the node is stopped"
+    return 1
+  fi
 }
 
 stop_pid() {  # stop_pid NAME PID: SIGTERM, then wait up to two minutes, then SIGKILL
@@ -276,8 +285,17 @@ cmd_stop() {
 
 # REPLAY_FLAGS and SNAPSHOT_FLAGS may not give what the script itself gives (`replay` takes the last of a
 # flag given twice: --workers there would leave $RUN/workers wrong, and --state would load another store).
+# Nor may they hold what only a shell would make sense of: they are split at whitespace, nothing more, so a
+# quote or a backslash would reach the executor as part of a flag, and a $ or a backtick unexpanded.
 flags_ok() {
-  local f
+  local f name
+  for name in REPLAY_FLAGS SNAPSHOT_FLAGS; do
+    case "${!name}" in
+      *[\'\"\\\$\`]*)
+        echo "step2: $name may not hold quotes, backslashes, \$ or backticks: it is split at whitespace, not parsed as a shell would ($name=${!name})"
+        return 1 ;;
+    esac
+  done
   for f in ${replay_flags[@]+"${replay_flags[@]}"}; do
     case "$f" in
       --state|--blocks|--live|--node|--workers|--fetchers|--timing|--keep-blocks|--identity|--votes|--transactions|--shadow)
@@ -317,9 +335,9 @@ cmd_snapshot() {
   fi
   if alive node; then echo "step2: a node is running; stop it first"; exit 1; fi
   flags_ok || exit 1
-  printf '%s\n' "$SNAPSHOT_FLAGS" > "$RUN/snapshot-flags"
+  printf '%s\n' "$SNAPSHOT_FLAGS" > "$RUN/snapshot-flags" || { echo "step2: cannot write $RUN/snapshot-flags"; exit 1; }
   say "snapshot: a gossip-only node, to learn who serves snapshots (3 minutes), and to watch for incremental ones"
-  start_node --duration 14400
+  start_node --duration 14400 || exit 1
   sleep 180
   "$BIN" snapshot --find --nodes "$METRICS" | tee "$RUN/snapshot-find.txt"
   url=$(awk '$1 == "leansol" && $2 == "snapshot" && $3 == "--url" {print $4; exit}' "$RUN/snapshot-find.txt")
@@ -373,8 +391,8 @@ watch_incremental() {  # watch_incremental BASE: keeps $RUN/incremental/ holding
     if [ -z "$iurl" ] || [ "$iurl" = "$last" ]; then continue; fi
     if [ $(( $(date +%s) - copied )) -lt "$INCR_COPY_EVERY" ]; then continue; fi
     name=$(basename "$iurl")
-    if curl -fsS --max-time 1800 -o "$RUN/incremental/.partial" "$iurl"; then
-      mv "$RUN/incremental/.partial" "$RUN/incremental/$name"
+    if curl -fsS --max-time 1800 -o "$RUN/incremental/.partial" "$iurl" \
+        && mv "$RUN/incremental/.partial" "$RUN/incremental/$name"; then
       last=$iurl; copied=$(date +%s)
       say "snapshot: kept a copy of $name"
     fi
@@ -417,12 +435,18 @@ cmd_run() {
   if alive node || alive replay; then echo "step2: already running ($0 status, $0 stop)"; exit 1; fi
   flags_ok || exit 1
   rm -f "$RUN/metrics.prom"  # counters belong to the node about to start
-  txbytes > "$RUN/tx0"
-  date +%s > "$RUN/t0"
-  echo "$WORKERS" > "$RUN/workers"
-  printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags"
+  # (the run's files, each written before anything starts: the egress cap counts from tx0, the watcher needs t0)
+  local tx0
+  tx0=$(txbytes)
+  case "$tx0" in
+    ''|*[!0-9]*) echo "step2: cannot read the bytes sent on the default route's interface (/proc/net/dev): the egress cap could not be kept"; exit 1 ;;
+  esac
+  if ! { echo "$tx0" > "$RUN/tx0" && date +%s > "$RUN/t0" && echo "$WORKERS" > "$RUN/workers" \
+      && printf '%s\n' "$REPLAY_FLAGS" > "$RUN/replay-flags"; }; then
+    echo "step2: cannot write the run's files in $RUN"; exit 1
+  fi
   say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}${REPLAY_FLAGS:+, $REPLAY_FLAGS}"
-  start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL"
+  start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL" || exit 1
   sleep 20
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
   # No --identity (it would lead blocks), no --votes, no --transactions.
@@ -434,7 +458,14 @@ cmd_run() {
   setsid "$BIN" replay --state "$STATE" --blocks "$SPOOL" --live --node "$METRICS" --workers "$WORKERS" ${FETCHERS:+--fetchers "$FETCHERS"} $timing $keep \
     ${replay_flags[@]+"${replay_flags[@]}"} \
     >> "$RUN/replay.log" 2>&1 < /dev/null &
-  echo $! > "$RUN/replay.pid"
+  local replay=$!
+  # (an executor whose pid is not written down could be neither watched nor stopped: both are stopped now instead)
+  if ! echo "$replay" > "$RUN/replay.pid"; then
+    say "cannot write $RUN/replay.pid: stopping the executor and the node"
+    kill -TERM "$replay" 2>/dev/null
+    stop_one node
+    exit 1
+  fi
   cmd_watch
 }
 
@@ -684,7 +715,7 @@ cmd_copy_state() {  # copy-state NAME: a copy of the saved state in $DATA/state-
   say "copy-state: copying $STATE ($(du -sh "$STATE" | cut -f1)) to $to · $saved"
   local t=$SECONDS
   if ! cp -a --reflink=auto "$STATE" "$to.part"; then say "copy-state: the copy failed (the partial one is $to.part)"; exit 1; fi
-  mv "$to.part" "$to"
+  if ! mv "$to.part" "$to"; then say "copy-state: the copy could not be named $to (it is $to.part)"; exit 1; fi
   say "copy-state: done in $((SECONDS - t)) s: $to"
 }
 
@@ -766,5 +797,5 @@ case "${1:-}" in
   profile-at) cmd_profile_at "${2:-}" "${3:-}" ;;
   copy-state) cmd_copy_state "${2:-}" ;;
   upload) cmd_upload "${2:-}" ;;
-  *) sed -n '2,40p' "$0"; exit 1 ;;
+  *) sed -n '2,45p' "$0"; exit 1 ;;
 esac
