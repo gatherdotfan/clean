@@ -843,6 +843,40 @@ static int lower_baeq(Expr *e) {
   return r;
 }
 
+// Rt.baPush16/32/64 inline (--regalloc-inline-rt): Rt.baPushLe's fast path (the array unique, with room for
+// the w bytes) here; growing or copying by Rt.baPushLe, out of line.
+static int lower_bapush_le(Expr *e, int w) {
+  char modes[64];
+  op_modes(e, modes);
+  int vs[2];
+  bool temps[2];
+  lower_operands(e->args, 2, modes, vs, temps);
+  int a = own(vs[0]);
+  int slow = new_label(), back = new_label();
+  e_cmpm8(a, 0, 1);
+  e_jcc(CC_NE, slow);
+  int s = e_load(a, 8, 64);
+  int t = newv();
+  e_mov(t, s);
+  e_alui(ALU_ADD, t, w);
+  e_cmprm(t, a, 16);
+  e_jcc(CC_A, slow);
+  e_storex(a, s, 0, vs[1], 8 * w);
+  e_store(a, 8, t, 64);
+  e_jmp(back);
+  emit(I_COLDB);
+  e_label(slow);
+  Ins *c = e_callsave(rt_label("Rt.baPushLe"), true);
+  arg_reg(c, a);
+  arg_reg(c, vs[1]);
+  arg_imm(c, w);
+  e_mov(a, RAX);
+  e_jmp(back);
+  emit(I_COLDE);
+  e_label(back);
+  return a;
+}
+
 static int lower_call_to(int label, Expr **args, int n, const char *modes, const i64 *extra, int nextra, bool value) {
   int total = n + nextra;
   int vs[64];
@@ -1133,6 +1167,21 @@ static int lower_op(Expr *e) {
   case OP_ARR_REPLICATE: {
     op_modes(e, modes);
     i64 extra = ty_is_ptr(t->elem);
+    if (opt_ra_inline_rt && !extra && e->args[1]->kind == E_INT && e->args[1]->num == 0) {
+      // (--regalloc-inline-rt) n zeros: a new array of capacity n (Rt.arrNew), its n words zeroed by rep stosb
+      int q = lower_call_to(rt_label("Rt.arrNew"), e->args, 1, modes, NULL, 0, true);
+      int c = e_load(q, 16, 64), bytes = newv(), at = newv();
+      e_mov(bytes, c);
+      e_shi(4, true, bytes, 3);
+      e_mov(at, q);
+      e_alui(ALU_ADD, at, 24);
+      e_mov(RDI, at);
+      e_li(RAX, 0);
+      e_mov(RCX, bytes);
+      emit(I_REP)->aux = 0xAA;
+      e_store(q, 8, c, 64);
+      return q;
+    }
     return lower_call_to(rt_label("Rt.arrReplicate"), e->args, 2, modes, &extra, 1, true);
   }
   case OP_ARR_EMPTY: {
@@ -1196,6 +1245,14 @@ static int lower_op(Expr *e) {
     static Func *baeq;
     if (opt_ra_inline_eq && !baeq) baeq = elab_find_func("Rt.baEq");
     if (opt_ra_inline_eq && n == 2 && e->fn == baeq) return lower_baeq(e);
+    static Func *push16, *push32, *push64;
+    if (opt_ra_inline_rt && !push16) {
+      push16 = elab_find_func("Rt.baPush16");
+      push32 = elab_find_func("Rt.baPush32");
+      push64 = elab_find_func("Rt.baPush64");
+    }
+    if (opt_ra_inline_rt && n == 2 && e->fn && (e->fn == push16 || e->fn == push32 || e->fn == push64))
+      return lower_bapush_le(e, e->fn == push16 ? 2 : e->fn == push32 ? 4 : 8);
     op_modes(e, modes);
     return lower_call_to(fn_label(e->fn), e->args, n, modes, NULL, 0, has_value(e->type));
   }

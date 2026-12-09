@@ -21,7 +21,9 @@ TYPES = ["UInt64", "UInt32", "UInt8", "Nat", "Bool"]
 NUM = ["UInt64", "UInt32", "UInt8", "Nat"]
 # --pointers: heap values too (reference counts, in-place updates, moves, matches on constructors)
 PTRS = ["Array UInt64", "ByteArray", "S", "Option UInt64", "String"]
-PRELUDE = """structure S where
+PRELUDE = """import Fast
+
+structure S where
   a : UInt64
   b : Array UInt64
   c : Nat
@@ -119,13 +121,17 @@ class Gen:
                 return f"({a}.set! ({self.expr(env, 'Nat', d - 1)} % 4) {self.expr(env, 'UInt64', d - 1)})"
             if k < 0.75:
                 return f"({a}.pop)"
-            if k < 0.85:
+            if k < 0.8:
                 return f"(Array.replicate ({self.expr(env, 'Nat', d - 1)} % 5) {self.expr(env, 'UInt64', d - 1)})"
+            if k < 0.85:  # (zeros: inline with --regalloc-inline-rt)
+                return f"(Array.replicate ({self.expr(env, 'Nat', d - 1)} % 7) (0 : UInt64))"
             return f"({self.ptr_expr(env, 'S', d - 1)}).b"
         if t == "ByteArray":
             a = self.ptr_expr(env, t, d - 1)
-            if k < 0.6:
+            if k < 0.45:
                 return f"({a}.push {self.expr(env, 'UInt8', d - 1)})"
+            if k < 0.65:  # (Rt.baPush16/32/64: inline with --regalloc-inline-rt)
+                return f"(Fast.push{r.choice([16, 32, 64])} {a} {self.expr(env, 'UInt64', d - 1)})"
             return f"({a}.set! ({self.expr(env, 'Nat', d - 1)} % 3) {self.expr(env, 'UInt8', d - 1)})"
         if t == "S":
             if k < 0.5:

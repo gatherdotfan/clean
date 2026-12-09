@@ -8,6 +8,7 @@ bool opt_regalloc;
 int opt_ra_lo, opt_ra_hi = 1 << 30;
 bool opt_ra_dump;
 bool opt_ra_inline_eq;
+bool opt_ra_inline_rt;
 
 static const char *include_dirs[32];
 static int ninclude;
@@ -72,7 +73,8 @@ static const char *usage =
     "  --keep-checks      emit the proven checks all the same: one that fires is a wrong proof\n"
     "  --regalloc         compile with the register-allocating backend (leanc/ra.c) what it supports\n"
     "  --regalloc-only LO:HI  ... only the functions at positions LO to HI-1 of the work list (to bisect)\n"
-    "  --regalloc-inline-eq   ... and ByteArray == (Rt.baEq) inline: the same array, the sizes, 32 bytes\n";
+    "  --regalloc-inline-eq   ... and ByteArray == (Rt.baEq) inline: the same array, the sizes, 32 bytes\n"
+    "  --regalloc-inline-rt   ... and Rt leaves' fast paths inline: Fast.push16/32/64, Array.replicate n 0\n";
 
 static int real_main(int argc, char **argv) {
   const char *out = "a.out", *input = NULL;
@@ -91,6 +93,7 @@ static int real_main(int argc, char **argv) {
     else if (intern(a) == intern("--regalloc")) opt_regalloc = true;
     else if (intern(a) == intern("--regalloc-dump")) opt_regalloc = opt_ra_dump = true;
     else if (intern(a) == intern("--regalloc-inline-eq")) opt_regalloc = opt_ra_inline_eq = true;
+    else if (intern(a) == intern("--regalloc-inline-rt")) opt_regalloc = opt_ra_inline_rt = true;
     else if (intern(a) == intern("--regalloc-only") && i + 1 < argc) {
       const char *r = argv[++i];
       opt_regalloc = true;
