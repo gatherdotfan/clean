@@ -277,6 +277,16 @@ stop_mine() {  # a watcher's stop: only the node and executor it started with
   say "stopped. egress this run: $(( ($(txbytes) - $(cat "$RUN/tx0" 2>/dev/null || echo 0)) / 1000000 )) MB"
 }
 
+on_start_signal() {  # a signal while `run` or `snapshot` starts what it will watch: what it started is stopped
+  # (until `watch` takes over with its own on_signal: a node started and left behind would hold the port, and
+  # the next `run` would take it for one still running)
+  trap '' INT TERM
+  say "interrupted while starting: stopping what was started"
+  if [ -n "${START_REPLAY:-}" ]; then stop_pid replay "$START_REPLAY"; fi
+  if [ -n "${START_NODE:-}" ]; then stop_pid node "$START_NODE"; fi
+  exit 1
+}
+
 cmd_stop() {
   if watcher_alive; then
     local w _
@@ -355,8 +365,13 @@ cmd_snapshot() {
   printf '%s\n' "$SNAPSHOT_FLAGS" > "$RUN/snapshot-flags" || { echo "step2: cannot write $RUN/snapshot-flags"; exit 1; }
   [ -z "$leftover" ] || say "snapshot: $leftover"
   say "snapshot: a gossip-only node, to learn who serves snapshots (3 minutes), and to watch for incremental ones"
+  START_NODE="" START_REPLAY=""
+  trap on_start_signal INT TERM
   start_node --duration 14400 || exit 1
-  sleep 180
+  START_NODE=$(cat "$RUN/node.pid")
+  # (in the background, so that a signal is acted on at once; a load under way ends first, as ctrl-c ends it)
+  sleep 180 &
+  wait "$!"
   "$BIN" snapshot --find --nodes "$METRICS" | tee "$RUN/snapshot-find.txt"
   # (every validator found serving one, the fastest first: one that fails, the next is tried)
   local urls=() watcher
@@ -392,6 +407,7 @@ cmd_snapshot() {
   incremental "$base"
   rc=$?
   stop_one node
+  trap - INT TERM
   if [ "$rc" = 2 ]; then say "snapshot: the incremental update left no store; load the full snapshot again"; fi
   [ "$rc" = 0 ] || return "$rc"
   local slot
@@ -481,8 +497,13 @@ cmd_run() {
     echo "step2: cannot write the run's files in $RUN"; exit 1
   fi
   say "run: node on UDP $PORT (gossip, shreds, repair), metrics $METRICS; executor with $WORKERS workers${FETCHERS:+, $FETCHERS fetchers}${TIMING:+, TIMING=$TIMING}${REPLAY_FLAGS:+, $REPLAY_FLAGS}"
+  START_NODE="" START_REPLAY=""
+  trap on_start_signal INT TERM
   start_node --tvu-port "$PORT" --state "$STATE" --spool "$SPOOL" || exit 1
-  sleep 20
+  START_NODE=$(cat "$RUN/node.pid")
+  # (in the background, so that a signal is acted on at once)
+  sleep 20 &
+  wait "$!"
   alive node || { say "the node exited at once: see $RUN/node.log"; exit 1; }
   # No --identity (it would lead blocks), no --votes, no --transactions.
   local timing="" keep=""
@@ -501,6 +522,8 @@ cmd_run() {
     stop_one node
     exit 1
   fi
+  START_REPLAY=$replay
+  # (cmd_watch puts its own on_signal in place of on_start_signal, for the node and executor it finds)
   cmd_watch
 }
 

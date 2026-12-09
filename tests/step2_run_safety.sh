@@ -51,4 +51,21 @@ printf '%s\n' 'slot 95: the chain made final a block whose bank hash differs fro
 rc=0; NEW_MISMATCH=1 "$step2" run > "$tmp/out" 2>&1 || rc=$?
 grep -F "STOP: a final block's bank hash differs" "$DATA/step2/watch.log" >/dev/null || { echo "Q006: this run's differing bank hash did not stop it"; cat "$DATA/step2/watch.log"; exit 1; }
 echo "ok    Q006: this run's differing bank hash still stops it"
+
+# ---- Q007: a signal while `run` waits for the node to start stops the node it started (and starts nothing more)
+fresh
+STARTUP_WAIT=30 NODE_LIFE=60 "$step2" run > "$tmp/out" 2>&1 &
+runner=$!
+for _ in $(seq 1 100); do
+  if [ -s "$DATA/step2/node.pid" ] && grep -q NODE "$STUB_LOG"; then break; fi
+  "$REAL_SLEEP" 0.1
+done
+node=$(cat "$DATA/step2/node.pid")
+"$REAL_SLEEP" 0.5
+kill -TERM "$runner"
+wait "$runner" || true
+if kill -0 "$node" 2>/dev/null; then echo "Q007: after the launcher's TERM the node is still running"; kill "$node"; exit 1; fi
+if grep -q REPLAY "$STUB_LOG"; then echo "Q007: the executor was started after the TERM"; exit 1; fi
+grep -F 'interrupted while starting' "$DATA/step2/watch.log" >/dev/null
+echo "ok    Q007: a TERM during the startup wait stops the node, and nothing more starts"
 echo 'shell checks passed'
