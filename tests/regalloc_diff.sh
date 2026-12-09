@@ -8,11 +8,13 @@
 #   LEANC=build/leanc-c   the compiler (default build/leanc)
 #   RUN="setarch -R"      a prefix for every compile and run
 #   LOCK="flock /tmp/x"   a prefix for each test's compiles and runs (to share a machine)
+#   RAFLAGS="--regalloc-inline-eq"  the new side's flags (default --regalloc)
 set -u
 cd "$(dirname "$0")/.."
 LEANC=${LEANC:-build/leanc}
 RUN=${RUN:-}
 LOCK=${LOCK:-}
+RAFLAGS=${RAFLAGS:---regalloc}
 PROVEN="--proven Voter. --proven VoteGuard. --proven VoteService. --proven BlsCalls. --kernel KernelTest."
 D=build/regalloc
 mkdir -p $D/old $D/new
@@ -20,15 +22,15 @@ if [ $# -gt 0 ]; then names="$*"; else names=$(for s in tests/*.lean; do basenam
 same=0; differ=0; funcs=0; bytes=0
 for name in $names; do
   $LOCK sh -c '
-    LEANC=$1; RUN=$2; D=$3; name=$4; shift 4
+    LEANC=$1; RUN=$2; D=$3; name=$4; RAFLAGS=$5; shift 5
     for side in old new; do
-      if [ $side = new ]; then flags="--regalloc -v"; else flags=""; fi
+      if [ $side = new ]; then flags="$RAFLAGS -v"; else flags=""; fi
       if ! $RUN $LEANC $flags "$@" -I rt -I lib -I client -o $D/$side/$name tests/$name.lean 2> $D/$side/$name.err; then
         echo "compile failed" > $D/$side/$name.out; : > $D/$side/$name.stderr; echo 255 > $D/$side/$name.code; continue
       fi
       $RUN $D/$side/$name > $D/$side/$name.out 2> $D/$side/$name.stderr
       echo $? > $D/$side/$name.code
-    done' sh "$LEANC" "$RUN" "$D" "$name" $PROVEN
+    done' sh "$LEANC" "$RUN" "$D" "$name" "$RAFLAGS" $PROVEN
   cov=$(sed -n 's/^leanc: register-allocating backend: \([0-9]*\) functions, \([0-9]*\) bytes.*/\1 \2/p' $D/new/$name.err)
   set -- $cov
   f=${1:-0}; b=${2:-0}

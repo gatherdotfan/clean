@@ -803,6 +803,46 @@ static void lower_operands(Expr **args, int n, const char *modes, int *vs, bool 
 
 // A call with gen.c's convention: the arguments in an area on the stack, filled as live.c orders them (a
 // compound operand's value goes there as soon as it is made), `extra` more numbers after them.
+// Rt.baEq inline (--regalloc-inline-eq): true for the same array; false for different sizes; for two arrays of
+// 32 bytes (addresses, hashes), their four words compared here; any other size by Rt.baEq, out of line.
+static int lower_baeq(Expr *e) {
+  char modes[64];
+  op_modes(e, modes);
+  int vs[2];
+  bool temps[2];
+  lower_operands(e->args, 2, modes, vs, temps);
+  int a = vs[0], b = vs[1], r = newv();
+  int no = new_label(), slow = new_label(), done = new_label();
+  e_li(r, 1);
+  e_cmp(a, b);
+  e_jcc(CC_E, done);
+  int sa = e_load(a, 8, 64);
+  e_cmprm(sa, b, 8);
+  e_jcc(CC_NE, no);
+  e_cmpi(sa, 32);
+  e_jcc(CC_NE, slow);
+  for (int k = 0; k < 4; k++) {
+    int x = e_load(a, 24 + 8 * k, 64);
+    e_cmprm(x, b, 24 + 8 * k);
+    e_jcc(CC_NE, no);
+  }
+  e_jmp(done);
+  emit(I_COLDB);
+  e_label(slow);
+  Ins *c = e_callsave(rt_label("Rt.baEq"), true);
+  arg_reg(c, a);
+  arg_reg(c, b);
+  e_mov(r, RAX);
+  e_jmp(done);
+  emit(I_COLDE);
+  e_label(no);
+  e_li(r, 0);
+  e_label(done);
+  for (int i = 0; i < 2; i++)
+    if (temps[i]) e_release(vs[i], e->args[i]->type);
+  return r;
+}
+
 static int lower_call_to(int label, Expr **args, int n, const char *modes, const i64 *extra, int nextra, bool value) {
   int total = n + nextra;
   int vs[64];
@@ -1152,9 +1192,13 @@ static int lower_op(Expr *e) {
     e_storex(a, vs[1], 0, vs[2], w == 8 ? 64 : w == 2 ? 16 : 32);
     return a;
   }
-  case OP_RTCALL:
+  case OP_RTCALL: {
+    static Func *baeq;
+    if (opt_ra_inline_eq && !baeq) baeq = elab_find_func("Rt.baEq");
+    if (opt_ra_inline_eq && n == 2 && e->fn == baeq) return lower_baeq(e);
     op_modes(e, modes);
     return lower_call_to(fn_label(e->fn), e->args, n, modes, NULL, 0, has_value(e->type));
+  }
   case OP_INTRIN: return lower_intrin(e);
   }
   fatal("internal: ra: op %d", op);
