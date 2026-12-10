@@ -12,8 +12,9 @@ each a build (A: `make`, B: `make LEANC_FLAGS=...`) and a set of flags beyond on
            memory sampled.
 
 A cell with --verified-record or --warm-programs is primed: one pass (PRIME blocks, same build and flags) on a fresh
-copy writes STATE/replay/verified.bin and warm-programs.bin, and each measured pass starts from a fresh copy holding
-those two files (the restart cells make their own, segment by segment).
+copy writes STATE/replay/verified.bin and warm-programs.bin (and warm-code.bin with --warm-code), and each measured
+pass starts from a fresh copy holding those files (the restart cells make their own, segment by segment: a segment
+starts with the records the one before wrote at its stop, made on other blocks than its own).
 
 Every replay runs under timeout(1) and deploy/ec2/replay-cpu.py (CPU and peak RSS of each process), with PSS and RSS
 of each of its processes sampled every SAMPLE seconds. Its bank hashes must MATCH the blocks' footers, and the hash
@@ -62,6 +63,7 @@ STUBS = ["--main-program-stubs", "--verified-record"]
 SHARED = STUBS + ["--shared-code"]
 WARM = SHARED + ["--warm-programs"]
 FORK = WARM + ["--warm-programs-fork"]
+CODE = FORK + ["--warm-code"]
 LEANC_FLAGS_B = "--regalloc-inline-eq --regalloc-inline-rt --regalloc-spill-weight --regalloc-holes"
 
 Cell = namedtuple("Cell", "name build flags kind question")
@@ -76,7 +78,7 @@ def cells(save_every):
         Cell("4", "A", SHARED, "compare", "3 + shared code"),
         Cell("5", "A", WARM, "compare", "4 + warm programs"),
         Cell("6", "A", FORK, "compare", "4 + warm programs before the fork"),
-        Cell("7", "B", FORK, "compare", "everything: the run 5 candidate"),
+        Cell("7", "B", CODE, "compare", "everything: the run 5 candidate (6's flags + --warm-code)"),
         Cell("10", "A", ["--dispatch", "8"], "compare", "dispatch 8 vs cell 1"),
         # (--give-back acts after a save, a turn or a payout's end: none come in run 4's range unless saved)
         Cell("11-0", "A", saves, "compare", "control for 11: the same saves"),
@@ -86,6 +88,10 @@ def cells(save_every):
         Cell("14", "A", ["--conflicts"], "once", "measurement only"),
         Cell("8A", "A", FORK, "restart", "restart gain and resume, build A"),
         Cell("8B", "B", FORK, "restart", "restart gain and resume, build B"),
+        # (each segment after the first starts with the warm-code record the one before wrote at its stop, made on
+        # other blocks than those it runs: the fair test, as a node restarting uses it)
+        Cell("8AW", "A", CODE, "restart", "8A + --warm-code, its record from the segment before"),
+        Cell("8BW", "B", CODE, "restart", "8B + --warm-code, its record from the segment before"),
         Cell("9-5", "A", WARM, "long", "long stretch, cell 5's flags (memory)"),
         Cell("9-6", "A", FORK, "long", "long stretch, cell 6's flags (memory)"),
     ]
@@ -151,7 +157,7 @@ CONFLICTS = re.compile(r"^conflicts: slot \d+ after \d+: (\d+) transactions; (\d
 SHARED_LINE = re.compile(r"shared machine code: (\d+) MB in its memory file, (\d+) MB of runs made of (\d+) MB")
 STARTED = re.compile(r"^state +slot (\d+), bank hash (\S+)")
 SAVED = re.compile(r"^state +saved at slot (\d+), bank hash (\S+)")
-NOTES = re.compile(r"^(programs +warmed .*|stakes cache .*|leansol replay: .*)$")
+NOTES = re.compile(r"^(programs +warmed .*|programs +code to translate ahead .*|stakes cache .*|leansol replay: .*)$")
 
 
 def proc_stat(pid):
@@ -434,10 +440,11 @@ class Bed:
         if ok:
             keep = self.out / cell.name / "prime" / "files"
             keep.mkdir()
-            for name in ("verified.bin", "warm-programs.bin"):
+            for name in ("verified.bin", "warm-programs.bin", "warm-code.bin"):
                 src = state / "replay" / name
                 wanted = (name == "verified.bin" and "--verified-record" in cell.flags) or \
-                         (name == "warm-programs.bin" and "--warm-programs" in cell.flags)
+                         (name == "warm-programs.bin" and "--warm-programs" in cell.flags) or \
+                         (name == "warm-code.bin" and "--warm-code" in cell.flags)
                 if wanted:
                     if not src.is_file():
                         self.failed.append(f"{cell.name} prime: no {src.name} written")
