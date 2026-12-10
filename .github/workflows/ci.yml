@@ -52,6 +52,7 @@ jobs:
           sh tests/testbed_cpu.sh
           python3 tests/testbed_snapshot.py
           sh tests/bed1b.sh
+          sh tests/h2h.sh
       - name: the offline runner builds current probes and records results
         run: tests/offline_runner.sh
       - name: a current-rules instruction difference fails the conformance target

@@ -142,3 +142,28 @@ deploy/ec2/bed1b.py --plan
 deploy/ec2/bed1b.py --state /var/lib/leansol/run4/state-pre --blocks /var/lib/leansol/run4/step2/blocks \
   --binary-a ~/A/build/leansol --binary-b ~/B/build/leansol --out /var/lib/leansol/bed1b
 ```
+
+## Head-to-head: upstream's build against ours
+
+`deploy/ec2/h2h.py` (the plan: runs/research/h2h-plan.md, kept out of the repo) replays the same blocks from the same state with three builds:
+U, upstream's HEAD built with its own Makefile and checked-in compiler; A, ours (`make`); B, ours with bed 1b's
+`LEANC_FLAGS`. Seven cells: U0 and U7 (upstream with no flags, and with `--workers 7`), A0 and A7 (ours the same
+way), S1 (ours with run 5's settings), BC and BP (build B with every flag so far, without and with records primed
+on the same blocks). Interleaved rounds, the order rotated each round; each pass on a fresh copy of the state, in a
+loopback-only namespace, under `timeout`. A cell stops at the first footer that does not MATCH, or the first slot
+whose worked bank hash differs from the one another build worked out. `results.tsv` adds startup (launch to the start
+of block 1) and blocks 21 to the end to bed 1b's columns.
+
+**The bank.bin conversion.** Upstream reads the same store, log of changes, stake files and block files as ours,
+but only an `LSBANK01` bank.bin; ours writes `LSBANK02`, which adds two counters (lamports per signature and
+signatures). Every copy given to build U has its bank.bin rewritten to `LSBANK01` with everything else kept; the
+state given is never written. Two effects, said at the run's start and end and in `OUT/bank-note.txt`: upstream
+starts with a fee of 5000 lamports a signature (mainnet's), and with an empty status cache, since it does not read
+`live/processed-SLOT.bin`. A block repeating a transaction of the 151 before it would differ there, and its MATCH
+would say so.
+
+```sh
+deploy/ec2/h2h.py --plan
+deploy/ec2/h2h.py --state /var/lib/leansol/run4/state-pre --blocks /var/lib/leansol/run4/step2/blocks \
+  --binary-u ~/U/build/leansol --binary-a ~/A/build/leansol --binary-b ~/B/build/leansol --out /var/lib/leansol/h2h
+```
