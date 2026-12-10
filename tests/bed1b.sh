@@ -35,7 +35,7 @@ args = sys.argv[1:]
 if args == ["replay", "--help"]:
     for f in ["--state DIR", "--blocks DIR", "--count N", "--live", "--resume", "--fetchers N", "--node A:P",
               "--workers N", "--worker-spin-us N", "--blake3 native", "--store-hints", "--timing", "--critical-path",
-              "--main-program-stubs", "--verified-record", "--shared-code", "--warm-programs", "--warm-programs-fork",
+              "--main-program-stubs", "--verified-record", "--shared-code", "--warm-programs", "--warm-programs-fork", "--warm-code",
               "--dispatch N", "--save-every N", "--give-back MB", "--stakes-cache", "--token-native MODE", "--conflicts"]:
         print(f"  {f}   text")
     sys.exit(0)
@@ -56,6 +56,8 @@ replay = state / "replay"
 replay.mkdir(exist_ok=True)
 if "--warm-programs" in args and (replay / "warm-programs.bin").exists():
     print("programs     warmed 3 programs of 3 (1 MB of code) on 6 workers in 5 ms")
+if "--warm-code" in args and (state / ("live" if live else "replay") / "warm-code.bin").exists():
+    print("programs     code to translate ahead for 3 programs of 3: 40 runs, shared out to 8 workers, which check them and translate them as they start and between their work; read in 1 ms")
 print(f"state        slot {start}, bank hash h{start}", flush=True)
 done = []
 stop = []
@@ -65,6 +67,8 @@ def save():
     (state / "live/bank.bin").write_bytes(b"bank0001" + struct.pack("<Q", final) + bytes(40))
     if "--warm-programs" in args:
         (state / "live/warm-programs.bin").write_bytes(b"warm")
+    if "--warm-code" in args:
+        (state / "live/warm-code.bin").write_bytes(b"code")
     print(f"state        saved at slot {final}, bank hash h{final}", flush=True)
     sys.exit(0)
 count = int(args[args.index("--count") + 1]) if "--count" in args else 10**9
@@ -93,6 +97,8 @@ if "--verified-record" in args:
     (replay / "verified.bin").write_bytes(b"record")
 if "--warm-programs" in args:
     (replay / "warm-programs.bin").write_bytes(b"warm")
+if "--warm-code" in args:
+    (replay / "warm-code.bin").write_bytes(b"code")
 PY
 chmod +x "$tmp/bin/leansol"
 echo "nothing" > "$tmp/bin/mismatch"
@@ -105,16 +111,18 @@ python3 deploy/ec2/bed1b.py --state "$tmp/state" --blocks "$tmp/blocks" --binary
 R="$tmp/out/results.tsv"
 check "every cell passes (exit $code)" '[ $code = 0 ] && grep -q "every pass MATCH" "$tmp/run.log"'
 check "the chain: 39 blocks to the hole at 142" 'grep -q "39 blocks on its chain without a hole (1 fork files passed over; hole at slot 142, built on 141)" "$tmp/run.log"'
-check "11 compare cells x 2 rounds, 7 primes, 2 once, 8 segments, 2 long: 41 rows" '[ $(($(wc -l < "$R") - 1)) = 41 ]'
+check "11 compare cells x 2 rounds, 7 primes, 2 once, 16 segments, 2 long: 49 rows" '[ $(($(wc -l < "$R") - 1)) = 49 ]'
 check "every row ok" '[ "$(cut -f6 "$R" | sort -u | tr "\n" " ")" = "ok status " ]'
 check "a measured pass is 10 blocks, all MATCH" '[ "$(awk -F"\t" "\$4==\"measured\" {print \$7 \$8}" "$R" | sort -u)" = "1010" ]'
 check "the long passes are the whole chain" '[ "$(awk -F"\t" "\$4==\"long\" {print \$7, \$10}" "$R" | sort -u)" = "39 140" ]'
 check "a primed pass starts with the warm programs its prime wrote" 'grep -q "programs     warmed" "$tmp/out/5/round-1/replay.log" && ! grep -q "programs     warmed" "$tmp/out/1/round-1/replay.log"'
-check "the restart cells: 4 segments each, each started from the last saved" '[ $(grep -c "segment-" "$R") = 8 ] && grep -q "8A: every block of 20 executed across 4 segments" "$tmp/run.log"'
+check "the restart cells: 4 segments each, each started from the last saved" '[ $(grep -c "segment-" "$R") = 16 ] && grep -q "8A: every block of 20 executed across 4 segments" "$tmp/run.log"'
 check "segment 2 started where segment 1 saved" 'grep -q "state        slot $(awk -F"\t" "\$1==\"8A\" && \$4==\"segment-1\" {split(\$33,a,\" \"); print a[1]}" "$R")," "$tmp/out/8A/segment-2/replay.log"'
 check "every pass under timeout, with replay-cpu" 'grep -c "" "$tmp/out/1/round-1/cpu.tsv" > /dev/null && [ -s "$tmp/out/9-6/long/mem.tsv" ]'
 check "critical path, conflicts and shared code columns" '[ "$(awk -F"\t" "\$1==\"14\" {print \$31, \$32}" "$R")" = "20.0 20.0" ] && [ "$(awk -F"\t" "\$1==\"4\" && \$3==1 {print \$29}" "$R")" = 7 ]'
-check "summary: one row per cell" '[ $(($(wc -l < "$tmp/out/summary.tsv") - 1)) = 17 ]'
+check "summary: one row per cell" '[ $(($(wc -l < "$tmp/out/summary.tsv") - 1)) = 19 ]'
+check "cell 7 is primed with a warm-code record and starts with it; cell 6 has none" '[ -s "$tmp/out/7/prime/files/warm-code.bin" ] && grep -q "code to translate ahead" "$tmp/out/7/round-1/replay.log" && ! grep -q "code to translate ahead" "$tmp/out/6/round-1/replay.log" && [ ! -e "$tmp/out/6/prime/files/warm-code.bin" ]'
+check "8AW and 8BW: segment 1 starts with no warm-code record, segments 2-4 with the one the segment before wrote" '(for c in 8AW 8BW; do ! grep -q "code to translate ahead" "$tmp/out/$c/segment-1/replay.log" || exit 1; for k in 2 3 4; do grep -q "code to translate ahead" "$tmp/out/$c/segment-$k/replay.log" || exit 1; done; done) && grep -q "8BW: every block of 20 executed across 4 segments" "$tmp/run.log"'
 check "the state and blocks given are untouched" '[ ! -e "$tmp/state/touched" ] && [ ! -e "$tmp/state/replay" ] && [ $(ls "$tmp/blocks" | wc -l) = 42 ]'
 
 echo "--dispatch" > "$tmp/bin/mismatch"

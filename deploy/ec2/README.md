@@ -132,8 +132,10 @@ Each snapshot cell loads the full archive and applies its incremental to that sa
 
 `deploy/ec2/bed1b.py` runs the cells of a bed that compares builds and sets of flags rather than one factor at a time
 (runs/bed1b-plan.md): build A (`make`) and build B (`make LEANC_FLAGS=...`), each cell a build and flags beyond one
-baseline, with interleaved rounds, priming passes for `--verified-record` and `--warm-programs`, restart cells
-(`--live` stopped with SIGTERM and started again from its save) and a long cell with memory sampled. `--plan` prints
+baseline, with interleaved rounds, priming passes for `--verified-record`, `--warm-programs` and `--warm-code`,
+restart cells (`--live` stopped with SIGTERM and started again from its save; in 8AW and 8BW each segment starts
+with the warm-code record the one before wrote, made on other blocks than its own) and a long cell with memory
+sampled. `--plan` prints
 the cells and passes; `--help` says what each pass checks and writes. Every replay runs under `timeout`, in a
 loopback-only namespace, on a fresh copy of the state, and stops its cell at the first bank hash that differs.
 
