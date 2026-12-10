@@ -632,16 +632,15 @@ def main : IO Unit := do
           if x.block.slot > b.slot then
             st := st.block x.block x.parent now
         early := Array.emptyWithCapacity 0
-        -- (the guard holds every vote the record holds: what was cast before a restart is never contradicted)
-        let mut cast : Array VoteGuard.Vote := Array.emptyWithCapacity 64
-        for a in st.cast 0 do
-          cast := cast.push ⟨a.kind, a.slot, a.id⟩
+        -- (the guard holds every vote the record holds, from its root on, those before this final block too:
+        -- what was cast before a restart is never contradicted)
+        let guard := VoteGuard.Guard.ofRecord recalled
         -- (the cluster's epochs, which the executor wrote down before it told of any block)
         let epochsFile ← Sys.readFile s!"{stateDir}/replay/epochs.bin" 64
         let schedule := match EpochSchedule.ofBytes epochsFile with
           | some sch => sch
           | none => EpochSchedule.mainnet
-        side := { side with st := st, printed := b.slot, pool := side.pool.prune b.slot, finalTop := b.slot, finalAt := now, guard := ⟨st.since, cast⟩, schedule := schedule }
+        side := { side with st := st, printed := b.slot, pool := side.pool.prune b.slot, finalTop := b.slot, finalAt := now, guard := guard, schedule := schedule }
         started := true
         IO.println s!"from the final block {short b.id} of slot {b.slot}; epochs of {schedule.slotsPerEpoch} slots from slot {schedule.firstNormalSlot} (epoch {schedule.firstNormalEpoch})"
         for k in [0:3] do
