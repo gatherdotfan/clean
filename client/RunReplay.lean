@@ -91,6 +91,10 @@ def usage : String :=
   "                 one translates the others run. Default: each translates each program it runs itself\n" ++
   "  --shared-code-most N  with --shared-code: once N MB of shared machine code are made (default 4,096), the\n" ++
   "                 programs met since have code of their own in each process; those shared go on adding to theirs\n" ++
+  "  --warm-programs  with --workers: the end of a run writes down the programs the workers hold, those called\n" ++
+  "                 last first (STATE/replay/warm-programs.bin; with --live, STATE/live), and a start that finds\n" ++
+  "                 that file has each worker register them before the first block. Default: each worker\n" ++
+  "                 registers a program when it is first sent a transaction that calls it\n" ++
   "  --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go\n" ++
   "                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go\n" ++
   "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one\n" ++
@@ -817,6 +821,115 @@ sizes (each a constant, as `Sys.readFileOrWhy` needs; `--warm` is at most 100,00
 def hotKeysRead (most : UInt64) : Nat :=
   if most <= 1000 then 32016 else if most <= 100000 then 3200016 else if most <= 2000000 then 64000016
   else if most <= 10000000 then 320000016 else 3200000016
+
+/-! ### Warm programs (`--warm-programs`)
+
+A worker registers a program the first time it is sent a transaction that calls it: reading its code, parsing
+it, and (without `--verified-record`'s record of it) verifying it, while the block waits for that transaction.
+After a restart every worker meets every program again. So the end of a run writes down the programs the
+workers hold, those called last first, and the next start has each worker register them before the first
+block, at the versions the store then holds. Only addresses are kept: a program changed since is registered
+as it now is, and one that is no longer a program is left out, so the file can cost time, never change what
+a block does. -/
+
+def warmProgramsFile (dir : String) : String := s!"{dir}/warm-programs.bin"
+
+/-- How long `warmPrograms` waits for a worker to take a message, or to answer one, before the run stops (ms). -/
+def warmWaitMs : UInt64 := 300000
+
+/-- The most bytes of accounts in one `Parallel.registerMessage` (a program's code is at most 10 MiB more). -/
+def warmBatch : UInt64 := 33554432
+
+/-- The programs at `keys` (of the upgradeable loader, as the store has them) registered by each of the workers
+of `pool` that run transactions, and here (as versions only with `stubs`, as `step` registers them), before the
+first block: the accounts read here, sent to each worker in batches (`Parallel.registerMessage`), and its
+answers waited for. At most what the workers keep (`budget`, `Parallel.evictions`: three quarters of it).
+Returns the world, the machine, the workers, and the line that says what was done. -/
+def warmPrograms (world0 : World) (m0 : Sbpf.Machine) (pool0 : Array Parallel.Worker) (keys : Array ByteArray) (stubs : Bool)
+    (budget : UInt64) : IO (World × Sbpf.Machine × Array Parallel.Worker × String) := do
+  let started ← Sys.monoMs
+  let world := world0
+  let mut machine := m0
+  let mut pool := pool0
+  let txWorkers := if pool.size >= 2 then pool.size - 1 else pool.size
+  let goal := if budget == 0 then 0xFFFFFFFFFFFFFFFF else budget / 4 * 3
+  let mut code : UInt64 := 0
+  let mut batch : Array Sbpf.Account := Array.emptyWithCapacity 256
+  let mut batchKeys : Array ByteArray := Array.emptyWithCapacity 128
+  let mut batchBytes : UInt64 := 0
+  let mut registered : Array ByteArray := Array.emptyWithCapacity keys.size
+  let mut messages : UInt64 := 0
+  let mut readMs : UInt64 := 0
+  let mut hereMs : UInt64 := 0
+  let mut waitMs : UInt64 := 0
+  let mut failed := ""
+  let mut k := 0
+  while k <= keys.size && failed == "" do
+    let key := if h : k < keys.size then keys[k] else ByteArray.empty
+    k := k + 1
+    let mut take : Bool := false
+    let mut a : Sbpf.Account := Parallel.absent key
+    let mut holder : Sbpf.Account := Parallel.absent key
+    if key.size == 32 then
+      let reading ← Sys.monoMs
+      a ← world.get key
+      if a.owner == Sbpf.loaderId && Sbpf.loaderKind a == 2 && a.data.size >= 36 then
+        -- (read, not kept: what is kept here stays in this process's memory, and a worker that lacks a program
+        -- later is sent its code read again, as before)
+        holder ← world.get (a.data.extract 4 36)
+        if holder.data.size > 45 && Wire.u32 holder.data 0 == 3 && code + holder.data.size.toUInt64 <= goal then
+          take := true
+      readMs := readMs + ((← Sys.monoMs) - reading)
+    let size := a.data.size.toUInt64 + holder.data.size.toUInt64 + 160
+    -- (a batch goes when the next would make it too large, and at the end)
+    if batchKeys.size != 0 && (k > keys.size || (take && batchBytes + size > warmBatch)) then
+      let here ← Sys.monoMs
+      let bank : Bank.Bank := ⟨machine, batch, ByteArray.empty, machine.lamportsPerSignature⟩
+      machine := if stubs then (bank.withProgramStubs batchKeys).machine else (bank.withPrograms batchKeys false).machine
+      hereMs := hereMs + ((← Sys.monoMs) - here)
+      -- (to each worker, then each one's answer waited for before the next: were more sent before the answers
+      -- were taken, a worker could wait for room to answer while this process waits for room to send)
+      let message := Parallel.registerMessage batch batchKeys
+      let sending ← Sys.monoMs
+      for wi in [0:txWorkers] do
+        if hw : wi < pool.size then
+          while failed == "" && !(← pool[wi].ask.push 0 message) do
+            if (← Sys.monoMs) - sending > warmWaitMs then
+              failed := s!"worker {wi} took no message in {warmWaitMs / 1000} s"
+            IO.sleep 1
+      for wi in [0:txWorkers] do
+        if hw : wi < pool.size then
+          let mut heard := false
+          while failed == "" && !heard do
+            let got ← pool[wi].hear.recv 1000
+            match got with
+            | some m =>
+              if m.data.size == 1 && Wire.u8 m.data 0 == 5 then
+                heard := true
+              else
+                failed := s!"worker {wi} answered something else"
+            | none =>
+              if (← Sys.monoMs) - sending > warmWaitMs then
+                failed := s!"worker {wi} did not answer in {warmWaitMs / 1000} s"
+      messages := messages + 1
+      waitMs := waitMs + ((← Sys.monoMs) - sending)
+      for x in batchKeys do
+        registered := registered.push x
+      batch := Array.emptyWithCapacity 256
+      batchKeys := Array.emptyWithCapacity 128
+      batchBytes := 0
+    if take then
+      code := code + holder.data.size.toUInt64
+      batch := (batch.push a).push holder
+      batchKeys := batchKeys.push key
+      batchBytes := batchBytes + size
+  if failed != "" then
+    fail s!"warming programs: {failed}"
+  for wi in [0:txWorkers] do
+    if hw : wi < pool.size then
+      pool := pool.set wi (pool[wi].warmed machine registered) hw
+  let done ← Sys.monoMs
+  return (world, machine, pool, s!"programs     warmed {registered.size} programs of {keys.size} ({code / 1048576} MB of code) on {txWorkers} workers in {done - started} ms: read in {readMs} ms, registered here in {hereMs} ms, sent in {messages} messages, the workers registering them in {waitMs} ms")
 
 /-- Waits for child `pid` to end. -/
 def waitFor (pid : UInt64) : IO Unit := do
@@ -6351,6 +6464,9 @@ structure ReplayOptions where
   /-- `--shared-code-most`: the bytes of shared machine code new programs may bring (`Jit.sharedMostOf`; 0:
   `Jit.sharedMost`) -/
   sharedCodeMost : UInt64 := 0
+  /-- `--warm-programs`: the programs the workers hold written down at the end, and registered on each worker
+  before the first block at the next start (`warmPrograms`) -/
+  warmPrograms : Bool := false
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -6402,6 +6518,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut verifiedRecord := false
   let mut sharedCode := false
   let mut sharedCodeMost : UInt64 := 0
+  let mut warmPrograms := false
   let mut criticalPath := false
   let mut conflicts := false
   let mut mainStubs := false
@@ -6453,6 +6570,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--shared-code" then
       sharedCode := true
+      i := i + 1
+    else if a == "--warm-programs" then
+      warmPrograms := true
       i := i + 1
     else if a == "--critical-path" then
       criticalPath := true
@@ -6650,7 +6770,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     cacheMost := cacheMost, cacheCheck := cacheCheck, warmMost := warmMost, saveSlices := saveSlices, saveEvery := saveEvery,
     keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird,
     verifiedRecord := verifiedRecord, sharedCode := sharedCode,
-    sharedCodeMost := sharedCodeMost }
+    sharedCodeMost := sharedCodeMost, warmPrograms := warmPrograms }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -7051,6 +7171,17 @@ def run (opts : ReplayOptions) : IO Unit := do
       let (warmed, took, read, unread) ← warm world keys 32
       world := warmed
       IO.println s!"state        warmed {world.cache.count} accounts ({world.cache.bytes / 1048576} MB) of {keys.size / 32} in {took} ms: read from the store by 32 processes in {read} ms, then into the cache{if unread != 0 then s!"; {unread} whose records cannot be read now left out (a block that reads one will stop)" else ""}"
+  -- (with --warm-programs: the programs the workers held at the last end registered on each before the first
+  -- block, `warmPrograms`)
+  if opts.warmPrograms && workers.size != 0 then
+    let (why, file) ← Sys.readFileOrWhy (warmProgramsFile dir) 1048576
+    let keys := Parallel.warmProgramKeys file
+    if why == 0 && keys.size != 0 then
+      let (w2, m2, pool2, line) ← warmPrograms world final.machine workers keys opts.block.mainStubs opts.block.programCache
+      world := w2
+      final := { final with machine := m2 }
+      workers := pool2
+      IO.println line
   -- ---- with --votes: the vote service is told who the validators are, of this epoch and of those after
   -- it whose stakes are known
   let sock ← if votes != 0 then Sys.udpSocket else pure 0
@@ -7802,6 +7933,9 @@ def run (opts : ReplayOptions) : IO Unit := do
     if workers.size != 0 then
       IO.println (Phase.workersLine phases)
     memLines world final waiting tree memFiles
+  -- (with --warm-programs: the programs the workers hold, for the next start: `warmPrograms`)
+  if opts.warmPrograms && workers.size != 0 then
+    let _ ← Sys.writeFileAtomic (warmProgramsFile dir) (Parallel.warmProgramsOf workers)
   if live then
     let saved ← checkpoint world dir blocksDir opts.keepBlocks savedSlot final
     -- (and the accounts in use, for the next start: `warm`)

@@ -143,6 +143,18 @@ def txMessage (forget : Bool) (tx blockhash : ByteArray) (accounts : Array Sbpf.
     b := b ++ key
   return b
 
+/-- Programs for a worker to register before the first block (message 5, `--warm-programs`): their accounts,
+each whole (each program account of the upgradeable loader, and the account of its code), and the programs.
+It answers with a message 5 once they are registered. -/
+def registerMessage (accounts : Array Sbpf.Account) (register : Array ByteArray) : ByteArray := Id.run do
+  let mut b := Fast.push32 (ByteArray.empty.push 5) accounts.size.toUInt64
+  for a in accounts do
+    b := putAccount b a
+  b := Fast.push32 b register.size.toUInt64
+  for key in register do
+    b := b ++ key
+  return b
+
 /-- Copies `b` to address `p`, and gives the address after it. -/
 def putAt (p : UInt64) (b : ByteArray) : IO UInt64 := do
   Mem.move p (Unsafe.addr b + 24) b.size.toUInt64
@@ -352,6 +364,60 @@ def Worker.lacks (w : Worker) (m : Sbpf.Machine) (accounts : Array Sbpf.Account)
         programs := programs.push a.key
         holders := holders.push (a.data.extract 4 36)
   return (programs, holders)
+
+/-- Worker `w` once it has registered the programs `keys` (`registerMessage`), at the versions the executor's
+machine `m` has, none called there yet (`stampAt` 0: the first it forgets, past its bound). -/
+def Worker.warmed (w : Worker) (m : Sbpf.Machine) (keys : Array ByteArray) : Worker := Id.run do
+  let mut programs := w.programs
+  for key in keys do
+    let v := versionOf m key
+    if v.size == 48 && !(w.has v) then
+      programs := programs.push (Wire.putU64 v 0)
+  return w.withPrograms programs
+
+/-- The tag of a file of `warmProgramsOf` (`--warm-programs`). -/
+def warmProgramsMagic : ByteArray := "warmprg1".toUTF8
+
+/-- The programs the workers `pool` hold (`Parallel.Worker.programs`), each once, those called last first: a
+tag, how many, their addresses (32 bytes each). -/
+def warmProgramsOf (pool : Array Worker) : ByteArray := Id.run do
+  let mut entries : Array ByteArray := Array.emptyWithCapacity 1024
+  for w in pool do
+    for p in w.programs do
+      if p.size >= 56 then
+        let key := p.extract 0 32
+        let mut at_ := entries.size
+        for hk : k in [0:entries.size] do
+          if at_ == entries.size && entries[k].extract 0 32 == key then
+            at_ := k
+        if h : at_ < entries.size then
+          if stampAt p > stampAt entries[at_] then
+            entries := entries.set at_ p h
+        else
+          entries := entries.push p
+  -- (called least lately first: so taken from the back)
+  let order := leastLately entries 0xFFFFFFFFFFFFFFFF
+  let mut out := ByteArray.emptyWithCapacity (16 + 32 * order.size)
+  out := Wire.putU64 (out ++ warmProgramsMagic) order.size.toUInt64
+  let mut k := order.size
+  while k > 0 do
+    k := k - 1
+    let e := if h : k < order.size then order[k] else 0
+    if h : e < entries.size then
+      out := out ++ entries[e].extract 0 32
+  return out
+
+/-- The addresses a file of `warmProgramsOf` holds; none if it is not one, or is cut short. -/
+def warmProgramKeys (file : ByteArray) : Array ByteArray := Id.run do
+  if file.size < 16 || file.extract 0 8 != warmProgramsMagic then
+    return Array.emptyWithCapacity 0
+  let n := Wire.u64 file 8
+  if n > (file.size.toUInt64 - 16) / 32 then
+    return Array.emptyWithCapacity 0
+  let mut keys : Array ByteArray := Array.emptyWithCapacity n.toNat
+  for k in [0:n.toNat] do
+    keys := keys.push (file.extract (16 + 32 * k) (16 + 32 * k + 32))
+  return keys
 
 /-- What of a transaction's accounts goes to worker `w`, in a block of `slot`: those it names and its tables'
 (`declared` of them), and the code of the programs `register` (fetched for it), which it registers again, at
@@ -1230,6 +1296,29 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native 
           o := next
           inputs := inputs.push x
         send hear (hashes inputs 0 inputs.size native)
+      else if kind == 5 then
+        -- (programs to register before the first block, `registerMessage`: as those sent with a transaction are)
+        let count := (Wire.u32 b 1).toNat
+        let mut o : UInt64 := 5
+        let mut accounts : Array Sbpf.Account := Array.emptyWithCapacity count
+        for _ in [0:count] do
+          let (a, next) := accountAt b o
+          o := next
+          accounts := accounts.push a
+        let registers := (Wire.u32 b o.toNat).toNat
+        let mut again : Array ByteArray := Array.emptyWithCapacity registers
+        for k in [0:registers] do
+          again := again.push (b.extract (o + 4 + 32 * k.toUInt64).toNat (o + 36 + 32 * k.toUInt64).toNat)
+        let bank0 : Bank.Bank := ⟨machine, accounts, ByteArray.empty, machine.lamportsPerSignature⟩
+        if recordFd != 0 then
+          let (bk, passed) := bank0.withProgramsRecorded again true record
+          machine := bk.machine
+          for id in passed do
+            record := record.add id
+            let _ ← Sys.write recordFd (Verified.entry id)
+        else
+          machine := (bank0.withPrograms again true).machine
+        send hear (ByteArray.empty.push 5)
       else if kind == 3 then
         if Wire.u8 b 1 == 1 then
           machine := forgetPrograms machine
