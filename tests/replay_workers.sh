@@ -49,6 +49,10 @@ timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --work
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --main-program-stubs --signatures 0 > $W/w3p.out 2>&1
 # (and with the programs' machine code shared by the processes: `--shared-code`, `Sbpf.Program.translatedAs`)
 timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --shared-code --signatures 0 > $W/w3s.out 2>&1
+# (and with the programs the workers hold written down at the end and registered on each at the next start:
+# `--warm-programs`, `RunReplay.warmPrograms`; twice, the second run starting with what the first wrote)
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --warm-programs --signatures 0 > $W/w3w.out 2>&1
+timeout 300 $B replay --state $W/store --blocks $W/blocks --count $BLOCKS --workers 3 --warm-programs --signatures 0 > $W/w3w2.out 2>&1
 
 # check NAME CONDITION...: passes if the condition (a shell test) holds
 check() {
@@ -83,6 +87,8 @@ check "its record begins as one: $(head -c 16 $W/store/replay/verified.bin | od 
 check "and those with --main-program-stubs" [ "$(hashes $W/w3p.out)" = "$(hashes $W/w0.out)" ]
 check "and those with --shared-code" [ "$(hashes $W/w3s.out)" = "$(hashes $W/w0.out)" ]
 check "which did not say it could not share" sh -c "! grep -q 'cannot share machine code' $W/w3s.out"
+check "and those with --warm-programs, twice" [ "$(hashes $W/w3w.out)" = "$(hashes $W/w0.out)" -a "$(hashes $W/w3w2.out)" = "$(hashes $W/w0.out)" ]
+check "its file begins as one: $(head -c 8 $W/store/replay/warm-programs.bin)" [ "$(head -c 8 $W/store/replay/warm-programs.bin)" = warmprg1 ]
 check "with --timing, each block says its longest run of transactions waiting one on another" \
   [ "$(grep -cE '^timing: slot [0-9]+: dispatch 15: the longest run of transactions that wait one on another is [0-9]+ of [0-9]+$' $W/w3d.out)" = $BLOCKS ]
 phases=$(grep '^phases ' $W/w3.out | tail -n 1)
