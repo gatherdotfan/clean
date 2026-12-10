@@ -1,0 +1,2 @@
+as kept:  block 3's chain holds 3 layers; through it account 8 has 300; once 3 is final, the final world has account 7 at 102 and account 8 at 0
+as now:   block 3's chain holds 2 layers; through it account 8 has 300; once 3 is final, the final world has account 7 at 102 and account 8 at 300
