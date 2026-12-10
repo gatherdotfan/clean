@@ -127,3 +127,18 @@ Replay varies one setting per comparison. Worker settings use seven workers as t
 A reflinked copy is a new file with nothing in the page cache, so every cell reads the store from the disk at first, as a node does after a reboot: the first few hundred blocks are slower, and they make up most of the slowest 1%. `--warm-cells 1,4` (or `all`) also measures the cells named warm, as a node that has been running reads its store: each runs again on a fresh copy whose files are first read once into the page cache. Its row says `warm` in `page_cache` (the others `cold`), its log is in `cell-NNNN-warm/`, and both rows' p50/p90/p99 are printed as they finish. Under `--timing`, each block's line on its longest transaction (its program and signature) and, with workers, its longest chain of transactions that wait one on another, tells a block that waited on one transaction or one chain apart from one that waited on the workers. The `--store-hints` cells (without workers, and with `--workers 7`) ask the kernel, before each block runs, to start reading every not-held account the block names, all at once; their `store hints` lines say how many each block asked for. Measured cold and warm, they show how much of the cold start was reads waiting one after another.
 
 Each snapshot cell loads the full archive and applies its incremental to that same store. Both stages must match the corresponding default load, including the verified lattice hash, account logs, manifest and searchable index entries. Independent loads choose different index seeds. Verification compares the entries each seed makes searchable. `snapshots.tsv` reports wall time, total user and system CPU and the largest individual process peak RSS per stage. Store comparison time is outside those measurements.
+
+## Test bed 1b: fixed cells
+
+`deploy/ec2/bed1b.py` runs the cells of a bed that compares builds and sets of flags rather than one factor at a time
+(runs/bed1b-plan.md): build A (`make`) and build B (`make LEANC_FLAGS=...`), each cell a build and flags beyond one
+baseline, with interleaved rounds, priming passes for `--verified-record` and `--warm-programs`, restart cells
+(`--live` stopped with SIGTERM and started again from its save) and a long cell with memory sampled. `--plan` prints
+the cells and passes; `--help` says what each pass checks and writes. Every replay runs under `timeout`, in a
+loopback-only namespace, on a fresh copy of the state, and stops its cell at the first bank hash that differs.
+
+```sh
+deploy/ec2/bed1b.py --plan
+deploy/ec2/bed1b.py --state /var/lib/leansol/run4/state-pre --blocks /var/lib/leansol/run4/step2/blocks \
+  --binary-a ~/A/build/leansol --binary-b ~/B/build/leansol --out /var/lib/leansol/bed1b
+```
