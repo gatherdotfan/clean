@@ -342,6 +342,10 @@ def main : IO Unit := do
   let st := Sbpf.process m wallet programId both ByteArray.empty
   report "mover, someone's wallet" st
   IO.println s!"  wallet {st.accounts[0]!.lamports}, destination {st.accounts[1]!.lamports}"
+  -- an executable account, passed as writable, can be paid like any other (mainnet block 479413738)
+  let st := Sbpf.process m #[purse[0]!, ⟨key "a program", key "a loader", 100, le64 0, true⟩] programId both ByteArray.empty
+  report "mover, to a program's account" st
+  IO.println s!"  purse {st.accounts[0]!.lamports}, destination {st.accounts[1]!.lamports}"
 
   -- a call clears what is past an account's data in the caller's memory, never the caller's stack, even when
   -- the caller's view says the account has shrunk to nothing (mainnet block 478597805)
