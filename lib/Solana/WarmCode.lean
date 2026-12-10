@@ -136,6 +136,20 @@ def runsAt (p : Program) (base : UInt64) : Array Nat := Id.run do
       out := out.push (v - 1)
   return out
 
+/-- Of `keys`, those whose code `m` does not hold: not registered, or registered only as a version
+(`Sbpf.Program.deferred`: `replay --main-program-stubs`), which has no code and so no shared stretch to be found
+by (`sharedBase`). The end of a run registers these before writing down their entries (`replay --warm-code`). -/
+def toRegister (m : Machine) (keys : Array ByteArray) : Array ByteArray := Id.run do
+  let mut out : Array ByteArray := Array.emptyWithCapacity keys.size
+  for key in keys do
+    let i := m.find key
+    if h : i < m.programs.size then
+      if m.programs[i].isDeferred then
+        out := out.push key
+    else
+      out := out.push key
+  return out
+
 /-- `e` for the program `p` registered at `id`, made of what its shared stretch holds (empty `pcs` if none). -/
 def entryOf (p : Program) (id : ByteArray) : Entry :=
   let (h1, h2) := p.shareKeys id
