@@ -6794,11 +6794,6 @@ def noteChild (stateDir line : String) (first : Bool) : IO Unit := do
     let _ ← Sys.writeFully fd s!"{line}\n".toUTF8
     Sys.close fd
 
--- (the loop is long: official Lean's compiler needs more than the default heartbeats for it, and more than the
--- default depth of recursion for its last decisions)
-set_option maxHeartbeats 400000 in
-set_option maxRecDepth 1024 in
-
 /-- The processes that run transactions (`Parallel.workerFrom`, each starting with the programs `start` holds),
 `count` of them, and one more, which hashes accounts as each block goes (see `step`): the workers, and their
 processes. Each closes the executor's ends of its pipes to the processes that check signatures (`asks`,
@@ -6878,6 +6873,10 @@ def warmHere (world : World) (m0 : Sbpf.Machine) (keys : Array ByteArray) (budge
   let done ← Sys.monoMs
   return (machine, registered, s!"programs     warmed {registered.size} programs of {keys.size} ({code / 1048576} MB of code) here, before the workers were started, in {done - started} ms: read in {readMs} ms, registered in {hereMs} ms")
 
+-- (the loop is long: official Lean's compiler needs more than the default heartbeats for it, and more than the
+-- default depth of recursion for its last decisions)
+set_option maxHeartbeats 400000 in
+set_option maxRecDepth 1024 in
 /-- Open the state and execute the requested blocks with the parsed replay flags. -/
 def run (opts : ReplayOptions) : IO Unit := do
   let live := opts.block.live
