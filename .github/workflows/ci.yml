@@ -271,6 +271,11 @@ jobs:
         run: |
           LEANC_FLAGS="--regalloc-inline-eq --regalloc-inline-rt --regalloc-spill-weight" tests/run.sh
           python3 tests/regalloc_fuzz.py --flags="--regalloc-inline-eq --regalloc-inline-rt --regalloc-spill-weight" --seed 7001 --programs 20 --pointers --timeout 120
+      - name: with --regalloc-holes as well, every test and generated programs
+        run: |
+          LEANC_FLAGS="--regalloc-inline-eq --regalloc-inline-rt --regalloc-holes" tests/run.sh
+          python3 tests/regalloc_fuzz.py --flags="--regalloc-inline-eq --regalloc-inline-rt --regalloc-holes" --seed 8001 --programs 20 --pointers --timeout 120
+          python3 tests/regalloc_fuzz.py --flags=--regalloc-holes --seed 9001 --programs 20 --timeout 120
 
   # `make lean-check` is lean-gaps, proofs, then every test again under the official interpreter. Here it is
   # split into jobs that run at once: the proofs in one, the tests over ten (tests/run.sh's SHARD, every tenth
