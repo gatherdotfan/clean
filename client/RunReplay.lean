@@ -6919,12 +6919,12 @@ def warmCodeShares (m : Sbpf.Machine) (path : String) (count : Nat)
   return (entries, shares, s!"programs     code to translate ahead for {programs} programs of {entries.size}{none}: {runs} runs, shared out to {count} workers, which check them and translate them as they start and between their work; read in {finished - started} ms")
 
 /-- `--warm-code`: the file of the runs translated in the stretches the processes share, for the programs at `keys`
-(those registered in `m`; the others registered here as `warmHere` does, to be looked for). -/
+(those registered in `m` with their code; the others, not registered or only as versions, registered here as
+`warmHere` does, to be looked for: `WarmCode.toRegister`). -/
 def warmCodeOf (world : World) (m : Sbpf.Machine) (keys : Array ByteArray) (recordFile : String) : IO ByteArray := do
-  let mut missing : Array ByteArray := Array.emptyWithCapacity keys.size
-  for key in keys do
-    if m.find key >= m.programs.size then
-      missing := missing.push key
+  -- (with --main-program-stubs this process holds most programs only as versions: registered again here, with
+  -- their code, or none of their stretches would be found)
+  let missing := WarmCode.toRegister m keys
   let mut m2 := m
   if missing.size != 0 then
     let (m3, _, _) ← warmHere world m missing 0 recordFile

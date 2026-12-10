@@ -17,6 +17,7 @@ inside a two-word instruction (true): taken 0, refused 1, late false, code made 
 past the end: taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
 at an instruction the machine code does not carry out (true): taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
 not registered: taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
+registered again at the end: 2 of 3 (the version only, then the one not registered: true)
 past the deadline: taken 0, refused 0, late true, code made ahead false, runs as the interpreter true
 killed while translating ahead, 20 times: the stretch whole 20, runs as the interpreter 20, whole after 20
 killed while checking its share, 10 times: versions written down wrong given a stretch 0, versions running as the interpreter 200 of 200

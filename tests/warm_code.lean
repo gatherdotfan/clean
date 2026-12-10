@@ -270,6 +270,12 @@ def main : IO Unit := do
   IO.println s!"past the end: {← tryFile image ByteArray.empty id 7 (withPc e p.count) far}"
   IO.println s!"at an instruction the machine code does not carry out ({never != 0}): {← tryFile image ByteArray.empty id 7 (withPc e never) far}"
   IO.println s!"not registered: {← tryFile image ByteArray.empty (key "nobody") 7 file far}"
+  -- (registered only as its version, as `replay --main-program-stubs` leaves this process's programs: registered
+  -- again at the end of a run, with its code, before its entry is written down)
+  let stubbed := (machineWith (key "real") (program image 7)).add (key "stub") (Sbpf.Program.deferred 7 image.size false)
+  let again := WarmCode.toRegister stubbed #[key "real", key "stub", key "nobody"]
+  let order := if h : 1 < again.size then again[0] == key "stub" && again[1] == key "nobody" else false
+  IO.println s!"registered again at the end: {again.size} of 3 (the version only, then the one not registered: {order})"
   IO.println s!"past the deadline: {← tryFile image ByteArray.empty id 7 file 0}"
   -- 3. killed while translating ahead
   let lazyE := lazyEntries[0]!
