@@ -1893,6 +1893,39 @@ static void sort_by_start(int n) {
   }
 }
 
+// (--regalloc-spill-weight) density[v]: how much register v is used per position of its interval, each read
+// and write counting 8 times more for every loop around it (up to 4: a jump back to an earlier label makes one).
+static u64 *density;
+static void spill_weights(void) {
+  density = xalloc(sizeof(u64) * (u64)(nvregs + 1));
+  int maxl = 0;
+  for (int k = 0; k < nins; k++)
+    if (ins[k].op == I_LABEL && ins[k].aux > maxl) maxl = ins[k].aux;
+  int *at = xalloc(sizeof(int) * (u64)(maxl + 1));
+  for (int l = 0; l <= maxl; l++) at[l] = -1;
+  for (int k = 0; k < nins; k++)
+    if (ins[k].op == I_LABEL) at[ins[k].aux] = k;
+  int *depth = xalloc(sizeof(int) * (u64)(nins + 2));
+  for (int k = 0; k < nins; k++)
+    if ((ins[k].op == I_JMP || ins[k].op == I_JCC) && ins[k].aux >= 0 && ins[k].aux <= maxl) {
+      int t = at[ins[k].aux];
+      if (t >= 0 && t <= k) depth[t]++, depth[k + 1]--;
+    }
+  for (int k = 1; k <= nins; k++) depth[k] += depth[k - 1];
+  for (int k = 0; k < nins; k++) {
+    u64 w = 1024;
+    for (int d = 0; d < depth[k] && d < 4; d++) w *= 8;
+    int r[8], n = ins_uses(&ins[k], r);
+    for (int j = 0; j < n; j++)
+      if (r[j] >= NPHYS) density[r[j]] += w;
+    n = ins_defs(&ins[k], r);
+    for (int j = 0; j < n; j++)
+      if (r[j] >= NPHYS) density[r[j]] += w;
+  }
+  for (int v = NPHYS; v < nvregs; v++)
+    if (iv[v].end >= iv[v].start) density[v] /= (u64)(iv[v].end - iv[v].start + 2);
+}
+
 // Returns whether every interval got a register; the others are marked spilled (reg -1).
 static bool scan(void) {
   int n = 0;
@@ -1914,6 +1947,7 @@ static bool scan(void) {
   int holder[NPHYS];
   for (int r = 0; r < NPHYS; r++) holder[r] = 0;
   bool ok = true;
+  if (opt_ra_spill_weight) spill_weights();
   for (int q = 0; q < n; q++) {
     int v = order[q];
     Interval *x = &iv[v];
@@ -1941,9 +1975,13 @@ static bool scan(void) {
       for (int k = 0; k < nactive; k++) {
         Interval *y = &iv[active[k]];
         if (y->nospill || fixed_conflict(y->reg, x->start, x->end)) continue;
-        if (best < 0 || y->end > iv[active[best]].end) best = k;
+        if (opt_ra_spill_weight ? best < 0 || density[active[k]] < density[active[best]]
+                                : best < 0 || y->end > iv[active[best]].end)
+          best = k;
       }
-      if (best >= 0 && (iv[active[best]].end > x->end || x->nospill)) {
+      bool evict = best >= 0 && (x->nospill || (opt_ra_spill_weight ? density[active[best]] < density[v]
+                                                                      : iv[active[best]].end > x->end));
+      if (evict) {
         int w = active[best];
         got = iv[w].reg;
         iv[w].reg = -1;
