@@ -1,0 +1,22 @@
+the memory for machine code made to be shared: true
+spl_token_2022-10.0.0: as it runs, as the interpreter true, 215 runs written down (1 entry read back, of 215 runs, the same true); ahead: 1 program, 215 runs, refused 0, late false, shared true
+spl_token_2022-10.0.0: the stretch made ahead the same as the one made as it ran, byte for byte: true; runs as the interpreter true; translated more as it ran false
+pinocchio_token_program: as it runs, as the interpreter true, 54 runs written down (1 entry read back, of 54 runs, the same true); ahead: 1 program, 54 runs, refused 0, late false, shared true
+pinocchio_token_program: the stretch made ahead the same as the one made as it ran, byte for byte: true; runs as the interpreter true; translated more as it ran false
+spl_token_2022-10.0.0: ahead a step at a time (70 steps in all): the same as made as it ran, byte for byte: true; runs as the interpreter true
+pinocchio_token_program: ahead a step at a time (70 steps in all): the same as made as it ran, byte for byte: true; runs as the interpreter true
+as written: taken 1, refused 0, late false, code made ahead true, runs as the interpreter true
+a byte changed: 0 entries read; taken 0, refused 0, late false, code made ahead false, runs as the interpreter true
+other rules: 0 entries read; taken 0, refused 0, late false, code made ahead false, runs as the interpreter true
+another magic: 0 entries read; taken 0, refused 0, late false, code made ahead false, runs as the interpreter true
+cut short: 0 entries read; taken 0, refused 0, late false, code made ahead false, runs as the interpreter true
+empty: 0 entries read; taken 0, refused 0, late false, code made ahead false, runs as the interpreter true
+upgraded since: taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
+another program's file: taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
+inside a two-word instruction (true): taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
+past the end: taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
+at an instruction the machine code does not carry out (true): taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
+not registered: taken 0, refused 1, late false, code made ahead false, runs as the interpreter true
+past the deadline: taken 0, refused 0, late true, code made ahead false, runs as the interpreter true
+killed while translating ahead, 20 times: the stretch whole 20, runs as the interpreter 20, whole after 20
+killed while checking its share, 10 times: versions written down wrong given a stretch 0, versions running as the interpreter 200 of 200

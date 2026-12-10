@@ -2,6 +2,7 @@ import Ipc
 import Encoding.Json
 import Solana.Bank
 import Solana.Verified
+import Solana.WarmCode
 import Crypto.Blake3Native
 import Alloc
 
@@ -1301,9 +1302,11 @@ looks `spinTries` times and then sleeps; else it looks for that many microsecond
 message to it). With `recordFile` (not ""), a program whose version that file records as having passed the
 verifier is registered without verifying it again, and each that passes here is added to it (`Verified`).
 It starts with the programs `start` holds (`--warm-programs-fork`: the executor's, registered before it was
-started, their memory shared with it until either changes it). -/
-def workerFrom (start : Sbpf.Machine) (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64)
-    (recordFile : String) : IO Unit := do
+started, their memory shared with it until either changes it). With `ahead` (`--warm-code`), whenever no message waits it
+takes a step of checking those of its programs `ahead` names, one at a time, and translating their runs, four at
+a time (`WarmCode.stepAhead`): as it starts, and in the gaps between its work, until all are done. -/
+def workerAhead (start : Sbpf.Machine) (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64)
+    (recordFile : String) (aheadEntries : Array WarmCode.Entry) (ahead : Array Nat) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
   -- (whether a usage or `mem` file could not be written: said once, the worker going on)
@@ -1322,7 +1325,21 @@ def workerFrom (start : Sbpf.Machine) (ask hear : Ipc.Ring) (usageFile : String)
   let mut record ← if recordFile != "" then Verified.load recordFile else pure Verified.Record.empty
   let recordFd0 ← if recordFile != "" then Sys.openFile recordFile 0x441 else pure 0
   let recordFd := if Sys.isErr recordFd0 then 0 else recordFd0
+  -- (`ahead`: which of its programs, and which of its runs, is next)
+  -- (`ahead`: which entry is next, which of its runs, and how many are checked: `WarmCode.stepAhead`)
+  let mut aheadAt := 0
+  let mut runAt := 0
+  let mut readyAt := 0
+  let mut aheadOn := ahead.size != 0
   repeat
+    if aheadOn && (← ask.isEmpty) then
+      let (m2, k, j, r) ← WarmCode.stepAhead machine aheadEntries ahead aheadAt runAt readyAt 4
+      machine := m2
+      aheadAt := k
+      runAt := j
+      readyAt := r
+      aheadOn := k < ahead.size
+      continue
     let quick ← if spinUs == spinDefault then spinPop ask spinTries else pure none
     let got ← if quick.isSome then pure quick else if spinUs == spinDefault then ask.recv 1000 else ask.waitPop spinUs 1000
     match got with
@@ -1440,6 +1457,11 @@ def workerFrom (start : Sbpf.Machine) (ask hear : Ipc.Ring) (usageFile : String)
           let free ← Sys.nowUs
           answered := done
           after := if free >= done then free - done else 0
+
+/-- `workerAhead` with nothing to translate ahead. -/
+def workerFrom (start : Sbpf.Machine) (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64)
+    (recordFile : String) : IO Unit :=
+  workerAhead start ask hear usageFile spinUs native recordFile #[] #[]
 
 /-- `workerFrom`, starting with no programs. -/
 def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64) (recordFile : String) : IO Unit :=

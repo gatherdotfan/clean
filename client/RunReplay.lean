@@ -5,6 +5,7 @@ import Encoding.Hex
 import Encoding.Json
 import Solana.Bank
 import Solana.Verified
+import Solana.WarmCode
 import Solana.Block
 import Solana.Accounts
 import Solana.Resume
@@ -97,6 +98,10 @@ def usage : String :=
   "                 registers a program when it is first sent a transaction that calls it\n" ++
   "  --warm-programs-fork  with --warm-programs: they are registered here before the workers are started, so\n" ++
   "                 that the workers share them with this process (each changes only what it writes to)\n" ++
+  "  --warm-code    with --warm-programs-fork and --shared-code: the end of a run also writes down which runs of\n" ++
+  "                 those programs' machine code were translated (STATE/replay/warm-code.bin), and a start that\n" ++
+  "                 finds that file has the workers translate them again as they start and between their work.\n" ++
+  "                 Default: each run is translated when it is first reached\n" ++
   "  --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go\n" ++
   "                 may wait behind others in a worker's ring when no worker is empty; 2, those free to go go\n" ++
   "                 longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one\n" ++
@@ -6484,6 +6489,9 @@ structure ReplayOptions where
   /-- `--warm-programs-fork`: those programs registered here, and the workers started after, sharing them
   (`warmHere`) -/
   warmFork : Bool := false
+  /-- `--warm-code`: the runs of those programs' machine code translated written down at the end, and translated
+  again by the workers as they start (`warmCodeShares`) -/
+  warmCode : Bool := false
 
 /-- Read replay's command line. Help finishes here before any files or processes are opened. -/
 def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
@@ -6537,6 +6545,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
   let mut sharedCodeMost : UInt64 := 0
   let mut warmPrograms := false
   let mut warmFork := false
+  let mut warmCode := false
   let mut criticalPath := false
   let mut conflicts := false
   let mut mainStubs := false
@@ -6594,6 +6603,9 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
       i := i + 1
     else if a == "--warm-programs-fork" then
       warmFork := true
+      i := i + 1
+    else if a == "--warm-code" then
+      warmCode := true
       i := i + 1
     else if a == "--critical-path" then
       criticalPath := true
@@ -6792,7 +6804,7 @@ def parseOptions (args : Array String) : IO (Option ReplayOptions) := do
     keepBlocks := keepBlocks, giveBack := giveBack, stakesCache := stakesCache, passOverThird := passOverThird,
     verifiedRecord := verifiedRecord, sharedCode := sharedCode,
     sharedCodeMost := sharedCodeMost, warmPrograms := warmPrograms,
-    warmFork := warmFork }
+    warmFork := warmFork, warmCode := warmCode }
   return some replay
 
 /-- With --live, `line` added to STATE/replay/children.tmp (`first`: the file started anew with it), which `run`
@@ -6811,7 +6823,8 @@ def noteChild (stateDir line : String) (first : Bool) : IO Unit := do
 processes. Each closes the executor's ends of its pipes to the processes that check signatures (`asks`,
 `hears`) first. -/
 def startWorkers (count : Nat) (stateDir : String) (opts : ReplayOptions) (live : Bool) (recordFile : String)
-    (asks hears : Array UInt64) (start : Sbpf.Machine) : IO (Array Parallel.Worker × Array UInt64) := do
+    (asks hears : Array UInt64) (start : Sbpf.Machine) (aheadEntries : Array WarmCode.Entry) (shares : Array (Array Nat))
+    : IO (Array Parallel.Worker × Array UInt64) := do
   let mut workers : Array Parallel.Worker := Array.emptyWithCapacity 32
   let mut pids : Array UInt64 := Array.emptyWithCapacity 33
   -- (every answer ring wakes the one waiter the executor sleeps on)
@@ -6830,7 +6843,8 @@ def startWorkers (count : Nat) (stateDir : String) (opts : ReplayOptions) (live 
         Sys.close fd
       for fd in hears do
         Sys.close fd
-      Parallel.workerFrom start ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs opts.block.blake3 recordFile
+      Parallel.workerAhead start ask hear s!"{stateDir}/replay/programs-{wi}.bin" opts.workerSpinUs opts.block.blake3 recordFile
+        aheadEntries (if h : wi < shares.size then shares[wi] else #[])
       Sys.exit 0
     if Sys.isErr pid then
       fail "cannot start a process to run transactions"
@@ -6884,6 +6898,45 @@ def warmHere (world : World) (m0 : Sbpf.Machine) (keys : Array ByteArray) (budge
     Sys.close fd
   let done ← Sys.monoMs
   return (machine, registered, s!"programs     warmed {registered.size} programs of {keys.size} ({code / 1048576} MB of code) here, before the workers were started, in {done - started} ms: read in {readMs} ms, registered in {hereMs} ms")
+
+/-- `--warm-code`: where the runs of the warm programs' machine code are written down (`WarmCode`). -/
+def warmCodeFile (dir : String) : String := s!"{dir}/warm-code.bin"
+
+/-- `--warm-code`: the entries of the file at `path` of programs `m` has registered, shared out among `count`
+workers, which check their share and translate its runs a step at a time whenever they have nothing else to do
+(`Parallel.workerAhead`): the entries, each worker's share, and a line saying what was done. -/
+def warmCodeShares (m : Sbpf.Machine) (path : String) (count : Nat)
+    : IO (Array WarmCode.Entry × Array (Array Nat) × String) := do
+  let started ← Sys.monoMs
+  let (why, file) ← Sys.readFileOrWhy path 0x10000000
+  let entries := if why == 0 then WarmCode.decode file else #[]
+  let (shares, runs) := WarmCode.shareRegistered m entries count
+  let mut programs : UInt64 := 0
+  for share in shares do
+    programs := programs + share.size.toUInt64
+  let finished ← Sys.monoMs
+  let none := if why != 0 || file.size == 0 then " (no file)" else if entries.size == 0 then " (a file that is not one: none taken)" else ""
+  return (entries, shares, s!"programs     code to translate ahead for {programs} programs of {entries.size}{none}: {runs} runs, shared out to {count} workers, which check them and translate them as they start and between their work; read in {finished - started} ms")
+
+/-- `--warm-code`: the file of the runs translated in the stretches the processes share, for the programs at `keys`
+(those registered in `m`; the others registered here as `warmHere` does, to be looked for). -/
+def warmCodeOf (world : World) (m : Sbpf.Machine) (keys : Array ByteArray) (recordFile : String) : IO ByteArray := do
+  let mut missing : Array ByteArray := Array.emptyWithCapacity keys.size
+  for key in keys do
+    if m.find key >= m.programs.size then
+      missing := missing.push key
+  let mut m2 := m
+  if missing.size != 0 then
+    let (m3, _, _) ← warmHere world m missing 0 recordFile
+    m2 := m3
+  let mut entries : Array WarmCode.Entry := Array.emptyWithCapacity keys.size
+  for key in keys do
+    let i := m2.find key
+    if h : i < m2.programs.size then
+      let e := WarmCode.entryOf m2.programs[i] key
+      if e.pcs.size != 0 then
+        entries := entries.push e
+  return WarmCode.encode entries
 
 -- (the loop is long: official Lean's compiler needs more than the default heartbeats for it, and more than the
 -- default depth of recursion for its last decisions)
@@ -7002,7 +7055,7 @@ def run (opts : ReplayOptions) : IO Unit := do
   let forkLate := warmWhy == 0 && warmKeys.size != 0
   if workerCount != 0 && !forkLate then
     let (started, pids) ← startWorkers workerCount stateDir opts live (if recording then recordFile else "") askChecker hearChecker
-      (Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000)
+      (Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000) #[] #[]
     workers := started
     workerPids := pids
   -- ---- with --live --certs-aside, and without --live when certificates are checked (`--signatures`): the
@@ -7249,8 +7302,12 @@ def run (opts : ReplayOptions) : IO Unit := do
   -- accounts are read into the cache below, which the workers are not to share)
   if forkLate then
     let (m2, registered, line) ← warmHere world final.machine warmKeys opts.block.programCache (if recording then recordFile else "")
+    -- (with --warm-code: their machine code's runs shared out among the workers, to translate as they start)
+    let (aheadEntries, shares, codeLine) ← if opts.warmCode then
+        warmCodeShares m2 (warmCodeFile s!"{stateDir}/{if live then "live" else "replay"}") (workerCount + 1)
+      else pure ((#[] : Array WarmCode.Entry), (#[] : Array (Array Nat)), "")
     final := { final with machine := m2 }
-    let (started, pids) ← startWorkers workerCount stateDir opts live (if recording then recordFile else "") askChecker hearChecker m2
+    let (started, pids) ← startWorkers workerCount stateDir opts live (if recording then recordFile else "") askChecker hearChecker m2 aheadEntries shares
     workers := started
     workerPids := pids
     let txWorkers := if workers.size >= 2 then workers.size - 1 else workers.size
@@ -7258,6 +7315,8 @@ def run (opts : ReplayOptions) : IO Unit := do
       if hw : wi < workers.size then
         workers := workers.set wi (workers[wi].warmed m2 registered) hw
     IO.println line
+    if codeLine != "" then
+      IO.println codeLine
   -- (with --live: the accounts the last run was using, read back into the cache before following; once the
   -- fetchers are started, as the workers are before there is much to copy, so that none of them shares the
   -- pages of what is read here)
@@ -8035,7 +8094,12 @@ def run (opts : ReplayOptions) : IO Unit := do
     memLines world final waiting tree memFiles
   -- (with --warm-programs: the programs the workers hold, for the next start: `warmPrograms`)
   if opts.warmPrograms && workers.size != 0 then
-    let _ ← Sys.writeFileAtomic (warmProgramsFile dir) (Parallel.warmProgramsOf workers)
+    let held := Parallel.warmProgramsOf workers
+    let _ ← Sys.writeFileAtomic (warmProgramsFile dir) held
+    -- (with --warm-code: the runs of their machine code translated, for the next start: `warmCodeShares`)
+    if opts.warmCode && opts.sharedCode then
+      let code ← warmCodeOf world final.machine (Parallel.warmProgramKeys held) (if recording then recordFile else "")
+      let _ ← Sys.writeFileAtomic (warmCodeFile dir) code
   if live then
     let saved ← checkpoint world dir blocksDir opts.keepBlocks savedSlot final
     -- (and the accounts in use, for the next start: `warm`)
