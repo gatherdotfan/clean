@@ -1752,6 +1752,59 @@ static bool fixed_conflict(int r, int s, int e) {
   return false;
 }
 
+// (--regalloc-holes) vr[v]: the ranges of positions where virtual register v is live, in order, disjoint
+// (neighbours merged); the interval [start, end] is their hull.
+static Range **vr;
+static int *nvr, *capvr;
+
+static void range_add(int v, int s, int e) {
+  if (nvr[v] && vr[v][nvr[v] - 1].e + 1 >= s) {
+    if (e > vr[v][nvr[v] - 1].e) vr[v][nvr[v] - 1].e = e;
+    return;
+  }
+  if (nvr[v] == capvr[v]) {
+    int cap = capvr[v] ? capvr[v] * 2 : 4;
+    Range *n = xalloc(sizeof(Range) * (u64)cap);
+    if (nvr[v]) memcpy(n, vr[v], sizeof(Range) * (u64)nvr[v]);
+    vr[v] = n;
+    capvr[v] = cap;
+  }
+  vr[v][nvr[v]++] = (Range){s, e};
+}
+
+// Whether two lists of ranges meet: a in order of start (they may overlap), b in order and disjoint.
+static bool ranges_meet(const Range *a, int na, const Range *b, int nb) {
+  int j = 0;
+  for (int i = 0; i < na; i++) {
+    while (j < nb && b[j].e < a[i].s) j++;
+    if (j == nb) return false;
+    if (b[j].s <= a[i].e) return true;
+  }
+  return false;
+}
+
+static void sort_fixed(int r) {
+  // (a merge sort by start, bottom up)
+  int n = nfixed[r];
+  if (n < 2) return;
+  Range *a = fixed[r], *t = xalloc(sizeof(Range) * (u64)n);
+  for (int w = 1; w < n; w *= 2) {
+    for (int lo = 0; lo < n; lo += 2 * w) {
+      int mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n, i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) t[k++] = a[j].s < a[i].s ? a[j++] : a[i++];
+      while (i < mid) t[k++] = a[i++];
+      while (j < hi) t[k++] = a[j++];
+    }
+    memcpy(a, t, sizeof(Range) * (u64)n);
+  }
+}
+
+// Whether machine register r is held or clobbered anywhere virtual register v is live (fixed[r] sorted).
+static bool fixed_meets(int r, int v) {
+  // fixed[r] may overlap itself: walk v's ranges against it the other way round
+  return ranges_meet(fixed[r], nfixed[r], vr[v], nvr[v]);
+}
+
 static bool is_terminator(Ins *i) { return i->op == I_JMP || i->op == I_RET || (i->op == I_PANIC && i->cc < 0); }
 
 static void liveness(void) {
@@ -1843,6 +1896,50 @@ static void liveness(void) {
       if (2 * k + 1 > x->end) x->end = 2 * k + 1;
     }
   }
+  if (opt_ra_holes) {
+    // each block: live through it if live in and out; else from its entry (live in) or the first read or write
+    // here, to its exit (live out) or the last read or write here
+    vr = xalloc(sizeof(Range *) * (u64)(nvregs + 1));
+    nvr = xalloc(sizeof(int) * (u64)(nvregs + 1));
+    capvr = xalloc(sizeof(int) * (u64)(nvregs + 1));
+    int *first = xalloc(sizeof(int) * (u64)(nvregs + 1)), *last = xalloc(sizeof(int) * (u64)(nvregs + 1));
+    int *mark = xalloc(sizeof(int) * (u64)(nvregs + 1)), *touched = xalloc(sizeof(int) * (u64)(nvregs + 1));
+    for (int v = 0; v < nvregs; v++) mark[v] = -1;
+    for (int b = 0; b < nb; b++) {
+      int nt = 0;
+      for (int k = bl[b].first; k <= bl[b].last; k++) {
+        int r[8], n = ins_uses(&ins[k], r);
+        for (int pass = 0; pass < 2; pass++) {
+          int pos = 2 * k + pass;
+          for (int j = 0; j < n; j++) {
+            int v = r[j];
+            if (v < NPHYS) continue;
+            if (mark[v] != b) mark[v] = b, first[v] = last[v] = pos, touched[nt++] = v;
+            else {
+              if (pos < first[v]) first[v] = pos;
+              if (pos > last[v]) last[v] = pos;
+            }
+          }
+          if (pass == 0) n = ins_defs(&ins[k], r);
+        }
+      }
+      for (int w = 0; w < words; w++) {
+        u64 bits = bl[b].in[w] | bl[b].out[w];
+        while (bits) {
+          int v = w * 64 + __builtin_ctzll(bits);
+          bits &= bits - 1;
+          if (v >= NPHYS && v < nvregs && mark[v] != b) mark[v] = b, first[v] = last[v] = -1, touched[nt++] = v;
+        }
+      }
+      int s = 2 * bl[b].first, e = 2 * bl[b].last + 1;
+      for (int t = 0; t < nt; t++) {
+        int v = touched[t];
+        int lo = get_bit(bl[b].in, v) || first[v] < 0 ? s : first[v];
+        int hi = get_bit(bl[b].out, v) || last[v] < 0 ? e : last[v];
+        range_add(v, lo, hi);
+      }
+    }
+  }
   // machine registers: within a block, from each write to the reads that follow it; clobbers at the read point
   for (int r = 0; r < NPHYS; r++) nfixed[r] = 0;
   int open[NPHYS];
@@ -1868,6 +1965,8 @@ static void liveness(void) {
         fixed_add(r[j], 2 * k + 1, 2 * k + 1);
       }
   }
+  if (opt_ra_holes)
+    for (int r = 0; r < NPHYS; r++) sort_fixed(r);
 }
 
 // ----------------------------------------------------------- linear scan
@@ -1923,7 +2022,71 @@ static void spill_weights(void) {
       if (r[j] >= NPHYS) density[r[j]] += w;
   }
   for (int v = NPHYS; v < nvregs; v++)
-    if (iv[v].end >= iv[v].start) density[v] /= (u64)(iv[v].end - iv[v].start + 2);
+    if (iv[v].end >= iv[v].start) {
+      u64 len = (u64)(iv[v].end - iv[v].start + 2);
+      if (opt_ra_holes) { // (with holes) only where it is live
+        len = 1;
+        for (int g = 0; g < nvr[v]; g++) len += (u64)(vr[v][g].e - vr[v][g].s + 1);
+      }
+      density[v] /= len;
+    }
+}
+
+// (--regalloc-holes) The scan with intervals that have holes: a register can go to an interval whose ranges
+// miss those of every interval holding it. When none can, the registers whose holders this one meets cost the
+// sum of their densities; spill this one or the holders of the cheapest.
+static bool scan_holes(const int *ord, int n) {
+  int *act = xalloc(sizeof(int) * (u64)(n + 1)), nact = 0; // assigned and not yet expired, any register
+  bool ok = true;
+  for (int q = 0; q < n; q++) {
+    int v = ord[q];
+    Interval *x = &iv[v];
+    for (int k = 0; k < nact;) {
+      if (iv[act[k]].end < x->start || iv[act[k]].reg < 0) act[k] = act[--nact];
+      else k++;
+    }
+    // meets[r]: whether a holder of r meets x; cost[r]: their densities; pinned[r]: one of them cannot spill
+    bool meets[NPHYS] = {false}, pinned[NPHYS] = {false};
+    u64 cost[NPHYS] = {0};
+    for (int k = 0; k < nact; k++) {
+      int y = act[k], r = iv[y].reg;
+      if (iv[y].start > x->end || !ranges_meet(vr[y], nvr[y], vr[v], nvr[v])) continue;
+      meets[r] = true;
+      cost[r] += density[y];
+      if (iv[y].nospill) pinned[r] = true;
+    }
+    int want = x->hint >= NPHYS ? iv[x->hint - NPHYS].reg : x->hint;
+    int got = -1;
+    if (want >= 0 && want < NPHYS && want != RSP && want != RBP && !meets[want] && !fixed_meets(want, v)) got = want;
+    for (int k = 0; got < 0 && k < NPOOL; k++) {
+      int r = pool[k];
+      if (!meets[r] && !fixed_meets(r, v)) got = r;
+    }
+    if (got < 0) {
+      int best = -1;
+      for (int k = 0; k < NPOOL; k++) {
+        int r = pool[k];
+        if (!meets[r] || pinned[r] || fixed_meets(r, v)) continue;
+        if (best < 0 || cost[r] < cost[best]) best = r;
+      }
+      if (best >= 0 && (x->nospill || cost[best] < density[v])) {
+        for (int k = 0; k < nact; k++) {
+          int y = act[k];
+          if (iv[y].reg == best && iv[y].start <= x->end && ranges_meet(vr[y], nvr[y], vr[v], nvr[v])) iv[y].reg = -1;
+        }
+        got = best;
+        ok = false;
+      } else {
+        if (x->nospill) fatal("internal: ra: no register for a spill temporary");
+        x->reg = -1;
+        ok = false;
+        continue;
+      }
+    }
+    x->reg = got;
+    act[nact++] = v;
+  }
+  return ok;
 }
 
 // Returns whether every interval got a register; the others are marked spilled (reg -1).
@@ -1948,6 +2111,7 @@ static bool scan(void) {
   for (int r = 0; r < NPHYS; r++) holder[r] = 0;
   bool ok = true;
   if (opt_ra_spill_weight) spill_weights();
+  if (opt_ra_holes) return scan_holes(order, n);
   for (int q = 0; q < n; q++) {
     int v = order[q];
     Interval *x = &iv[v];
@@ -2131,13 +2295,19 @@ static void compute_save_masks(void) {
   for (int x = NPHYS; x < nvregs; x++) {
     int r = iv[x].reg;
     if (iv[x].end < 0 || r < 0 || !(CALLER_SAVED >> r & 1)) continue;
-    int lo = 0, hi = nc; // the first call after the interval's start
-    while (lo < hi) {
-      int mid = (lo + hi) / 2;
-      if (2 * calls[mid] > iv[x].start) hi = mid;
-      else lo = mid + 1;
+    // (--regalloc-holes) each range where x is live, not the hull: in a hole the register may hold another value
+    Range hull = {iv[x].start, iv[x].end};
+    const Range *rs = opt_ra_holes ? vr[x] : &hull;
+    int nrs = opt_ra_holes ? nvr[x] : 1;
+    for (int g = 0; g < nrs; g++) {
+      int lo = 0, hi = nc; // the first call after the range's start
+      while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (2 * calls[mid] > rs[g].s) hi = mid;
+        else lo = mid + 1;
+      }
+      for (int c = lo; c < nc && 2 * calls[c] + 1 < rs[g].e; c++) save_mask[calls[c]] |= 1u << r;
     }
-    for (int c = lo; c < nc && 2 * calls[c] + 1 < iv[x].end; c++) save_mask[calls[c]] |= 1u << r;
   }
 }
 

@@ -10,6 +10,7 @@ bool opt_ra_dump;
 bool opt_ra_inline_eq;
 bool opt_ra_inline_rt;
 bool opt_ra_spill_weight;
+bool opt_ra_holes;
 
 static const char *include_dirs[32];
 static int ninclude;
@@ -76,7 +77,8 @@ static const char *usage =
     "  --regalloc-only LO:HI  ... only the functions at positions LO to HI-1 of the work list (to bisect)\n"
     "  --regalloc-inline-eq   ... and ByteArray == (Rt.baEq) inline: the same array, the sizes, 32 bytes\n"
     "  --regalloc-inline-rt   ... and Rt leaves' fast paths inline: Fast.push16/32/64, Array.replicate n 0\n"
-    "  --regalloc-spill-weight  ... spilling what is used least per position (in loops, 8 times more per level)\n";
+    "  --regalloc-spill-weight  ... spilling what is used least per position (in loops, 8 times more per level)\n"
+    "  --regalloc-holes       ... with intervals that have holes where the value is dead (implies --regalloc-spill-weight)\n";
 
 static int real_main(int argc, char **argv) {
   const char *out = "a.out", *input = NULL;
@@ -97,6 +99,7 @@ static int real_main(int argc, char **argv) {
     else if (intern(a) == intern("--regalloc-inline-eq")) opt_regalloc = opt_ra_inline_eq = true;
     else if (intern(a) == intern("--regalloc-inline-rt")) opt_regalloc = opt_ra_inline_rt = true;
     else if (intern(a) == intern("--regalloc-spill-weight")) opt_regalloc = opt_ra_spill_weight = true;
+    else if (intern(a) == intern("--regalloc-holes")) opt_regalloc = opt_ra_spill_weight = opt_ra_holes = true;
     else if (intern(a) == intern("--regalloc-only") && i + 1 < argc) {
       const char *r = argv[++i];
       opt_regalloc = true;
