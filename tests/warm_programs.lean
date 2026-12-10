@@ -7,6 +7,9 @@ counts them as held there (`Worker.warmed`). Then a transaction that calls one g
 (`Worker.lacks` finds nothing lacking), the worker loads no program for it, and its answer is the one the
 executor works out itself for the same transaction on the same accounts (`Parallel.answer` of `Bank.process`).
 
+With `--warm-programs-fork` the executor registers them itself, then starts the worker from its machine
+(`Parallel.workerFrom`): the worker holds them from the start, with no message, and the same holds.
+
 The end of a run writes down the programs the workers hold, those called last first (`warmProgramsOf`), and
 the next start reads them back (`warmProgramKeys`): each once, whatever number of workers holds it; nothing
 from a file that is not one, or is cut short. Native only: it forks. -/
@@ -107,3 +110,37 @@ def main : IO Unit := do
   IO.println s!"  of the first worker alone:{keyNames mine}"
   IO.println s!"  cut short: {(Parallel.warmProgramKeys (file.extract 0 (file.size - 1))).size} read; not one: {(Parallel.warmProgramKeys ("hotkeys1".toUTF8 ++ file.extract 8 file.size)).size} read; empty: {(Parallel.warmProgramKeys ByteArray.empty).size} read"
   Sys.kill pid 9
+  -- with --warm-programs-fork: a worker started from a machine that holds them
+  let ask1 ← Ipc.Ring.createLazy 4 (Parallel.messageMost + 4096) (← Ipc.Waiter.create)
+  let hear1 ← Ipc.Ring.createLazy 4 (Parallel.messageMost + 4096) (← Ipc.Waiter.create)
+  let m1 : Sbpf.Machine := ((⟨{ Sbpf.Machine.create ⟨slot, 0, 2, 2, 0⟩ 200000 with blockhash := blockhash }, codes, blockhash, 5000⟩ : Bank.Bank).withPrograms ids true).machine
+  let pid1 ← Sys.fork
+  if pid1 == 0 then
+    Sys.dieWithParent
+    Parallel.workerFrom m1 ask1 hear1 "build/tests/warm_programs-programs-1.bin" Parallel.spinDefault 0 ""
+    Sys.exit 0
+  let mut forked : Parallel.Worker := (⟨ask1, hear1, Array.emptyWithCapacity 0, Parallel.indexOf (Array.emptyWithCapacity 0),
+    Array.emptyWithCapacity 0, Array.emptyWithCapacity 4, false, pid1, Array.emptyWithCapacity 0⟩ : Parallel.Worker).warmed m1 ids
+  IO.println s!"started from a machine that holds them:{heldNames forked}"
+  let _ ← ask1.push 0 (Parallel.blockMessage m1)
+  for hr : round in [0:calls.size] do
+    let (isCounter, inSlot) := calls[round]
+    let id := if isCounter then counter else noop
+    let (program, holder) := if isCounter then (counterProgram, counterHolder) else (noopProgram, noopHolder)
+    let ix : Tx.Instruction := if isCounter then ⟨id, #[⟨counted, false, true⟩], ByteArray.empty.push 1⟩ else ⟨id, #[], ByteArray.empty⟩
+    let tx := Tx.sign (Tx.compile payer #[ix] blockhash) #[]
+    let mut own : Array Sbpf.Account := #[⟨payer, Sbpf.systemProgram, 1000000000 + round.toUInt64, ByteArray.empty, false⟩]
+    if isCounter then
+      own := own.push ⟨counted, id, 10000000, Sbpf.zeros ByteArray.empty 8, false⟩
+    own := own.push program
+    let accounts := own.push holder
+    let (lacking, _) := forked.lacks m1 accounts
+    let (next, out, how, drop) := forked.request m1 accounts own.size lacking (Array.emptyWithCapacity 0) 0 inSlot
+    let pushed ← Parallel.sendTx forked.ask forked.forget tx.serialize m1.blockhash out how lacking drop
+    forked := next
+    let answer ← answerOn hear1
+    let receipt := (⟨m1, own, blockhash, 5000⟩ : Bank.Bank).process tx false
+    let expected := Parallel.answer receipt own
+    let l := Parallel.loadsOf answer
+    IO.println s!"transaction {round} (block {inSlot}, {name id}): sent {pushed}, its code sent with it: {lacking.size != 0}; {if receipt.error == "" then "ran" else receipt.error}, {receipt.units} units; the answer is the executor's own: {answer.size >= expected.size && answer.extract 0 expected.size == expected}; programs loaded {l.count}"
+  Sys.kill pid1 9

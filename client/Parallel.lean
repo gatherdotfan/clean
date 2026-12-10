@@ -1255,13 +1255,16 @@ where its time went (`Usage`) to `usageFile`. Between messages it waits as `spin
 looks `spinTries` times and then sleeps; else it looks for that many microseconds, then sleeps
 (`Ipc.Ring.waitPop`: a worker that sleeps leaves its core to others, and is woken by the executor's next
 message to it). With `recordFile` (not ""), a program whose version that file records as having passed the
-verifier is registered without verifying it again, and each that passes here is added to it (`Verified`). -/
-def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64) (recordFile : String) : IO Unit := do
+verifier is registered without verifying it again, and each that passes here is added to it (`Verified`).
+It starts with the programs `start` holds (`--warm-programs-fork`: the executor's, registered before it was
+started, their memory shared with it until either changes it). -/
+def workerFrom (start : Sbpf.Machine) (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64)
+    (recordFile : String) : IO Unit := do
   let mut usage := Usage.empty
   let mut written ← Sys.nowUs
   -- (whether a usage or `mem` file could not be written: said once, the worker going on)
   let mut unwritten := false
-  let mut machine := Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000
+  let mut machine := start
   let mut heldKeys : Array ByteArray := Array.emptyWithCapacity 64
   let mut held : Array Sbpf.Account := Array.emptyWithCapacity 64
   -- (the accounts held for the block, `cachePlace`)
@@ -1418,6 +1421,10 @@ def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native 
           let free ← Sys.nowUs
           answered := done
           after := if free >= done then free - done else 0
+
+/-- `workerFrom`, starting with no programs. -/
+def worker (ask hear : Ipc.Ring) (usageFile : String) (spinUs : UInt64) (native : UInt64) (recordFile : String) : IO Unit :=
+  workerFrom (Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000) ask hear usageFile spinUs native recordFile
 
 -- ------------------------------------------------------------------------- the order
 
