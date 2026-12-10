@@ -35,4 +35,8 @@ mover, someone's wallet: account rule violated: lamports were taken from an acco
 mover, to a program's account: success, 8 units
   purse 499, destination 101
 shrinker: success, 990 units
+asker: success, 1177 units
+  return data left after the call: 0 bytes
+measurer: success, 213 units
+  return data: 8 bytes
 junk: 'not an ELF file'
