@@ -1,0 +1,6 @@
+create a buffer (4 bytes): success
+write, ending at byte 1232 (1232 bytes): success
+write, ending at byte 1233 (1233 bytes): InstructionError(0, InvalidInstructionData)
+  the buffer's bytes 37 + 1215 and 37 + 1216: 7, 0
+transfer with a seed of 1200 bytes (1252 bytes): InstructionError(0, InvalidInstructionData)
+transfer with a seed of 33 bytes (85 bytes): InstructionError(0, Custom(0))
