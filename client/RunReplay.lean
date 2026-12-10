@@ -6227,6 +6227,18 @@ def descendants (tree : Array Chain) (c : Chain) : Array Chain := Id.run do
       kept := kept.push { d with layers := layers }
   return kept
 
+/-- The chain of `c`'s block as it is now: the one `tree` holds for it, or `final` if its block is the final one;
+`c` as it was if neither (its block is not on the chain made final). A chain kept aside (the leader's, noted
+when its window was found ready or its slot before was made) is not in `tree`, and so keeps the layer of a
+block made final since, which `descendants` took from those that are: a block built on it would keep that
+layer below its own, and once a block of it is final, `World.settle` would take that layer again in place of
+the block's own, which the final world would then never get. -/
+def Chain.asNow (c : Chain) (tree : Array Chain) (final : Chain) : Chain :=
+  let at_ := chainAt tree c.slot c.id
+  if h : at_ < tree.size then tree[at_]
+  else if c.slot == final.slot && c.id == final.id then final
+  else c
+
 /-- How many blocks a chain may run ahead of the final one. -/
 def aheadMost : Nat := 32
 
@@ -7454,6 +7466,9 @@ def run (opts : ReplayOptions) : IO Unit := do
       if started - bookAt >= 60000 || book.size == 0 then
         book ← shredBook nodeIp nodePort
         bookAt := started
+      -- (the chain built on as it is now, not as it was noted: a block may have been made final since,
+      -- `Chain.asNow`)
+      leadChain := leadChain.asNow tree final
       -- (transactions only once the status cache holds the last 151 blocks: before, one already processed
       -- would not be known as such)
       let ready := leadChain.processed.size >= 151
