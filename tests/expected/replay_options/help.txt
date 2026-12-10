@@ -48,6 +48,8 @@ usage: leansol replay --state DIR --blocks DIR [--count N] [options]
                  last first (STATE/replay/warm-programs.bin; with --live, STATE/live), and a start that finds
                  that file has each worker register them before the first block. Default: each worker
                  registers a program when it is first sent a transaction that calls it
+  --warm-programs-fork  with --warm-programs: they are registered here before the workers are started, so
+                 that the workers share them with this process (each changes only what it writes to)
   --dispatch N   with --workers: how the next transaction to send is picked, the sum of: 1, one free to go
                  may wait behind others in a worker's ring when no worker is empty; 2, those free to go go
                  longest chain of others waiting on them first; 4, a worker may have 7 in hand, not 3; 8, one

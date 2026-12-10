@@ -7,3 +7,6 @@ held there: the counter (1000) the no-op (1001)
 the file: 80 bytes, read back: the counter the no-op
   of the first worker alone: the no-op the counter
   cut short: 0 read; not one: 0 read; empty: 0 read
+started from a machine that holds them: the counter (0) the no-op (0)
+transaction 0 (block 1000, the counter): sent true, its code sent with it: false; ran, 50 units; the answer is the executor's own: true; programs loaded 0
+transaction 1 (block 1001, the no-op): sent true, its code sent with it: false; ran, 2 units; the answer is the executor's own: true; programs loaded 0
